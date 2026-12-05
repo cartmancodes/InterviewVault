@@ -736,6 +736,380 @@ Answer the question below to find your gaps.
 - **Kafka delivers at-least-once by default.** A consumer that crashes after processing but before committing will reprocess — keep consumer work small, commit carefully, and reach for idempotent producers + transactions if you need exactly-once.
 - **Don't abuse Kafka as a database or blob store.** Keep messages under ~1MB and store large payloads (e.g. videos) in S3 with just a pointer in the message; a single broker handles roughly 1TB and up to ~1M messages/sec before scaling matters.
 
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it. The questions draw on this page and on the newsletter posts listed under Sources. The **Spot the Mistake** set uses claims from popular explainers that are wrong, outdated or simplified too far.
+
+### 🧱 Fundamentals: Start From the Log
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Explain Kafka in a few sentences, starting from its core data structure.</summary>
+
+Kafka is a distributed **append-only log**. Everything else builds on that log:
+
+- A **topic** is a named log.
+- A **partition** is one piece of a topic's log. Splitting the log lets it spread across brokers.
+- An **offset** is a record's position in one partition.
+- A **consumer group** divides a topic's partitions among its members.
+- A **replica** is a copy of a partition on another broker.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is the difference between a topic and a partition?</summary>
+
+A topic is the logical name you produce to and subscribe to. A partition is a physical, ordered log stored on one broker, with copies on other brokers. One topic has many partitions, so it can span brokers and be read in parallel.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · A topic has 4 partitions. Does Kafka keep every message in the topic in order?</summary>
+
+No. Kafka orders records only inside a partition, by offset. Records on different partitions have no defined order. Records that must stay in order need the same key, so they land on the same partition.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · How does a producer choose a partition for a keyed message, and for a message with no key?</summary>
+
+With a key, the default partitioner hashes the key (murmur2) and takes the result modulo the partition count. The same key always goes to the same partition, as long as the partition count doesn't change. Without a key, modern clients use a **sticky** partitioner. It fills a batch for one partition, then moves to another.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · Why can't you edit a message after Kafka has written it, and why is that useful?</summary>
+
+Partitions are append-only. Records are added at the end, and retention or compaction removes them later. They are never changed in place. This keeps disk writes sequential, makes replication a matter of copying the end of the log, and lets any consumer replay history from an earlier offset.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · What are the parts of a Kafka record?</summary>
+
+A value, an optional key, a timestamp and optional headers. The key decides the partition. Order within a partition comes from the offset, not from the timestamp.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · How is a partition stored on disk, and how does retention delete data?</summary>
+
+A partition is a series of **segment** files. Each segment holds records plus an index from offset to file position. New writes go to the active segment. Time-based (`retention.ms`, 7 days by default) or size-based (`retention.bytes`) retention deletes whole closed segments, not single records.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · When should a topic use log compaction instead of time-based retention?</summary>
+
+Use compaction when the topic represents the **latest state per key**, such as a table snapshot from change data capture. With `cleanup.policy=compact`, Kafka keeps at least the newest record for each key. A record with a null value, called a tombstone, marks its key as deleted. Compaction only works when keys identify something real, such as a row's primary key.
+
+</details>
+
+### 📬 Consumers, Groups and Offsets
+
+<details>
+<summary><strong>Q9 · Mid</strong> · How do you make Kafka behave like a queue, and how do you make it behave like pub/sub?</summary>
+
+Choose the group ID:
+
+- **Queue:** put all the consumers in one group. Each message is handled by one member.
+- **Pub/sub:** give each consumer or service its own group. Every group gets every message.
+
+One topic can serve both patterns at the same time.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Mid</strong> · A topic has 6 partitions. You run 8 consumers in one group. What happens?</summary>
+
+Six consumers each own one partition and two sit idle. Within a group, each partition goes to at most one consumer, so the partition count limits the group's parallelism. The idle consumers take over partitions when active ones fail.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Mid</strong> · Does Kafka push messages to consumers, or do consumers pull them? Why?</summary>
+
+Consumers pull. Pulling lets each consumer read at its own pace and fetch large batches. A slow consumer falls behind instead of being flooded. To avoid wasteful polling, Kafka uses **long polling**. The broker holds a fetch request until enough data arrives (`fetch.min.bytes`) or a timeout passes (`fetch.max.wait.ms`).
+
+</details>
+
+<details>
+<summary><strong>Q12 · Mid</strong> · What is an offset commit, and where are committed offsets stored?</summary>
+
+A commit records the next offset a group should read from a partition. Kafka stores commits in an internal topic, `__consumer_offsets`. Each group commits separately, so two groups reading the same topic never affect each other's position.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Senior</strong> · A consumer writes a record's result to a database, then crashes before committing. What happens, and how should the design handle it?</summary>
+
+After the restart or rebalance, the group resumes from the last committed offset and processes the record again. This is **at-least-once** delivery. Make the database write idempotent so the replay has no extra effect, for example with an upsert on a unique event ID.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Senior</strong> · What changes if the consumer commits the offset before processing?</summary>
+
+If the consumer crashes after the commit but before processing finishes, the record is lost, because the group restarts past it. This is **at-most-once** delivery. It suits data where some loss is acceptable, such as sampled metrics, but not orders or payments.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Senior</strong> · What triggers a consumer group rebalance, and why do rebalances hurt?</summary>
+
+A rebalance starts when:
+
+- a member joins or leaves,
+- a member misses heartbeats for longer than `session.timeout.ms`,
+- a member doesn't call `poll()` within `max.poll.interval.ms`, or
+- the partition count changes.
+
+Under the classic eager protocol, every member stops consuming until the new assignment is ready, so lag spikes. Some fixes:
+
+- **Cooperative rebalancing** moves only the partitions that change owner.
+- **Static membership** (`group.instance.id`) lets a restarted consumer rejoin without triggering a rebalance.
+- The newer consumer group protocol (KIP-848), generally available since Kafka 4.0, moves assignment to the broker and avoids stop-the-world pauses.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Senior</strong> · What is consumer lag, and what does rising lag on just one partition tell you?</summary>
+
+Lag is the gap between the latest readable offset in a partition and the group's committed offset. If lag rises everywhere, the consumers are too slow overall, so add consumers (up to the partition count) or speed up processing. If lag rises on one partition, the cause is usually a hot key or a stuck consumer. More consumers won't help, because no one else in the group can take over that partition.
+
+</details>
+
+### 🛡️ Replication and Durability
+
+<details>
+<summary><strong>Q17 · Mid</strong> · What do the leader and the followers of a partition do?</summary>
+
+The leader handles all writes and, by default, all reads. Followers fetch from the leader and copy its log. If the leader's broker fails, the controller promotes an in-sync follower.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Senior</strong> · What is the ISR, and how does a replica leave it?</summary>
+
+The ISR (in-sync replica set) is the leader plus every follower that has caught up. A follower is removed if it hasn't caught up within `replica.lag.time.max.ms`, or if its broker loses its session with the cluster. It rejoins once it catches up.
+
+</details>
+
+<details>
+<summary><strong>Q19 · Senior</strong> · Does <code>acks=all</code> mean every replica has the record?</summary>
+
+No. It means every replica **currently in the ISR** has it. If the followers have dropped out, the ISR is just the leader, and `acks=all` succeeds with one copy. That is why `min.insync.replicas` exists.
+
+</details>
+
+<details>
+<summary><strong>Q20 · Senior</strong> · Compare <code>acks=0</code>, <code>acks=1</code> and <code>acks=all</code>.</summary>
+
+- `acks=0`: the producer does not wait for a response. This is the fastest setting, and writes can be lost without any error.
+- `acks=1`: the leader has appended the record. It is lost if the leader dies before a follower copies it.
+- `acks=all`: every in-sync replica has the record. This is the safest setting and the slowest.
+
+Since Kafka 3.0, producers default to `acks=all` with idempotence enabled.
+
+</details>
+
+<details>
+<summary><strong>Q21 · Senior</strong> · Replication factor 3, <code>min.insync.replicas=2</code>, <code>acks=all</code>. Two of the three replica brokers go down. What happens to writes?</summary>
+
+The ISR shrinks to one replica, below the minimum of two. The leader rejects `acks=all` writes with a `NotEnoughReplicas` error instead of accepting them with a single copy. The partition gives up availability to protect durability. With only one broker down, writes continue and no acknowledged write is lost.
+
+</details>
+
+<details>
+<summary><strong>Q22 · Senior</strong> · Why can't a consumer read a record the moment the leader writes it?</summary>
+
+Consumers only see records up to the **high watermark**, the highest offset that every in-sync replica has copied. Suppose consumers could read past it and the leader then crashed. The new leader might not have those records and would write different ones at the same offsets. Consumers would have read data that later changed. The high watermark prevents these phantom reads.
+
+</details>
+
+<details>
+<summary><strong>Q23 · Staff</strong> · What is unclean leader election, and why is it off by default?</summary>
+
+If every in-sync replica is gone, Kafka can promote an out-of-sync replica (`unclean.leader.election.enable=true`). The partition comes back sooner, but acknowledged writes that replica never received are lost. By default Kafka keeps the partition unavailable until an in-sync replica returns. It chooses consistency over availability.
+
+</details>
+
+<details>
+<summary><strong>Q24 · Staff</strong> · Can consumers read from followers? When would you want that?</summary>
+
+Yes, since Kafka 2.4 (KIP-392), but only when you configure it. Brokers need a rack-aware `replica.selector.class`, and consumers set `client.rack`. This saves cross-zone network cost and latency when consumers run in a different availability zone from the leader. Without that setup, reads go to the leader.
+
+</details>
+
+### ⚡ Why Kafka Is Fast
+
+<details>
+<summary><strong>Q25 · Mid</strong> · When people say Kafka is fast, do they mean low latency or high throughput?</summary>
+
+Mostly throughput: moving a lot of data every second. Batching, compression and sequential disk access each add a little latency per message in exchange for much higher volume.
+
+</details>
+
+<details>
+<summary><strong>Q26 · Senior</strong> · Why is appending to a log fast even though it is on disk?</summary>
+
+Writes always go to the end of a file, so the disk does sequential I/O and avoids seeks. Consumers that keep up also read sequentially, which lets the OS read ahead and buffer writes efficiently. Kafka also skips the per-record index updates a database makes on every write.
+
+</details>
+
+<details>
+<summary><strong>Q27 · Senior</strong> · Why does Kafka rely on the OS page cache instead of caching data in the JVM heap?</summary>
+
+The page cache uses spare memory without adding Java garbage-collection pressure, and it stays warm when the broker process restarts. Consumers that are caught up read recent data straight from memory. Kafka also avoids keeping a second copy of the data in its own heap.
+
+</details>
+
+<details>
+<summary><strong>Q28 · Senior</strong> · What is zero-copy, and when does Kafka lose it?</summary>
+
+To send log data to a consumer, Kafka calls `sendfile()`. The kernel moves bytes from the page cache to the network socket without copying them into the broker's memory, which saves CPU time and context switches. With TLS enabled, the broker has to encrypt the bytes in user space, so zero-copy no longer applies.
+
+</details>
+
+<details>
+<summary><strong>Q29 · Senior</strong> · Which producer settings raise throughput, and what do they cost?</summary>
+
+Raise `linger.ms` and `batch.size` so each request carries more records. Set `compression.type`, for example to `lz4` or `zstd`, so batches take less space on the network and on disk. The cost is a few milliseconds of added latency and some CPU for compression.
+
+</details>
+
+### 🎛️ The Control Plane
+
+<details>
+<summary><strong>Q30 · Mid</strong> · What does the Kafka controller do?</summary>
+
+The controller manages cluster metadata: which brokers are alive, where each partition's replicas live and which replica leads. When a broker fails, it elects new leaders for that broker's partitions. It also handles topic creation and configuration changes.
+
+</details>
+
+<details>
+<summary><strong>Q31 · Senior</strong> · What replaced ZooKeeper, and how does it work?</summary>
+
+**KRaft.** A small quorum of controller nodes, usually three, stores cluster metadata in an internal log called `__cluster_metadata`. The quorum keeps that log consistent with a Raft-based protocol. One controller is active and the others stand by to take over. Brokers replay the metadata log to learn the state of the cluster. KRaft became production-ready in Kafka 3.3, and Kafka 4.0 (March 2025) removed ZooKeeper entirely.
+
+</details>
+
+<details>
+<summary><strong>Q32 · Staff</strong> · Which broker coordinates a consumer group?</summary>
+
+The **group coordinator**. It is the broker that leads the `__consumer_offsets` partition the group ID hashes to. It tracks members, runs rebalances and stores the group's commits. It has nothing to do with which brokers lead the partitions the group reads.
+
+</details>
+
+### 🧩 Interview Scenarios
+
+<details>
+<summary><strong>Q33 · Senior</strong> · Each order's events must be processed in order. Walk through the topic, key, partitions, producer and consumer.</summary>
+
+- **Topic and key:** one topic, `orders.events`, keyed by `order_id`, so each order's events reach one partition in order.
+- **Partitions:** create enough up front for future throughput, because adding partitions later remaps keys.
+- **Producer:** replication factor 3, `min.insync.replicas=2`, `acks=all` and an idempotent producer.
+- **Consumer:** commit offsets after processing, and make writes idempotent.
+- **Failures:** send failed events to a retry topic, then to a dead letter queue.
+
+</details>
+
+<details>
+<summary><strong>Q34 · Senior</strong> · Your design puts uploaded videos into Kafka for a transcoding worker. What would an interviewer say?</summary>
+
+Kafka is not a blob store. Keep messages small, since the default maximum is about 1 MB. Store the video in object storage such as S3 and send a message that holds its location. Large payloads would otherwise eat broker memory, disk and replication bandwidth.
+
+</details>
+
+<details>
+<summary><strong>Q35 · Senior</strong> · A viral ad sends 60% of clicks to one partition while consumers on other partitions sit idle. What do you do?</summary>
+
+Adding consumers won't help, because a group cannot split one partition. Counting clicks is commutative, so salt the key: add a small random suffix to `ad_id` to spread one ad across several partitions, then sum the partial counts downstream. If the work depended on order, as with balances or an order book, isolate the hot key on its own partition instead.
+
+</details>
+
+<details>
+<summary><strong>Q36 · Senior</strong> · When would you choose a database table or SQS instead of Kafka?</summary>
+
+A **database table** works at modest volume when you need per-message handling Kafka doesn't offer. Workers claim rows with `SELECT … FOR UPDATE SKIP LOCKED` in Postgres, and the job can commit in the same transaction as your data. **SQS** gives per-message retries, visibility timeouts and dead letter queues out of the box. Choose **Kafka** for high throughput, ordered partitions, replay and many independent consumer groups on the same data.
+
+</details>
+
+<details>
+<summary><strong>Q37 · Staff</strong> · You need exactly-once processing from an input topic to an output topic. How does Kafka provide it, and where does the guarantee stop?</summary>
+
+Use an idempotent producer plus **transactions**. In one transaction the app writes its output records and commits the input offsets (`sendOffsetsToTransaction`). Downstream consumers set `isolation.level=read_committed` so they never see aborted writes. The guarantee covers Kafka only. Writes to an external database or API still need idempotence or an outbox.
+
+</details>
+
+<details>
+<summary><strong>Q38 · Staff</strong> · You must grow a keyed topic from 12 to 24 partitions. What breaks, and what do you do?</summary>
+
+`hash(key) % N` changes, so new events for a key can land on a different partition than its older events. While the old records are still being consumed, two consumers can handle the same key out of order. Kafka never moves existing data. Either drain the topic before switching producers over, or create a new topic and migrate to it. You avoid the problem by creating more partitions at the start.
+
+</details>
+
+### 🪤 Spot the Mistake
+
+Each claim below appears in a popular Kafka explainer, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "Kafka splits keys into ranges, so names A–M go to partition 0 and N–Z go to partition 1."</summary>
+
+The default partitioner hashes the key. It doesn't use ranges. A range split needs a custom partitioner, and only then must producers know the partitioning logic. Ranges also skew easily, because names are not spread evenly across the alphabet.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "<code>acks=all</code> means the write is on every replica."</summary>
+
+It means every **in-sync** replica has the write. If followers drop out of the ISR, `acks=all` can succeed with only the leader's copy. Set `min.insync.replicas=2` to require a second copy.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "Sequential disk access is faster than random memory access."</summary>
+
+This compares throughput with latency. A random RAM access takes around 100 ns, far less than any disk access. The real point is that sequential disk throughput comes much closer to memory than random disk I/O does. Kafka also serves recent data from the page cache, which is in RAM.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "Consumers read from the closest replica."</summary>
+
+By default, consumers read from the partition leader. Fetching from followers (KIP-392) works only after you configure a rack-aware replica selector on the brokers and `client.rack` on the consumers.
+
+</details>
+
+<details>
+<summary><strong>M5</strong> · "Kafka relies on ZooKeeper to elect partition leaders."</summary>
+
+This is outdated. Kafka 4.0 removed ZooKeeper. KRaft controllers now store the metadata in a Raft-replicated log and elect the partition leaders.
+
+</details>
+
+<details>
+<summary><strong>M6</strong> · "The message key decides how long data is kept."</summary>
+
+Retention is set per topic, by time or by size. The key affects retention only on compacted topics, where Kafka keeps the latest record for each key.
+
+</details>
+
+<details>
+<summary><strong>M7</strong> · "Kafka consumers poll every few milliseconds, which wastes network calls."</summary>
+
+Kafka uses long polling. A fetch waits on the broker until data is available or `fetch.max.wait.ms` passes. An idle consumer sends few requests and still receives new data quickly.
+
+</details>
+
+### 📖 Sources
+
+- Hussein Nasser, [Apache Kafka Architecture](https://hnasr.substack.com/p/apache-kafka-architecture). Covers the log-first walkthrough, queue vs pub/sub by group ID, and long polling.
+- Vivek Bansal, [What makes Kafka so fast and efficient?](https://vivekbansal.substack.com/p/what-makes-kafka-so-fast-and-efficient). Covers throughput vs latency, sequential I/O and zero-copy.
+- AlgorithmForum, [Why is Kafka Fast?](https://algorithmforum.substack.com/p/why-is-kafka-fast). Covers sequential I/O and `sendfile()`.
+- ByteByteGo, [Why is Kafka so fast? How does it work?](https://blog.bytebytego.com/p/why-is-kafka-so-fast-how-does-it). Covers records, segments, the KRaft control plane and the replication flow.
+- System Design Nuggets, [Stop Using Databases for Messaging](https://designgurus.substack.com/p/stop-using-databases-for-messaging). Covers the append-only log vs database writes.
+- 2 Minute Streaming: [acks and min.insync.replicas](https://blog.2minutestreaming.com/p/kafka-acks-min-insync-replicas-explained), [the high watermark](https://blog.2minutestreaming.com/p/kafka-high-watermark-offset) and [KRaft](https://blog.2minutestreaming.com/p/kafka-raft-kraft-kip-500).
+
 ## 📚 Related Concepts
 
 - [Redis](Redis.md) — an alternative for lightweight queues and pub/sub; contrast its in-memory model with Kafka's durable log.

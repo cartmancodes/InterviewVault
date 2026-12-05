@@ -379,6 +379,15 @@ body.portfolio a { text-decoration-color: currentColor; text-decoration-thicknes
   font-family: var(--sans); font-size: 15px; color: var(--ink-2);
 }
 .prose blockquote > * + * { margin-top: .6em; }
+/* Practice questions: one collapsible card per question. */
+.prose details {
+  border: 1px solid var(--rule); border-radius: var(--radius);
+  padding: 10px 16px; font-family: var(--sans); font-size: 15px;
+}
+.prose details + details { margin-top: .55em; }
+.prose details > summary { cursor: pointer; color: var(--ink); line-height: 1.5; }
+.prose details > * + * { margin-top: .6em; }
+.prose details[open] > summary { padding-bottom: .5em; border-bottom: 1px solid var(--rule); }
 .prose code {
   font-family: var(--mono); font-size: .855em; background: var(--soft);
   border: 1px solid var(--rule); border-radius: 4px; padding: .1em .34em; color: #14306B;
