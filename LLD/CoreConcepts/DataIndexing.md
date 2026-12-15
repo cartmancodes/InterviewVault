@@ -66,19 +66,17 @@ graph TB
 
 ## 🧒 Layman's Explanation
 
-Database indexes are easier to grasp once you realize you've used them your whole life — just on paper.
+A database index is the **index at the back of a textbook**. Without it, finding "photosynthesis" means flipping through all 1,000 pages, which is a **full table scan**. With it, you look up the word in a short, sorted list, read "pp. 234, 567" and jump straight to those pages, which is an **index lookup** that points to **rows** on disk. The catch is that every sentence you add to the book also means updating the index, which is why every index slows **writes**.
 
-**The textbook index.** Imagine you're studying biology and want to find every mention of "photosynthesis." Without an index, you'd flip through every page from cover to cover, scanning each line. That's a sequential scan, and on a 1,000-page book it's miserable. Instead, you flip to the back of the book, find "photosynthesis: pp. 234, 567," and jump straight to those pages. The index is a separate, sorted list pointing into the main content — exactly what a database index does for rows.
-
-**The library card catalog.** Old libraries had wooden drawers full of index cards organized by author, title, and subject. Each card pointed to a shelf number. Without it, you'd walk every aisle hoping to stumble onto the book you wanted. Modern library search computers do the same job digitally. Notice that the library maintains *multiple* catalogs — one sorted by author, one by title, one by subject — because different visitors search in different ways. Databases do the same: one index per access pattern.
-
-**The phonebook.** A phonebook is sorted alphabetically by last name. To find "Smith," you flip to the S section and binary-search your way down — seconds. But try finding someone by their *phone number* in that same book. You'd have to read every single entry, because the book wasn't organized for that question. Same data, wrong index. This is why databases need different indexes for different access patterns: the structure must match the question.
-
-Now, what if you wanted to find all "Smiths in zip code 94110"? A phonebook sorted only by last name still helps — you find the Smiths quickly — but then you have to scan every Smith for the right zip. A *composite* phonebook sorted first by last name, *then* by zip within each name group, lets you jump directly to "Smith, 94110" with no scanning. That's a composite index: column order matters because it defines the sort hierarchy.
-
-### When the analogy breaks down
-
-Real books don't update — but database tables do. Every time a row is inserted, deleted, or modified, **every index on that table must also be updated**. It's as if every time you added a sentence to your textbook, you also had to rewrite the index at the back. Indexes cost storage (sometimes nearly as much as the data itself) and slow down writes proportionally to how many you have. Too few indexes and reads crawl; too many and writes choke. The art is matching indexes precisely to the queries your application actually runs — no more, no less.
+```mermaid
+flowchart LR
+    Q["Reader wants 'photosynthesis'<br/>(query)"] --> I["Sorted list at the back<br/>(B-Tree index)"]
+    I --> P["Pages 234 and 567<br/>(rows on disk)"]
+    Q -.-> S["Flip every page<br/>(full table scan)"]
+    style I fill:#e1f5ff
+    style P fill:#90EE90
+    style S fill:#FFB6C1
+```
 
 ---
 
@@ -1364,6 +1362,156 @@ graph TB
 **Shopify**: Periodic "why is checkout slow?" incidents traced to missing composite indexes. The fix: `(shop_id, status, created_at)` composite index dropped checkout query time from 500ms to 3ms.
 
 **Common pattern**: Systems work fine at 1M rows, break at 10M rows when indexes weren't designed for scale.
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🔍 Fundamentals and Index Types
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Why does an index make a query faster, and what does it cost?</summary>
+
+Without an index the database scans every row. With one it follows a sorted structure straight to the target, typically 2-3 disk reads instead of millions. The cost is **extra disk space**, **slower writes** because every index on the table must be updated on each insert, update or delete, and ongoing maintenance to keep the structure balanced.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why is a B-Tree the default index in most databases?</summary>
+
+It supports equality, **range queries** (`BETWEEN`), sorted output (`ORDER BY`) and prefix searches (`LIKE 'John%'`) in one structure. All leaves sit at the same depth and each node is sized to fit one disk page (typically 8KB), so a lookup needs only a few page reads. That is why PostgreSQL, MySQL InnoDB and MongoDB use it, and why the page says to choose it when unsure.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · When would you use a hash index instead of a B-Tree, and what can't it do?</summary>
+
+Use it for exact-match lookups only, such as session or cart lookups by key, usually in memory (Redis, Memcached). It gives very fast equality but cannot do range queries, sorting or prefix matching. PostgreSQL offers hash indexes, but they are rarely used, since a B-Tree covers equality too.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Name situations where adding an index is a bad idea.</summary>
+
+Logging tables with frequent inserts and rare queries, small tables of a few hundred rows (a sequential scan is faster), and columns that are rarely queried. In each case the write and storage cost of the index outweighs the read benefit.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · Which queries can a composite index on (A, B, C) serve?</summary>
+
+Queries filtering on `A`, on `A, B` or on `A, B, C`, because the index is sorted by A first, then B within A, then C. It does not help queries on `B`, `C` or `B, C` alone, since those are not a sorted prefix. So **column order matters**, and you choose it from the queries you run.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · What is a covering index?</summary>
+
+An index that contains every column the query needs, so the database answers from the index alone without touching the table. This is an **index-only scan**. For `SELECT email, name WHERE user_id = 123`, an index on `(user_id, email, name)` avoids the row fetch that a plain `user_id` index requires.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · You ingest metrics at very high write volume. B-Tree or LSM tree, and how does an LSM write work?</summary>
+
+An **LSM tree** suits write-heavy ingestion. A write is appended to a write-ahead log for crash recovery and inserted into an in-memory sorted **MemTable**. When the MemTable is full it is flushed to disk as an immutable **SSTable**. Everything is sequential appends, so writes are fast. A B-Tree updates pages in place, which is slower for this workload. Cassandra, RocksDB, LevelDB and HBase use LSM.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Staff</strong> · What do you pay for LSM's fast writes, and what does compaction do about it?</summary>
+
+Reads get slower because a lookup may check the MemTable and then SSTables across several levels, which is **read amplification**. Range scans are slower than on a B-Tree, and the page also lists write amplification under space. **Compaction** merges SSTables in the background so fewer files need checking. In an interview, avoid LSM for read-heavy or low-latency-read workloads.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Design "find restaurants near me". Why won't a B-Tree on latitude and longitude work well, and what do you use?</summary>
+
+A B-Tree on latitude says nothing about longitude, so a 2D proximity query still scans many candidates, and computing distances is expensive. Use a **geospatial index**: **geohash** (a string prefix groups nearby places), a **quadtree** (recursively splits dense areas) or an **R-Tree** (bounding boxes, good for polygons). PostGIS, MongoDB 2dsphere and Elasticsearch geo queries provide these.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · Compare geohash, quadtree and R-Tree. Which would you pick for ride-sharing driver matching?</summary>
+
+Geohash is simple and good for proximity, but has edge cases at cell boundaries, where two close points can have different prefixes. A quadtree adapts to uneven density, such as a city versus countryside, at the cost of memory overhead. An R-Tree handles complex shapes like delivery zones but is more complex to implement. For drivers, whose density varies a lot and who move, a quadtree is a reasonable answer, and geohash is a fine simple one if you state the boundary caveat.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · How does a search for "quick brown" work on an inverted index?</summary>
+
+The **inverted index** maps each term to the documents containing it. The query is tokenized into `quick` and `brown`, each term's document list is looked up, the lists are intersected and the survivors are ranked by relevance. Storing **positions** per term allows phrase and proximity queries. Elasticsearch is built on this, and PostgreSQL full-text search uses GIN indexes.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · Pick an index type for each: user by email, session store, metrics ingestion, product search, restaurant finder.</summary>
+
+User by email: **B-Tree** (equality plus sorting). Session store: **hash** (exact-match lookups). Metrics ingestion: **LSM tree** (write-heavy). Product search: **inverted index** (full-text). Restaurant finder: **geospatial index**. Justify each by the access pattern, and default to B-Tree when none of the special cases applies.
+
+</details>
+
+### 🧩 Composite, Covering and Production Practice
+
+<details>
+<summary><strong>Q13 · Senior</strong> · Design the index for "a user's recent posts" (`WHERE user_id = ? ORDER BY created_at DESC`).</summary>
+
+Create a composite B-Tree index on `(user_id, created_at)`. The first column narrows to one user's rows and the second keeps them sorted by time, so the database reads the newest rows directly. Two single-column indexes would not give that combined filter and ordering in one lookup. Start from the API endpoint's access pattern, then pick the index.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Senior</strong> · Your query uses `WHERE LOWER(email) = 'alice@example.com'` but is doing a sequential scan despite an index on `email`. Why, and what's the fix?</summary>
+
+The index is on the raw column, so a query on `LOWER(email)` cannot use it. Create a **functional (expression) index**: `CREATE INDEX ... ON users(LOWER(email))`. The same technique covers date truncation and JSON fields such as `metadata->>'order_type'`.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Senior</strong> · A query is slow in production. How do you find out why?</summary>
+
+Run `EXPLAIN (ANALYZE, BUFFERS)`. A `Seq Scan` on a large table suggests a missing index, an `Index Only Scan` is the best case, and a `Bitmap Heap Scan` is acceptable for ranges. If estimated rows differ greatly from actual rows, the planner statistics are stale, so run `ANALYZE`. High buffer reads point to a cold cache.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Staff</strong> · How do you add an index to a huge table that is serving live traffic?</summary>
+
+Use `CREATE INDEX CONCURRENTLY` in PostgreSQL. A plain `CREATE INDEX` blocks writes for the whole build, which can be minutes on a large table. The concurrent build keeps the table writable but takes longer. Caveats: it cannot run inside a transaction, and a failed build leaves an invalid index that you must drop and retry. Monitor it with `pg_stat_progress_create_index`.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Staff</strong> · A write-heavy table has ten indexes and writes are slow. What do you do?</summary>
+
+Every index multiplies write cost, since one logical insert becomes a write to the table plus each index. The page cites a table with 10 indexes being about 5x slower than the same table with 2. Find indexes with `idx_scan = 0` in `pg_stat_user_indexes`, drop the unused ones, and index only columns you actually query. Review monthly, since access patterns change.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Staff</strong> · Orders are 99% completed, but your queries only touch pending ones. How do you index?</summary>
+
+Use a **partial index**, for example `CREATE INDEX ... ON orders(user_id) WHERE status = 'pending'`. It indexes only the small subset you query, so it is much smaller, faster and cheaper to maintain than a full index. The query's `WHERE` clause must match the index condition. The same trick works for `deleted_at IS NULL` on soft-deleted tables.
+
+</details>
+
+<details>
+<summary><strong>Q19 · Staff</strong> · Why do systems that work fine at 1M rows often fall over at 10M, and how do you prevent it?</summary>
+
+A full scan that is tolerable at 1M becomes unacceptable at 10M, so any missing or badly ordered index surfaces at scale. The page's examples: a missing index on `pull_requests.head_sha` caused a 30-minute outage by forcing full scans on 50M rows, and a composite `(shop_id, status, created_at)` index cut a checkout query from 500ms to 3ms. Prevent it by deriving indexes from access patterns up front and checking plans with `EXPLAIN` on production-sized data.
+
+</details>
+
+<details>
+<summary><strong>Q20 · Staff</strong> · When is a covering index worth its cost?</summary>
+
+On a hot read path where the same few columns are always fetched together, since it removes the table fetch entirely (an index-only scan). In PostgreSQL 11+, use `INCLUDE (email, name)` to carry extra columns in the index leaf. The price is a larger index and slower writes, so avoid it on write-heavy tables or for rarely used queries.
+
+</details>
 
 ---
 

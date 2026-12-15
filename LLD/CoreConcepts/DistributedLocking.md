@@ -66,23 +66,19 @@ graph TB
 
 ## 🧒 Layman's Explanation
 
-Imagine three everyday scenes — each captures a different facet of distributed locking.
+A distributed lock works like the **conch shell** in *Lord of the Flies*: only the boy holding it may speak, so only one **client** works on a shared **resource** at a time. If the holder wanders off with it, the group agrees the conch is up for grabs again after 60 seconds, which is the lock's **TTL**. If a split camp leaves two boys both claiming it, every conch carries a rising number and the listener obeys only the highest number it has seen, which is a **fencing token** checked by the **storage layer**.
 
-**The single-stall airplane bathroom.** There's exactly one toilet, and the "occupied" sign is the lock. When you slide the bolt, the sign flips red and nobody else can walk in. If you forget to lock the door, two passengers might barge in at the same time — that's a race condition. The auto-lock with a timer on the door is the lock's TTL: a safety net so a fainted passenger doesn't strand the rest of the cabin forever.
-
-**The conch shell from Lord of the Flies.** The rule is simple: only the boy holding the conch may speak. Pass it around to take turns. But what if the holder dies in the jungle still clutching the conch? The tribe needs a fallback rule — "if no one speaks for 60 seconds, the conch is up for grabs again." That's a TTL. And what if, after a thunderstorm splits the camp in two, two boys both swear they hold the conch? You hand out **numbered conches** and only honor commands from the highest number anyone has seen. That's a fencing token.
-
-**The single ticketing window at a busy box office.** Customers form one line; the cashier serves one person at a time. Two fans cannot pay for seat 12B simultaneously because the cashier (the lock) only talks to one of them. Without that single window, you'd double-book the seat.
-
-### Dangerous failure modes, in plain language
-
-- **Holder crashes without releasing.** Someone died holding the conch. Without a TTL, the tribe sits in silence forever. This is why every distributed lock must auto-expire.
-- **Two clients both think they hold the lock.** A network partition means two boys each believe they have the conch. Numbered conches (fencing tokens) save you: the storage layer only listens to the highest number it has ever seen and rejects stale ones.
-- **Slow process holds the lock past its TTL.** You fell asleep in the bathroom past closing. The flight attendant unlocked the door for the next passenger — and now there are two of you inside. Your "I still have the lock" belief is a lie. Heartbeats (renewing the TTL) and fencing tokens are the defenses.
-
-### When the analogy breaks down
-
-Real distributed locks across machines are dramatically harder than an airplane bathroom. The network can lie (a "yes" reply may never arrive, or arrive late), clocks on different servers drift apart, and a process can pause for seconds during garbage collection or VM migration — long enough to lose its lock without realizing. There is no single hallway you can walk down to check who's inside. That's why the core distributed-systems lesson is **use locks sparingly**: prefer idempotency keys, optimistic concurrency, or single-writer designs whenever you can. A lock is a promise the network may quietly break.
+```mermaid
+flowchart LR
+    C["Conch shell<br/>(lock key in Redis or ZooKeeper)"] --> A["Boy holding it<br/>(client)"]
+    T["60 second rule<br/>(TTL)"] --> C
+    A --> N["Number on the conch<br/>(fencing token)"]
+    N --> L["Listener obeys highest number<br/>(storage layer)"]
+    style C fill:#e1f5ff
+    style T fill:#FFE4B5
+    style N fill:#FFE4B5
+    style L fill:#90EE90
+```
 
 ---
 
@@ -712,6 +708,158 @@ Use this checklist when reviewing a production lock. Grouping by responsibility 
 | **Kubernetes** | Controller leader election | etcd leases |
 | **Kafka** | Broker controller election | ZooKeeper (migrating to KRaft) |
 | **AWS Lambda** | Exactly-once cron triggers | DynamoDB conditional writes |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🔴 Basics: Redis Locks
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Why can't a normal in-process mutex protect a resource shared by many servers, and what are typical cases that need a distributed lock?</summary>
+
+A mutex only coordinates threads inside one process. Servers on different machines share no memory, so each would happily enter its own critical section. A **distributed lock** moves the "who may proceed" decision into a shared service. Typical cases are preventing double-processing of an order, double-booking a listing for the same night, and making sure only one scheduler instance fires a cron job.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Walk me through acquiring and releasing a lock with Redis. What does each part of the command do?</summary>
+
+Acquire with a single `SET lock:{resource} <token> NX PX 30000`. `NX` sets the key only if it does not exist, so two servers cannot both win. The random **token** records who owns it. `PX` is the **TTL**, so a crashed holder cannot leave the lock behind forever. Release must check the token and delete in one atomic step, which is why it uses a **Lua script** instead of a separate GET and DEL.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Why does the release step compare a token before deleting the key?</summary>
+
+Without the check, a client whose lock already expired could delete a lock now held by someone else. The unique token proves ownership. The check and the delete must be one atomic operation, because with a separate GET followed by DEL another client could acquire the lock in between. A Lua script runs atomically inside Redis, which closes that gap.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · How do you choose a lock TTL? What goes wrong if it is too short or too long?</summary>
+
+Too short, and the lock expires mid-work, so two holders run at once. Too long, and a crashed holder blocks everyone for minutes. The page's guidance is about **2-3x the expected duration of the operation**, plus a **heartbeat** that extends the TTL for long jobs. Never skip the TTL entirely, since a crash then becomes a permanent deadlock.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · A client fails to acquire the lock. What should the code do?</summary>
+
+Treat it as a failure and not run the critical section. A common bug is calling `SET NX`, ignoring the result and processing the order anyway, which means the lock protects nothing. Check the return value and either raise a "retry later" error or retry with a bounded wait, depending on whether the caller can wait.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · At what granularity would you lock for an order system: all orders, one order, or something else?</summary>
+
+Lock the smallest unit that actually must not run concurrently. One lock for all orders serializes everything and kills throughput. The page recommends a per-user key such as `lock:user:{user_id}:orders`, because operations on one user's orders can conflict with each other while different users never do. A lock per single row can miss conflicts that span a user's related orders.
+
+</details>
+
+### 🔐 Redlock, Fencing and Consensus
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Process 1 holds a lock with a 30 second TTL and pauses for 31 seconds in garbage collection. What happens, and how do you defend against it?</summary>
+
+The lock expires while P1 is paused. P2 acquires it and writes to the database. P1 then wakes up still believing it holds the lock and writes too, so the same work is processed twice. A **heartbeat** renewal does not help if the whole process is frozen, because the renewal thread is paused as well. The robust defense is a **fencing token**, so the database rejects the stale write from P1. Keep the TTL sized sensibly as a first line of defense.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Why is a lock on a single Redis master with a replica not safe for strict correctness?</summary>
+
+Replication is asynchronous. If the master crashes after granting the lock but before the key reaches the replica, the replica is promoted with no record of the lock. A second client then acquires it, and both believe they hold it. This is acceptable only when a brief split-brain during failover is tolerable, such as job deduplication.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Explain how Redlock works and why it needs a majority.</summary>
+
+The client records the start time, then tries `SET NX PX` on **5 independent Redis instances** (no replication between them) with short timeouts. It holds the lock only if it got a **majority** (3 of 5) and the **validity time** is still positive, where validity is the TTL minus the time spent acquiring minus a clock drift margin. If it fails, it releases whatever it did acquire. Majority means any two clients must overlap on at least one instance, so they cannot both succeed, and one or two dead instances do not stop locking.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · Is Redlock safe enough for financial operations? What is the criticism?</summary>
+
+Martin Kleppmann's 2016 critique argues Redlock is still unsafe when a process pause is combined with clock skew, because it relies on timing assumptions. Redlock also costs five Redis instances. For strict correctness the page recommends pairing any lock with **fencing tokens**, or using a consensus system like ZooKeeper or etcd. In an interview, say that the lock gives efficiency and the fencing check gives correctness.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · What is a fencing token and how does the storage layer use it?</summary>
+
+A fencing token is a **monotonically increasing number** issued each time the lock is granted. The client sends it with every write, and the resource remembers the highest token it has seen and rejects anything lower. Example: P1 gets 33 and pauses, the lock expires, P2 gets 34 and writes. When P1 wakes up and writes with 33, the database rejects it. The check must live in the resource being protected, not in the client.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · Can the random UUID in your Redis lock serve as a fencing token? Where do real tokens come from?</summary>
+
+No. A random UUID has no order, so the database cannot tell which holder is newer. The token must increase with each grant. ZooKeeper provides one through the sequence number of an ephemeral sequential node. The same idea appears as version numbers in SQL optimistic locking, DynamoDB conditional writes and Kafka producer epochs.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Senior</strong> · When would you pick ZooKeeper or etcd over Redis for a lock?</summary>
+
+Pick them when correctness matters more than speed: leader election, distributed configuration, service registration and critical financial operations. They use consensus (ZAB for ZooKeeper, Raft for etcd) so they are strongly consistent, at roughly 5-10ms against about 1ms for Redis. Redis suits best-effort uses such as cache stampede prevention, rate limiting and job deduplication.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · How do ZooKeeper and etcd release a lock automatically when a holder crashes?</summary>
+
+ZooKeeper locks use **ephemeral nodes**, which are deleted when the client's session expires. etcd uses a **lease** with a TTL that the holder keeps refreshing, and the key attached to the lease disappears when it lapses. Both give crash cleanup like a Redis TTL, but backed by a consensus cluster. The trade-off is the same one: failover is not instant, since others wait for the session or lease to expire.
+
+</details>
+
+### 🏭 Alternatives and Production Patterns
+
+<details>
+<summary><strong>Q15 · Senior</strong> · A payment request may be retried by the client. How do you prevent double charging, and do you need a lock?</summary>
+
+Start with an **idempotency key** and avoid the lock if you can. The client sends a unique key with each charge. The server inserts it with `ON CONFLICT DO NOTHING`, processes the charge only if the insert was new, and stores the response. A retry finds the key and returns the saved response without charging again. Stripe stores keys in PostgreSQL this way. It is simpler than locking and has no expiry problem.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Senior</strong> · When is optimistic locking better than a distributed lock, and when is it worse?</summary>
+
+With **optimistic locking** you read a row with its version and update only if the version is unchanged: `UPDATE ... WHERE id = 5 AND version = 7`. Zero rows affected means a conflict, so retry. No lock exists, so nothing can expire or be held by a crashed process. It fits rare conflicts and read-heavy data. Under high contention it degrades into many retries, and a real lock or queue is better.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Staff</strong> · Walk me through the decision of which mechanism to use for "prevent concurrent access".</summary>
+
+Ask in order. Can idempotency keys solve it? Then no lock. Is it scoped to one PostgreSQL database? Use **advisory locks** or optimistic locking, noting advisory locks do not work across multiple DB servers. Is best effort enough, such as job dedup? Use Redis `SET NX`. Is strong consistency needed? Use etcd or ZooKeeper plus fencing tokens, and consider Redlock only if a brief failure window is acceptable.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Staff</strong> · Design leader election for a set of service instances. What happens when the leader crashes?</summary>
+
+Each instance tries to acquire a `/leader` key in etcd or ZooKeeper with a TTL, for example 10s. One wins and renews its lease about every 5s, doing leader work such as scheduling jobs. If it crashes, renewals stop, the lease expires after 10s, and another instance acquires the key. Expect up to roughly one TTL without a leader. A paused old leader can still act after losing leadership, so protect shared writes with fencing tokens. Kubernetes controller managers use etcd for this.
+
+</details>
+
+<details>
+<summary><strong>Q19 · Staff</strong> · Design double-booking prevention for a listing's nights. Is the lock alone enough?</summary>
+
+Take a lock per listing (and date range) so concurrent bookings queue up instead of racing. Airbnb uses distributed locks for this. But the lock is the efficiency layer. Make the **database enforce correctness** with a conditional write or version check, so a holder that lost its lock during a pause cannot overwrite a newer booking. That keeps correctness independent of timing.
+
+</details>
+
+<details>
+<summary><strong>Q20 · Staff</strong> · Your heartbeat thread fails to renew the lock because the key now belongs to someone else. What should the worker do?</summary>
+
+It must treat the lock as lost: stop the critical section as soon as possible and not commit further writes. In the page's renewal loop, a mismatch ends renewal, but the main work would not know unless it checks. Renewal should itself be atomic, like release, so it extends the TTL only if the token still matches. Combine it with fencing so late writes are rejected. Also monitor lock wait time and contention to catch this in production.
+
+</details>
 
 ---
 
