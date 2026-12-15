@@ -18,12 +18,20 @@ Master the fundamental tradeoffs between consistency and availability in distrib
 
 ## 🧒 Layman's Explanation
 
-Imagine the same guestbook is kept by two librarians — one in the USA, one in Europe — and they normally phone each other whenever someone signs it, so both copies stay identical. One day the phone line between them goes down (a **network partition**). Now a visitor in Europe asks the local librarian for the *latest* entry. The librarian has two honest choices:
+Imagine one guestbook kept by two librarians, one in the USA and one in Europe. They normally phone each other after every signature so both copies match. One day the phone line goes down (a **network partition**). A visitor in Europe asks for the latest entry, and the local librarian has two honest answers. "Come back when the line is fixed" never shows anything that might be wrong, which is choosing **consistency**. "Here is what I have, it may be a few minutes old" always answers, which is choosing **availability**. There is no third answer where both copies agree while the line is dead. For a guestbook name, stale beats an error. For "is this the last seat on the flight?", you would rather refuse than sell it twice.
 
-- "I can't be sure this is current right now — come back when the line is fixed." That's choosing **consistency**: never show something that might be wrong, even if it means showing nothing.
-- "Here's what I have; it might be a few minutes out of date." That's choosing **availability**: always give an answer, even if it's slightly stale.
-
-There's no third option where both librarians magically agree while the phone line is dead — that's the whole theorem. And the "right" answer depends on the stakes: for a name in a guestbook, stale-but-there beats an error. For "is this the last seat on the flight?", you'd rather refuse to answer than sell it twice.
+```mermaid
+flowchart LR
+    L1["Librarian in the USA<br/>(node)"] -.->|"phone line down"| L2["Librarian in Europe<br/>(node)"]
+    V["Visitor asks for the latest entry<br/>(read request)"] --> L2
+    L2 --> A["Come back later<br/>(choose consistency)"]
+    L2 --> B["Maybe stale answer<br/>(choose availability)"]
+    style L1 fill:#e1f5ff
+    style L2 fill:#e1f5ff
+    style V fill:#f3e5f5
+    style A fill:#FFB6C1
+    style B fill:#90EE90
+```
 
 ## 🎯 What is CAP Theorem?
 
@@ -211,6 +219,86 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 - **The choice drives your architecture**: consistency-first leans on distributed transactions, single-node designs, and RDBMS/Spanner/DynamoDB-strong; availability-first leans on read replicas, CDC, and Cassandra/Redis clusters/DynamoDB multi-AZ.
 - **It's not always binary** — mature systems mix models per feature (Ticketmaster: consistent bookings, available browsing; Tinder: consistent matching, available profiles).
 - **Consistency is a spectrum** — strong → causal → read-your-own-writes → eventual — pick the weakest model your requirements can tolerate to buy back performance and availability.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🎯 The Core Trade-off
+
+<details>
+<summary><strong>Q1 · Mid</strong> · CAP says you get only two of three properties. Why do interviewers treat it as a choice between just consistency and availability?</summary>
+
+Because **partition tolerance** is a must in any distributed system: network failures will happen and the system has to keep operating through them. That leaves one real decision, made when a partition occurs: do you prioritize **consistency** (all reads return the latest write) or **availability** (every request to a non-failing node gets a response, possibly stale)?
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Is "consistency" in CAP the same as the consistency in ACID?</summary>
+
+No, they are different. **CAP consistency** is about all nodes agreeing on the latest value, so a read after a write returns that write from any node. ACID consistency is about a transaction moving the database from one valid state to another. The page calls the naming confusing, so say which one you mean when you use the word.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · A site has servers in the USA and Europe, and the link between them breaks. A European user views a profile that was just renamed in the USA. What do you show, and why?</summary>
+
+Show the **old name** (choose availability). Seeing a stale name is better than seeing no name, and the replica catches up when the partition heals. Contrast that with seat 6A on a flight: if a partitioned replica shows it as free and sells it again, two people show up for one seat. The ask-yourself question is whether it would be catastrophic if users briefly saw inconsistent data. If yes, choose consistency. If not, choose availability.
+
+</details>
+
+### 🏗️ Design Consequences
+
+<details>
+<summary><strong>Q4 · Senior</strong> · You decide the system must be consistent. What does the design look like, and what does it cost?</summary>
+
+Options are **distributed transactions** such as two-phase commit across stores like the cache and database, or a **single-node** database with one source of truth. Technologies include traditional RDBMSs (PostgreSQL, MySQL), Google Spanner and DynamoDB in strong consistency mode. The costs are higher latency, since the system makes sure all nodes agree before answering, and for the single node, limited scalability. The benefit is that propagation problems disappear or stay bounded.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · You decide availability matters more. What do you build, and what do users experience?</summary>
+
+Use **read replicas with asynchronous replication**, so reads can be served from any replica even if it lags. Use **Change Data Capture (CDC)** to propagate changes from the primary to replicas, caches and other systems asynchronously, so the primary stays available. Technology examples are Cassandra, DynamoDB in a multi-AZ configuration and Redis clusters. Users may see **stale data** for seconds or minutes, which is eventual consistency. It is the default of most distributed databases, and what you implicitly choose when you favor availability.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · For a ticketing system like Ticketmaster, do you pick CP or AP?</summary>
+
+Both, per feature. **Booking a seat** needs strong consistency to prevent double-booking. **Viewing event details** can favor availability, because a slightly outdated description is acceptable. A good interview line is "consistency for booking transactions, availability for browsing". The same pattern fits Tinder: matching is consistent (two users who swipe right at about the same time should both see the match) while profile viewing is available.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · An interviewer asks "is your database CP or AP?" and you are using DynamoDB. How do you answer?</summary>
+
+Say it is a configuration choice, not a fixed label. Most modern distributed databases offer options for both consistency and availability. DynamoDB can be used in **strong consistency mode** for consistency-first paths, or in a **multi-AZ configuration** for availability-first ones. So the real answer ties back to the requirement: per feature, ask whether stale reads would be catastrophic, then choose the setting and say what it costs in latency or staleness.
+
+</details>
+
+### 🎚️ The Consistency Spectrum and the Interview
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Name the consistency models between strong and eventual, and give a use case for each.</summary>
+
+From strictest to most relaxed: **strong** (all reads reflect the latest write, the most expensive, needed for things like bank balances), **causal** (related events appear in the same order for everyone, such as a comment never appearing before its post), **read-your-own-writes** (you see your own updates immediately, though others may see older versions, common for profile edits on social media) and **eventual** (converges over time, as in DNS). Pick the weakest model your requirements tolerate, so you buy back performance and availability.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · Users on a social app edit their profile photo and then see the old one after refresh, but strong consistency for everyone is too expensive. What do you do?</summary>
+
+You do not need strong consistency, only **read-your-own-writes**: the author sees their own update immediately while other users may see the old photo for a while (eventual consistency). That keeps the system available and fast for everyone else. A common way to achieve it, though the page does not detail the mechanism, is to serve a user's reads of their own recent changes from a source that already has them. The point of the answer is choosing the weakest model that fixes the visible problem.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · Where in a system design interview do you raise CAP, and how does it shape the rest of the design?</summary>
+
+When you discuss **non-functional requirements**, after aligning on features. Ask "does this system prioritize consistency or availability?" It should be one of the first things you settle, because it cascades into architecture and technology selection. Consistency-first leans on transactions, a single source of truth and databases such as Postgres or Spanner. Availability-first leans on replicas, CDC and stores such as Cassandra. State the choice per feature, justify it by the cost of a stale read, then move on.
+
+</details>
 
 ## 📚 Related Concepts
 

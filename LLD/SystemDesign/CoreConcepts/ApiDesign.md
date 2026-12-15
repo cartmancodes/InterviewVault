@@ -27,13 +27,21 @@ API design follows predictable patterns. You'll pick a protocol, define your res
 
 ## 🧒 Layman's Explanation
 
-Think of your API as the **menu and ordering system at a restaurant**. The kitchen (your server) does the real work, but customers (clients) never walk in and start cooking — they interact through a well-defined contract.
+Think of an API as the **menu and ordering system at a restaurant**. The **server** is the kitchen that does the real work. The **clients** are customers who never walk in and cook. They order through a fixed contract instead. With **REST**, you point at named dishes and use standard gestures: take, place, replace, remove. With **GraphQL**, you tell the waiter exactly what should be on your plate and nothing more. With **RPC**, you skip the menu and call out an action, like "make a booking". Every order carries the table number on the ticket (a **path parameter**), an optional side note (a **query parameter**) and the order slip itself (the **request body**). The waiter brings back a verdict (the **status code**) and the food (the **response body**).
 
-- **REST** is ordering by pointing at named dishes on the menu. Everything is a *thing* (a noun): "table 12's order," "the salmon plate." You use standard gestures — take (GET), place (POST), replace (PUT), remove (DELETE).
-- **GraphQL** is telling the waiter *exactly* what you want on your plate: "the salmon, but only the fish and the lemon, hold everything else." One conversation, precisely the data you asked for — no more, no less.
-- **RPC** is skipping the menu and calling the kitchen directly to *do something*: "checkPermission," "createBooking." You think in actions, not dishes.
-
-And when you place an order, *where* you put each detail matters: the table number is written on the ticket itself (**path parameter**, required), "make it spicy" is a note on the side (**query parameter**, optional), and the full list of items is the order slip (**request body**, the payload). The waiter then brings back both a status ("here you go" = 200, "we're out of that" = 404) and the food itself (the response body).
+```mermaid
+flowchart LR
+    C["Customer<br/>(client)"] --> W["Waiter and menu<br/>(API contract)"]
+    T["Table number<br/>(path parameter)"] --> W
+    N["Side note<br/>(query parameter)"] --> W
+    S["Order slip<br/>(request body)"] --> W
+    W --> K["Kitchen<br/>(server)"]
+    K --> R["Plate plus a verdict<br/>(response body and status code)"]
+    style C fill:#f3e5f5
+    style W fill:#FFE4B5
+    style K fill:#e1f5ff
+    style R fill:#90EE90
+```
 
 ## 🔌 API Types
 
@@ -447,6 +455,109 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 - **Put inputs in the right place.** Path parameters identify the resource (required), query parameters filter/modify (optional), and the request body carries the payload.
 - **Pick a pagination and versioning strategy.** Offset-based pagination is simple; cursor-based is stable under inserts. URL versioning (`/v1/events`) is the safe interview default.
 - **Show security awareness without overbuilding.** JWTs for user sessions, API keys for service/3rd-party access, RBAC for permissions, and rate limiting (return `429`) to prevent abuse — but timebox the whole API step to ~5 minutes.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🔌 Choosing a Protocol
+
+<details>
+<summary><strong>Q1 · Mid</strong> · You are asked to design the APIs for a Ticketmaster-style system. Which protocol do you pick, and why?</summary>
+
+Default to **REST**. It is well understood, has great tooling, maps naturally to CRUD and HTTP semantics, and covers roughly 90% of use cases. Reach for **GraphQL** only if the interviewer signals over-fetching or under-fetching problems. Reach for **RPC** (gRPC) for internal service-to-service calls where performance matters. The page's advice is to say "I'll use REST APIs" and move on, because the API step is only about 5 minutes.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Senior</strong> · The mobile app needs only a few event fields, but the web dashboard needs events, venues and ticket availability. How do you handle that, and what does it cost you?</summary>
+
+With REST you have two bad options: many endpoints for different clients, or fat responses that make mobile **over-fetch**. **GraphQL** fixes this with one endpoint where each client asks for exactly the fields it needs, in one query. It also lets frontend teams add fields without backend deployments. The cost is complexity: you need query parsing, schema validation and often more sophisticated caching, plus the N+1 problem. For most interviews REST is simpler unless the problem calls for that flexibility.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · What is the N+1 problem in GraphQL, and how do you fix it?</summary>
+
+When a client queries 100 events with their venues, a naive resolver runs 1 query for the events and then 1 query per venue, so 101 database queries instead of 2. The fix is **batching** (the dataloader pattern), which groups the related lookups into one query. It works, but it is extra machinery you do not need with a REST endpoint that joins the data itself. This is the main GraphQL gotcha to mention.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Staff</strong> · Your system has a public API for mobile and web clients and many internal microservices. Do you use one protocol everywhere?</summary>
+
+No. Use **REST** for the public endpoints that mobile apps and web clients consume, and **gRPC** for internal calls between, for example, the booking, payment and inventory services. gRPC uses Protocol Buffers and HTTP/2, so it is faster than JSON over HTTP, and the generated clients give compile-time type safety across languages (a Go service and a Java service can share one `.proto`). It also supports streaming. The trade-off is that internal services do not need REST's resource semantics, while public clients benefit from REST's familiarity. In an interview you usually only outline the user-facing APIs and say internal services talk over RPC.
+
+</details>
+
+### 🧭 Designing REST Endpoints
+
+<details>
+<summary><strong>Q5 · Mid</strong> · Users can "book" tickets. How do you model that as a REST resource?</summary>
+
+REST resources are **things**, not actions, so you model the booking as a noun and create it with `POST /events/{id}/bookings`. The server assigns the ID and returns the new booking, and you read it back with `GET /bookings/{id}`. Resources should be plural nouns (events, venues, tickets, bookings), which most interviewers will not check but some do. Putting a verb like `/bookTicket` in the URL is the RPC style, not REST.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · When do you use a path parameter and when a query parameter? Use the tickets of an event as the example.</summary>
+
+Use a **path parameter** when the value is required to identify the resource, such as `/events/{id}/tickets`, because the request makes no sense without the event. Use a **query parameter** for optional filtering, sorting or pagination, such as `/tickets?event_id=123&section=VIP`. The request **body** is for the payload you are creating or updating. A quick rule: path is structural, query is a modifier, body is the data.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · A user taps "book" and the network drops before the response arrives. The client retries. How do you avoid a duplicate booking?</summary>
+
+`POST` is neither safe nor **idempotent**, so a retry can create a second booking. That is exactly why idempotency matters when networks fail. `GET`, `PUT` and `DELETE` are idempotent, so retrying them is safe. For the POST, a well-established fix is to have the client send a unique idempotency key that the server stores, so a repeated request returns the original booking instead of creating a new one. The page itself only states the problem, so present the key as the standard remedy.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · What is the difference between PUT and PATCH, and is PATCH idempotent?</summary>
+
+**PUT** replaces the entire resource with what you send (or creates it), and it is idempotent. **PATCH** updates only part of a resource, such as just the email. PATCH is not guaranteed to be idempotent because it depends on the implementation. A PATCH that says "set email to X" is idempotent, while one that says "append to this list" is not. If you are unsure, say so and explain which semantics your PATCH uses.
+
+</details>
+
+### 📄 Pagination and Versioning
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Compare offset-based and cursor-based pagination. Which do you use for the events list?</summary>
+
+**Offset** (`/events?offset=20&limit=10`) is simple and supports "jump to page 5", but if someone adds an event while you page through, rows shift and you can see duplicates or miss records. It also gets worse on large datasets. **Cursor** pagination returns a `next_cursor` that points at the last record (an ID or timestamp), so it is stable under inserts, but you lose random page jumps. For an interview, offset is usually fine unless the data is real time or the interviewer asks about high volume. Interviewers care more that you remembered pagination at all.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · You expose a public API that third parties use. How do you evolve it without breaking existing clients?</summary>
+
+Version it, because you cannot control when clients update their code. **URL versioning** (`/v1/events`, `/v2/events`) is explicit, easy to understand and lets you route each version to its own code path. **Header versioning** (`Accept-Version: v2`) keeps URLs clean and fits HTTP standards, but it is less visible and harder to test in a browser. The safe interview default is URL versioning. Keep older versions running while clients migrate. The page notes versioning is often skipped in interview designs, but it matters in practice.
+
+</details>
+
+### 🔒 Security and Protection
+
+<details>
+<summary><strong>Q11 · Mid</strong> · API keys or JWTs: which do you use, and for whom?</summary>
+
+Use **API keys** for server-to-server calls and for third-party developers who need programmatic access. They are long random strings that you look up in your database, along with permissions or rate limits. Use **JWTs** for user sessions in web and mobile apps, because they carry user context and an expiration. API keys are almost never right for user-facing products, since users should not manage long strings and keys do not expire or carry user context. Also separate **authentication** (who you are) from **authorization** (what you may do, such as cancelling only your own booking).
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · Walk me through how a JWT is validated at the API gateway, and what is the downside of this stateless design?</summary>
+
+The gateway checks the token's **signature** with the verification key and reads the `user_id`, role and `exp` straight from the token, with no database lookup. It forwards the request with the user context, and the booking service then authorizes the action (for example, owns this booking or is admin). Any service holding the key can validate tokens independently, which suits distributed systems. The downside is that the server keeps no session state, so a token stays valid until it expires. Revoking one early needs extra machinery such as short lifetimes or a deny list, which is a well-established point rather than one made by the page. The page's alternative is to store the session in a database.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · How do you protect the API from abuse, and where do you enforce it?</summary>
+
+Apply **rate limiting** and return `429 Too Many Requests` when a client exceeds its limit. Typical strategies are per-user limits (1000 requests per hour), per-IP limits for unauthenticated traffic (100 requests per hour) and endpoint-specific limits (10 booking attempts per minute to stop scalping). You normally enforce it at the **API gateway** or in application middleware. In an interview a single sentence is usually enough, and you only design the algorithm if asked.
+
+</details>
 
 ## 📚 Related Concepts
 

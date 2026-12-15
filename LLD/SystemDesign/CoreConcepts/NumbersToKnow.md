@@ -17,9 +17,19 @@
 
 ## 🧒 Layman's Explanation
 
-Imagine you're moving house and you assume you'll need a whole fleet of trucks making dozens of trips. But you're picturing the little handcart your grandparents used decades ago. In reality, a modern moving truck is enormous — one trip might carry everything you own. If you plan the whole move around the old handcart, you'll hire far too many trucks, coordinate a needlessly complex convoy, and spend money and effort solving a problem you don't actually have.
+Imagine you are moving house and you plan for a fleet of trucks making dozens of trips, because you picture the little **handcart** your grandparents used. A modern **moving truck** is enormous, and one trip may carry everything you own. Plan around the handcart and you will hire too many trucks and run a needlessly complex convoy. System design has the same trap. Many engineers still pack for the handcart: they reach for **sharding**, **message queues** and **distributed caches** because they remember when a database topped out at 100GB. Today one database holds tens of terabytes and one cache holds about 1TB in RAM. Use one machine when one will do, and scale out only after you have done the math.
 
-System design is the same. Many engineers still "pack for the handcart" — they reach for sharding, message queues, and distributed caches because they remember when a database maxed out at 100GB and a Redis instance held 32GB. But today's single "truck" is huge: one database holds tens of terabytes, one cache holds ~1TB in RAM, one server juggles 100k+ connections. Knowing the real size of the modern truck is what lets you make the right call — one machine when one will do, and scaling out only when you've done the math and genuinely need it.
+```mermaid
+flowchart LR
+    H["Handcart<br/>(2015-era limits like a 100GB database)"] -->|"plan around it"| O["Too many trucks and a complex convoy<br/>(needless sharding, queues and caches)"]
+    T["Modern truck<br/>(one database holds tens of TB, one cache about 1TB)"] -->|"do the math first"| R["One machine when one will do<br/>(scale out only past real limits)"]
+    style H fill:#FFB6C1
+    style O fill:#FFB6C1
+    style T fill:#e1f5ff
+    style R fill:#90EE90
+```
+
+## 🧭 Overview
 
 Our industry moves fast. The hardware we build systems on evolves constantly, which means even recent textbooks can become outdated quickly. A book published just a few years ago might be teaching patterns that still make sense, but quoting numbers that are off by orders of magnitude.
 
@@ -214,6 +224,84 @@ Answer the question below to find your gaps.
 - **Know the scale triggers per component:** caches past ~1TB or 100k+ ops/sec; databases past ~50 TiB or 10k+ write TPS; message queues nearing 800k msgs/sec per broker or ~200k partitions per cluster.
 - **Modern queues are fast enough for synchronous flows** (1–5ms end-to-end) as long as there's no backlog — reliable delivery without forcing every API async.
 - **Costs rarely decide interviews.** Don't memorize pricing tables; aim for order-of-magnitude estimates and flag only egregiously wasteful designs (100 machines when 1 will do).
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧮 Estimation and Scale Triggers
+
+<details>
+<summary><strong>Q1 · Mid</strong> · You are designing Yelp with 10M businesses. Does the database need sharding?</summary>
+
+Do the math first. 10M businesses at roughly 1KB each is `10M * 1KB = 10GB`. Even if you 10x it to account for reviews stored in the same database, you are at about 100GB. A single modern database handles tens of terabytes, so **sharding is not needed**. This is the premature-sharding mistake the page calls the biggest one candidates make. You would still run a primary with read replicas for availability, but that is replication, not partitioning.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Roughly what can one relational database instance handle, and what are the signals that you must scale it out?</summary>
+
+Storage up to about 64 TiB for most engines (Aurora up to 256 TiB), reads of 1-5 ms for cached data and 5-30 ms for disk, commit latency of 5-15 ms, up to about 50k read TPS and 10-20k write TPS on a single node, and 5-20k concurrent connections. Triggers to consider sharding: a dataset approaching 50 TiB, write throughput consistently above 10k TPS, uncached read latency requirements below 5 ms, geographic distribution needs and backup windows stretching into hours. Ask whether the driver is data volume, operations or geography, because the fix differs.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · A LeetCode-style leaderboard has 100k competitions and up to 100k users per competition. Can one cache hold it?</summary>
+
+Estimate: `100k * 100k * (36B ID + 4B float rating)` is 10 billion entries at 40 bytes, about **400GB**. That is more than the Yelp example, but it still fits in a single large cache, since in-memory caches go up to about 1TB on memory-optimized instances. So no sharding is needed. Check throughput as well: a single instance handles 100k-200k+ operations per second, and the real bottleneck at scale is usually ops per second or network bandwidth, not memory size.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Your system takes 5k writes per second. Do you put a message queue in front of the database?</summary>
+
+Usually not. A well-tuned Postgres instance with simple writes handles **20k+ writes per second**, so 5k does not justify a queue. What actually limits write capacity is complex multi-table transactions, write amplification from too many indexes, cascading updates and heavy concurrent reads. Queues earn their complexity when you need guaranteed delivery during downstream failures, event sourcing, absorbing spikes beyond the database's capacity (above 20k+ WPS on one Postgres) or decoupling producers from consumers. Try cheaper options first: batch writes, schema and index tuning, connection pooling and async commits for non-critical writes.
+
+</details>
+
+### 🧠 Component Judgment
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What latency numbers should you have in your head for network hops?</summary>
+
+Within a datacenter, latency is predictable: **sub-1 ms** inside a single AZ, **1-2 ms** across AZs in a region and **50-150 ms** cross-region. Datacenter bandwidth is commonly 25 Gbps, up to 50-100 Gbps on high-performance instances. This lets you reason about distributed designs reliably, and shows why cross-region calls on a request's critical path are expensive compared with same-region ones.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · An interviewer says "reads will be slow, so add a cache." How do you respond using real numbers?</summary>
+
+Candidates tend to overestimate SSD latency. An indexed lookup of a simple key or row takes **sub-millisecond to a few milliseconds**, so a cache is not automatically needed. The page notes this only applies to simple indexed lookups, and it is still wise to cache expensive queries. If you do need one, an in-memory cache gives under 1 ms reads. Quantify first, then add infrastructure only if the numbers do not meet the requirement.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · How do you think about scaling application servers?</summary>
+
+Modern servers have 8-64 cores and 64-512GB of RAM, and an optimized instance can hold 100k+ concurrent connections. **CPU is usually the first bottleneck, not memory**, so scale horizontally when CPU is consistently above 70-80%, when latency exceeds the SLA or when network bandwidth nears the limit. Use the spare memory for local caching and in-memory computation. Containerized apps start in 30-60 seconds, so aggressive auto-scaling is a viable alternative to over-provisioning.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Staff</strong> · How big can a cache get before you shard it, and does "cache everything" make sense?</summary>
+
+Caches routinely reach terabyte scale, up to about 1TB on memory-optimized instances, at under 1 ms reads. Consider scaling when the dataset approaches 1TB, throughput is sustained above 100k ops per second or read latency requirements fall below 0.5 ms. The page argues that caching an entire database, even hundreds of gigabytes, often costs less than engineering time spent on selective caching logic. The cheat sheet adds symptoms to watch: hit rate below 80%, memory use above 80% and cache churn.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · Can you put a message queue inside a synchronous request flow?</summary>
+
+Yes, as long as there is **no backlog**. Modern queues such as Kafka reach up to about 1M messages per second per broker with 1-5 ms end-to-end latency in a region, so you get reliable delivery and decoupling without forcing the API to be async. Watch the scale triggers: throughput nearing 800k messages per second per broker, partition counts approaching 200k per cluster, consumer lag that keeps growing and cross-region replication needs. Growing lag is what turns the sub-5 ms assumption false.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · Does a "single database instance" mean a single point of failure, and what else should drive a decision to shard?</summary>
+
+No. You would still run a primary with read replicas and multi-AZ failover, such as Aurora's. **Replication for availability is a separate concern from partitioning for scale.** When you consider sharding, ask what is driving it: pure data volume, operational limits such as backup windows that stretch into hours, or the need for geographic distribution. The page also notes that for systems with millions or tens of millions of users, a well-tuned single database can often handle the load. Cost is rarely the focus, but 100 machines where 1 will do will raise a flag.
+
+</details>
 
 ## 📚 Related Concepts
 

@@ -13,9 +13,23 @@
 
 ## 🧒 Layman's Explanation
 
-Imagine a giant library where books are shelved in the order they arrived, with no system at all. To find one specific novel, you'd have to walk past every shelf and check each book one by one — that's a database doing a *full table scan*. An **index** is the library's catalog: a separate, well-organized guide that sends you straight to the right shelf without touching the others.
+Imagine a giant library where books are shelved in the order they arrived, with no system at all. To find one novel, you would walk past every shelf and check every book one by one. That is a database doing a **full table scan**. An **index** is the library's **catalog**: a separate, well-organized guide that sends you straight to the right shelf without touching the others. Different catalogs suit different questions, and the type of **index** you choose is the type of catalog you build. But a catalog costs shelf space, and it has to be updated every time a new book arrives. That is the trade-off a database makes each time you add an index.
 
-Different catalogs suit different questions. A card catalog kept in alphabetical order (a **B-tree**) is great for both "find this exact title" and "find everything between D and F." A coat-check ticket that maps a number straight to one peg (a **hash index**) is unbeatable for "give me exactly this one" but useless for browsing a range. A map grid that groups nearby places together (a **geospatial index**) answers "what's near me." And the index at the back of a textbook that lists which pages mention each word (an **inverted index**) is how you search inside the text itself. Every catalog costs shelf space and has to be updated whenever a book is added — which is exactly the trade-off a database makes each time you add an index.
+```mermaid
+flowchart LR
+    Q["Reader wants one novel<br/>(query)"] --> C["Library catalog<br/>(index)"]
+    C --> S["Straight to the right shelf<br/>(table page)"]
+    Q -.->|"no catalog"| F["Check every book<br/>(full table scan)"]
+    B["New book arrives<br/>(write)"] --> U["Update the catalog too<br/>(index maintenance cost)"]
+    style Q fill:#f3e5f5
+    style C fill:#e1f5ff
+    style S fill:#90EE90
+    style F fill:#FFB6C1
+    style B fill:#f3e5f5
+    style U fill:#FFE4B5
+```
+
+## 🧭 Overview
 
 Learn about how database indexing works and how to optimize your queries
 
@@ -538,6 +552,116 @@ Answer the question below to find your gaps.
 - **LSM trees flip the trade-off for write-heavy workloads.** By buffering writes in a memtable + WAL and flushing sequential SSTables (compacted in the background), they make writes fast at the cost of more complex reads, mitigated by bloom filters and sparse indexes. They power Cassandra, RocksDB, and DynamoDB-style engines.
 - **Specialized indexes solve specialized problems.** Hash indexes give O(1) exact matches but no ranges (rarely worth it over B-trees); geospatial indexes (geohash, quadtree, R-tree) preserve 2D proximity that two 1D indexes cannot; inverted indexes map terms → documents for full-text search.
 - **Optimization is about access patterns, not just index type.** Composite indexes serve multi-column filters/sorts in one traversal but only for column *prefixes* (order matters); covering indexes answer a query straight from the index but are a niche optimization with real storage cost.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 📚 Why Indexes, and What They Cost
+
+<details>
+<summary><strong>Q1 · Mid</strong> · A user table has millions of rows and you look up a profile by email. Why is that slow without an index, and what does an index change?</summary>
+
+Without an index the database does a **sequential scan**: it loads page after page from disk into memory and checks each row, so one lookup can mean millions of slow disk reads. An index is a separate data structure that gives a structured path straight to the pages that hold the target row. A B-tree lookup in PostgreSQL might read only 2-3 pages: root, maybe an internal node, then a leaf. Random access is still slower than sequential even on SSDs, so avoiding scans matters.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · If indexes make reads fast, why not index every column? When do indexes hurt?</summary>
+
+Every index costs **disk space** (sometimes nearly as much as the data) and slows **writes**, because each insert or update must update the table and every index on it. So one write can trigger several disk writes. Indexes hurt on tables with frequent writes and rare reads, such as a logging table, and on small tables of a few hundred rows, where a sequential scan is cheaper than traversing an index. Monitor index usage and avoid ones that do not earn their cost.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · Why are B-trees the default index, and what do you get for free when you create a primary key or unique constraint?</summary>
+
+A B-tree is a **self-balancing** tree with hundreds of children per node, each node sized to fit one disk page (typically 8KB), so lookups need very few reads. It keeps data **sorted**, so it handles equality (`email = 'x'`), ranges (`age > 25`) and `ORDER BY`, and it stays balanced under random inserts and deletes. PostgreSQL automatically creates a B-tree for the primary key and another for each unique constraint. MongoDB uses B+ trees, where all data sits in the leaves. When in doubt in an interview, say B-tree.
+
+</details>
+
+### ✍️ B-Trees, LSM Trees and Hash Indexes
+
+<details>
+<summary><strong>Q4 · Senior</strong> · You are designing a metrics system that ingests 100,000 writes per second. Why not just use B-tree indexes, and what do you use instead?</summary>
+
+With a B-tree each write finds the right leaf page, reads it, updates it and writes it back, so at that rate the **random disk seeks** become the bottleneck. An **LSM tree** batches writes in memory and flushes them sequentially. A write goes to the in-memory **memtable** and is appended to a **write-ahead log** for durability. When the memtable fills, it is flushed to disk as an immutable **SSTable**, and background **compaction** merges SSTables later. Many small random writes become fewer large sequential ones. The cost is more complex reads, which suits metrics, logs, audit trails and IoT data but not a user-facing app issuing many queries per page load.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · LSM trees are great at writes. What happens on a read, and how is it kept fast?</summary>
+
+A point query must check the memtable, then immutable memtables waiting to flush, then SSTables from newest to oldest, which could be dozens of files in the worst case. Three mitigations: **bloom filters** per SSTable tell you a key is definitely not in that file, so most files are skipped (a "maybe" still needs a check), **sparse indexes** show the key range of each block so a file whose range does not include your key is skipped, and **compaction strategies** tune the balance. Despite these, LSM trees fundamentally trade read performance for write performance.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Staff</strong> · Compare size-tiered and leveled compaction.</summary>
+
+**Size-tiered** compaction minimizes **write amplification** but can leave more files to check on reads. **Leveled** compaction keeps fewer files, which helps reads, but requires more frequent rewrites. So you pick by workload: heavy-write ingestion favors size-tiered, while read-sensitive workloads on an LSM store may favor leveled. Either way, compaction runs in the background, merging SSTables and removing duplicates and deleted entries.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · How do secondary indexes work on an LSM-based store like Cassandra, compared with a B-tree database?</summary>
+
+In a B-tree database each index is its own separate structure that you can create on any column. An LSM tree is different: it is the storage format for the **whole table, sorted by the primary key**. Primary-key lookups are extremely fast, but secondary indexes need additional structures. Systems such as Cassandra, and DynamoDB via GSIs and LSIs, support them, but with different performance characteristics than primary-key access. So in an LSM-based design you model around the primary key and treat secondary access as a more expensive path.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Mid</strong> · When would you choose a hash index over a B-tree?</summary>
+
+Rarely. A hash index is a persistent hashmap with O(1) exact-match lookups, but it cannot do **range queries or sorting**, because similar values are scattered across buckets. It also tends to be larger than a B-tree and shines mainly for in-memory stores (Redis uses hash tables, and MySQL's MEMORY engine defaulted to hash indexes). PostgreSQL supports them but does not default to them, since B-trees handle equality almost as efficiently. Do not over-emphasize hash indexes in an interview.
+
+</details>
+
+### 🌍 Specialized Indexes
+
+<details>
+<summary><strong>Q9 · Senior</strong> · A Yelp-style app needs "restaurants within 5 miles". Why do B-tree indexes on latitude and longitude fall short, and what do you use?</summary>
+
+A circle search is a 2D problem, and two separate 1D indexes cannot solve it. Using the latitude index returns a strip spanning the globe, and intersecting both indexes still yields a rectangle far larger than the real radius that must be filtered. **Geohash** converts a 2D location into a 1D base32 string (such as "9q8yyk") where nearby places usually share a prefix. You index that string with an ordinary B-tree and run prefix range scans, including adjacent cells for radius queries. The limitation is that two close points on opposite sides of a major grid boundary may not share a prefix. Redis geospatial commands use geohash internally.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · Contrast geohash, quadtree and R-tree. Which would you name in an interview?</summary>
+
+**Geohash** is hash-based and leverages existing B-tree machinery, so it is the simplest to implement. **Quadtrees** recursively split space into four quadrants when a square has too many points (typically 4-8), giving adaptive resolution, but they need specialized tree structures and are uncommon in modern databases. **R-trees** use flexible, overlapping rectangles that adapt to the data, and they index points and shapes such as delivery-zone polygons in one structure. They are the default in PostGIS and MySQL, and the cost is overlap, which can force searching multiple branches. If you only learn one, learn geohash, then contrast it with tree-based approaches.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Mid</strong> · How do you support <code>WHERE content LIKE '%database%'</code> efficiently?</summary>
+
+A B-tree cannot help, because it only supports prefix matches (or suffix matches on a reversed index), so the database checks every character of every post. Use an **inverted index**, which maps each term to the documents containing it, like the index at the back of a textbook. Engines such as Elasticsearch first run text through an analysis pipeline of tokenizing, lowercasing, removing stop words and often stemming, so "Databases" matches "database". The trade-off is substantial storage overhead and updating every term entry when a document changes.
+
+</details>
+
+### 📈 Composite and Covering Indexes
+
+<details>
+<summary><strong>Q12 · Senior</strong> · A feed query filters posts by <code>user_id</code> and a date range, ordered by <code>created_at</code>. What index do you create and why?</summary>
+
+A **composite index** on `(user_id, created_at)`. Two separate indexes force the database to use one, use the other, intersect the results and then sort. The composite B-tree stores keys sorted by `user_id` first, then `created_at`, so it finds the first entry for the user and scans sequentially through the date range. Filtering and sorting come from one ordered traversal. The cost is the usual write and storage overhead.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · How do you decide the column order in a composite index?</summary>
+
+The index is usable only for **prefixes** of its column list, so `(user_id, created_at)` helps queries that filter on `user_id` but not queries on `created_at` alone. The common advice is to order from most to least selective, but query patterns can trump that. If you often sort by a column, including it can eliminate an expensive sort even if it is not very selective. Examples from the page: `(customer_id, order_date)` for order history, `(status, priority, created_at)` for event processing and `(user_id, type, timestamp)` for activity feeds.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Senior</strong> · What is a covering index and when is it worth it?</summary>
+
+A covering index includes every column the query needs, so the database answers from the index without fetching the table page. For a feed that shows likes, `CREATE INDEX ... ON posts(user_id, created_at) INCLUDE (likes)` avoids a page lookup per row. The trade-off is a larger index plus maintenance cost. The page says it is more of a niche optimization today, because modern optimizers do well with regular indexes. Use it for frequently run, read-heavy queries needing few columns from large tables, and err toward simplicity otherwise.
+
+</details>
 
 ## 📚 Related Concepts
 

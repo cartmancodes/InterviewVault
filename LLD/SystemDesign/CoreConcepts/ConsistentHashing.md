@@ -27,11 +27,20 @@ In this deep dive, we'll give a hyper focused overview of consistent hashing, in
 
 ## 🧒 Layman's Explanation
 
-Imagine a coat check at a huge event. The simplest system is: `ticket number % number of hooks = your hook`. It works great — until someone adds one more hook. Now the math changes for *everybody*, and nearly every coat has to be re-hung on a different hook. Chaos, even though only one hook was added.
+Imagine a coat check at a huge event. The simple system is `ticket number % number of hooks = your hook`. It works until someone adds one more hook, and then the math changes for everybody, so nearly every coat has to be re-hung. Consistent hashing fixes this by arranging the hooks around a **circular wall** (the **hash ring**). Your ticket lands somewhere on the wall, and you walk **clockwise** to the next hook, which is where your coat hangs. Add a hook and only the coats between it and the previous hook move. Give each attendant several hooks scattered around the wall (**virtual nodes**), and when one attendant leaves, their coats spread across many neighbors instead of piling onto one.
 
-Consistent hashing fixes this by arranging all the hooks around a big **circular wall**. Your coat is placed on the wall wherever its ticket lands, and you walk **clockwise** until you hit the next hook — that's where it hangs. Now, if you add a hook, only the coats sitting between it and the previous hook move; everything else stays exactly where it was. If a hook breaks, only the coats on that one hook shift to the next hook clockwise.
-
-The last trick is **virtual nodes**: instead of giving each attendant one hook, you give them several hooks scattered all around the wall. That way, when an attendant leaves, their coats spread out across many neighbors instead of dumping onto a single unlucky one — keeping everyone's workload even.
+```mermaid
+flowchart LR
+    T["Coat ticket<br/>(hashed key)"] --> W["Circular wall<br/>(hash ring)"]
+    W --> H["Next hook clockwise<br/>(owning node)"]
+    A["Attendant with several hooks<br/>(server with virtual nodes)"] --> H
+    H --> L["If one leaves, coats spread<br/>across many neighbors<br/>(even rebalancing)"]
+    style T fill:#f3e5f5
+    style W fill:#FFE4B5
+    style H fill:#e1f5ff
+    style A fill:#e1f5ff
+    style L fill:#90EE90
+```
 
 ## 🎯 Consistent Hashing via an Example
 
@@ -256,6 +265,86 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 - **Even keys ≠ even traffic:** consistent hashing balances *keys*, not load. Hot spots still need read replicas, key-space salting, or adaptive rebalancing.
 - **It doesn't move data by itself:** real systems pair it with replication (DynamoDB across AZs, Cassandra to N consecutive nodes) so failures promote a replica instead of shuffling terabytes.
 - **Interview judgment:** for DynamoDB/Cassandra-backed designs just name-drop it; go deep only for from-scratch distributed databases, caches, or message brokers.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🔁 From Modulo to the Ring
+
+<details>
+<summary><strong>Q1 · Mid</strong> · You shard events across 3 databases with <code>hash(event_id) % 3</code> and now add a fourth. What goes wrong?</summary>
+
+Changing the modulus to 4 does not just assign data to the new database. It changes which database **almost every** event maps to. For example, event 1234 mapped to database 1 and now maps to database 0. Most data has to be redistributed across all instances, which causes huge spikes in database load and slow or failed reads. Removing a database has the same problem, such as going from `% 3` to `% 2`.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Explain how consistent hashing finds the database for a key.</summary>
+
+Both the data and the databases are placed on a circular **hash ring**. In the page's simple example the ring has 100 points and four databases sit at 0, 25, 50 and 75. To place an event, hash its ID to a point on the ring, then move **clockwise** until you reach a database. Real rings use a hash space of 0 to 2^32 - 1, but the idea is the same.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · On the 100-point ring with databases at 0, 25, 50 and 75, you add a fifth at position 90. How much data moves?</summary>
+
+Only events hashing between 75 and 90 move, and they come from the database at 0 (DB1), which owned the 75-100 arc. That range is 15 of DB1's 25-unit span, so about **60% of DB1's events**, or roughly **15% of all events**. Everything else stays put. With modulo hashing, almost all data would move. That bounded fraction is the point of the technique.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Database 2 (at position 25) dies. What happens with plain consistent hashing, and why do virtual nodes help?</summary>
+
+Without virtual nodes, all of its events move to the next database clockwise (database 3 at position 50), which then has **2x the load** of databases 1 and 4. With **virtual nodes**, each database sits at many ring points (hash "DB1-vn1", "DB1-vn2" and so on), so DB2's ranges are scattered. Its events go to DB1, DB3, DB4 and others, so the load spreads across all remaining databases rather than overwhelming one neighbor. More virtual nodes per database give a more even distribution.
+
+</details>
+
+### ⚖️ Balance and Hot Spots
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Do virtual nodes help when you add a node, not just when you lose one?</summary>
+
+Yes. Without them, a new node takes load only from its single clockwise neighbor. With virtual nodes, its positions are spread around the ring, so it absorbs a small chunk from **many** existing nodes. You get a balanced cluster from the start instead of just relieving one overloaded neighbor.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Staff</strong> · One Taylor Swift event gets 100x the reads of any other, and one node is overloaded even with virtual nodes. What do you do?</summary>
+
+Consistent hashing distributes **keys** evenly, not **traffic**, so this is a hot spot. Virtual nodes fix structural imbalance (uneven key distribution), while replication and salting fix workload imbalance (uneven traffic). The options: **read replicas** of the popular key with reads load-balanced (the most common approach), **key-space salting** (for example `taylor-swift-{0..9}` so the copies hash to different nodes, with reads scattered and aggregated) and **adaptive rebalancing**, which moves hot ranges off busy nodes. The last one is operationally complex, though some systems such as DynamoDB do it automatically.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Mid</strong> · Where is consistent hashing used in real systems?</summary>
+
+Cassandra uses it to distribute data around the ring, DynamoDB uses it for partition placement, and CDNs use it to decide which edge server caches specific content. It applies to any cluster you need to distribute data over: databases, caches, message brokers or even a set of application servers.
+
+</details>
+
+### 🏭 In Practice
+
+<details>
+<summary><strong>Q8 · Staff</strong> · A node in a DynamoDB or Cassandra cluster fails. Does consistent hashing mean terabytes of data get moved?</summary>
+
+Usually not. Consistent hashing says where data should live, but real systems pair it with **replication**. DynamoDB replicates each partition across three availability zones, so a replica takes over without moving data. Cassandra replicates to N consecutive nodes on the ring, so reads continue from survivors. Data movement mainly happens during planned membership changes, such as adding capacity or permanently replacing a node to restore the replication factor. Even then, only a bounded fraction of keys has to be re-replicated.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · Redis Cluster does not use a hash ring. How does it distribute keys, and how would you compare the two approaches?</summary>
+
+Redis Cluster uses **fixed hash slots**: the key space is divided into 16,384 slots computed as `CRC16(key) mod 16384`, and ranges of slots are assigned to nodes. It is simpler to reason about, but needs more coordination when rebalancing. The ring approach minimizes movement automatically on membership changes. The page notes this is a real design trade-off to discuss, and that the term "consistent hashing" is used loosely. What matters is the principle of minimizing data movement during rebalancing.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · When should you go deep on consistent hashing in an interview, and when just mention it?</summary>
+
+If the design uses DynamoDB, Cassandra or similar, just mention that they use consistent hashing (or a form of it) under the hood. Go deep when the prompt is infrastructure-focused: design a distributed database, cache or message broker. Then be ready to explain why it beats modulo sharding, how virtual nodes balance load, how node failures and additions are handled, how hot spots arise and are mitigated, and how it relates to replication for fault tolerance.
+
+</details>
 
 ## 📚 Related Concepts
 
