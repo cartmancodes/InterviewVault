@@ -23,9 +23,22 @@ The most common system design interview patterns, built by FAANG managers and st
 
 ## 🧒 Layman's Explanation
 
-Think of an experienced chef. A beginner treats every dish as a brand-new problem, figuring out from scratch how to thicken a sauce or keep a steak from drying out. A seasoned chef instead recognizes a handful of *techniques* — searing, braising, emulsifying, resting — and knows which one each dish needs the moment they read the recipe. They don't reinvent how to make a roux every time; they reach for the pattern.
+An experienced chef does not treat every dish as new. They know a handful of **techniques** (searing, braising, resting) and spot which one a dish needs the moment they read the recipe. System design **patterns** are those techniques. Updates that must reach users as they happen need one (**realtime updates**). A job too slow to answer on the spot needs another (**long-running tasks**). Two people grabbing the last concert ticket need a third (**contention**). Knowing the small set means you spend your time on the tricky parts instead of rediscovering the basics.
 
-System design patterns are exactly these cooking techniques. When you need to push updates to users as they happen, that's one technique (realtime updates). When a job takes too long to answer synchronously, that's another (long-running tasks). When two users grab for the last concert ticket at once, that's a third (contention). Learning the small set of patterns on this page means that when an interview problem lands, you already know what's interesting, what's routine, and where the usual failure modes hide — so you can spend your time on the tricky parts instead of rediscovering the basics.
+```mermaid
+flowchart TD
+    A["Dish on the order<br/>(interview problem)"] --> B["Recognize the technique<br/>(pattern)"]
+    B --> C["Serve it hot as it happens<br/>(realtime updates)"]
+    B --> D["Slow braise, ticket back now<br/>(long-running tasks)"]
+    B --> E["One last steak, two diners<br/>(contention)"]
+    style A fill:#EAF5FD
+    style B fill:#FFF6C9
+    style C fill:#EDE8FA
+    style D fill:#EDE8FA
+    style E fill:#EDE8FA
+```
+
+## 🧭 Overview
 
 By taking the [key technologies](https://www.hellointerview.com/learn/system-design/in-a-hurry/key-technologies) and [core concepts](https://www.hellointerview.com/learn/system-design/in-a-hurry/core-concepts) we've discussed and combining them, you can build a wide variety of systems. But success in the time-constrained environment of interviewing is all about patterns. If you're able to identify the patterns that are required for a specific design, not only can you fall back to best practices but you'll save a bunch of time trying to reinvent the wheel.
 
@@ -171,6 +184,86 @@ In system design interviews, proactively identifying and applying these patterns
 - **Watch the premature-async and premature-split traps.** Pushing short jobs behind a queue or splitting data across databases before you need to gives up back-pressure, clarity, and the guarantees databases were built to provide.
 - **Patterns compose.** Real systems (like a video platform) stack several at once — Large Blobs + Long-Running Tasks + Realtime Updates coordinated by a Multi-Step Process — so learn how they fit together, not just in isolation.
 - **Geospatial indexes only earn their keep at scale.** For a few thousand items, scanning beats the overhead of a purpose-built proximity index.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧭 Recognizing and Choosing Patterns
+
+<details>
+<summary><strong>Q1 · Mid</strong> · A video platform lets users upload videos, transcodes them, and shows progress. Which patterns would you reach for, and what does each own?</summary>
+
+Four patterns compose here. **Large Blobs** handles the upload straight to storage with a presigned URL. **Long-Running Tasks** handles transcoding through a job queue and a worker pool. **Realtime Updates** pushes progress to the user. **Multi-Step Processes** coordinates the whole workflow. Naming the pattern per stage lets you skip rediscovering the basics and spend time on the hard parts.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · The interviewer says you need realtime updates. Why would you start with HTTP polling instead of WebSockets?</summary>
+
+Polling is the simplest option, and the page recommends starting there **until it no longer serves your needs**. SSE and WebSockets are purpose-built for pushing updates, but their infrastructure is tricky to get right. Move up only when polling's inefficiency actually hurts. On the server side, pub/sub decouples publisher from subscriber (the WhatsApp-style approach), while stateful servers in a consistent hash ring suit heavier processing (the Google Docs-style approach).
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · A candidate puts every slow-looking job behind a queue. When is that the wrong call?</summary>
+
+It is wrong for **short-running jobs**. Returning the job status synchronously keeps the architecture far simpler and gives clearer back-pressure and a better user experience. A queue earns its place when work takes more than a few seconds (video encoding, report generation, bulk operations). Then the web server validates the request, enqueues a job, and returns a job ID within milliseconds. You also take on job status tracking, retries, and dead letter queues for poison messages, so the cost must be justified.
+
+</details>
+
+### 📖 Scaling Reads, Writes and Contention
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Read traffic is the first bottleneck in your design. In what order do you scale reads, and what can go wrong?</summary>
+
+Go in order of cost. First optimize inside the database with **indexing and denormalization**. Then scale horizontally with **read replicas**. Then add external caching such as **Redis and CDNs**. Read-to-write ratios usually start at 10:1 and often reach 100:1 or higher, which is why reads hit the wall first. The risks to name are **cache invalidation**, **replication lag** on replicas, and **hot keys** when millions of users request the same popular content.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Writes have outgrown a single database server. What are your options and how do you pick a partition key?</summary>
+
+There are three families. **Sharding** spreads data across servers, **vertical partitioning** separates different kinds of data, and **queues, batching and load shedding** handle bursts. A queue buffers a temporary spike, batching cuts per-operation overhead by grouping writes, and load shedding drops lower-priority writes during overload. A good partition key distributes load evenly while keeping related data together. A key that funnels traffic to one shard creates a hot spot.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Two users try to buy the last concert ticket at the same moment. How do you prevent a double sale, and when do you need distributed coordination?</summary>
+
+Start with a **single database**. Use atomicity and transactions, or explicit locking: pessimistic locking, or optimistic concurrency control that detects a conflicting write. Distributed locks, two-phase commit, or queue-based serialization come in only when data is already split across systems. The trade-off is performance versus consistency guarantees, and simple database solutions versus complex coordination. Most problems should be solved before you reach the distributed options.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · To scale, you propose splitting the data across several databases. What does the interviewer probe, and how do you respond?</summary>
+
+Databases are built around contention problems, so splitting data means you **take on all the challenges they were designed to solve**: transactions, locking, and consistency across the split. The interviewer wants to see that you understand what you give up. A strong answer first shows a single database with replicas and caching cannot meet the numbers, then picks boundaries so related data stays together and cross-store coordination is rare. It also states which coordination mechanism (distributed lock, two-phase commit, or serialization through a queue) covers the cases that remain.
+
+</details>
+
+### 📦 Blobs, Workflows and Location
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Users upload and download multi-gigabyte files. Why not route them through your application servers, and what breaks if you skip that?</summary>
+
+Routing gigabytes through app servers makes them the bottleneck. Instead the server hands out a temporary, scoped **presigned URL** so the client uploads directly to blob storage such as S3, and downloads come from a **CDN with signed URLs** for access control. This also gives resumable uploads, progress tracking, and global distribution. The hard parts are **keeping database metadata and blob storage in sync**, handling upload failures, and managing file lifecycle. Event notifications from storage tell your application when an upload completes, so state stays consistent.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · An order-fulfillment flow spans several services and must survive crashes, retries, and slow dependencies. How do you coordinate it, and how far do you go?</summary>
+
+Match the tool to the need. The page's range runs from **simple single-server orchestration**, to **event sourcing** where each step emits events that trigger the next, to **workflow engines and durable execution** such as Temporal or AWS Step Functions that handle state, failure recovery, and retries for you. The gain from an engine is moving from scattered state and manual error handling to declarative workflow definitions with a complete audit trail. The cost is a new dependency to run and reason about. Start with the simple option and add an engine when the flow's failure handling gets painful.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · You are designing Uber and propose a geospatial index for nearby drivers. How do you defend that, and how do you shape it?</summary>
+
+A geospatial index is justified only at scale. It is needed when you must index **hundreds of thousands or millions of items**. For about 1,000 items, scanning them all beats the overhead of a purpose-built index or service. At scale, divide the map into manageable regions, index entities within each, and skip the vast areas that cannot contain a match. Most proximity queries are local, so users rarely query globally. Options include PostGIS on Postgres, Redis's geospatial type, or Elasticsearch with geo-queries.
+
+</details>
 
 ## 📚 Related Concepts
 

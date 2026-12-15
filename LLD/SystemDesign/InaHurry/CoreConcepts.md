@@ -21,7 +21,22 @@
 
 ## 🧒 Layman's Explanation
 
-Imagine you're setting up a busy restaurant. **Networking** is how the waiters talk to the kitchen — a quick shout works for a simple order, but a live back-and-forth conversation (WebSockets) is different from the kitchen just calling out "order up!" (Server-Sent Events). **API design** is the menu: a clear, predictable list of what customers can ask for. **Data modeling** is how you organize the pantry — one big labeled shelf per ingredient (normalized) versus pre-made meal kits with everything bundled together (denormalized). **Indexing** is the alphabetized recipe binder so a cook doesn't flip through every page to find one dish. **Caching** is keeping the popular dishes warm on the pass so you don't re-cook them for every order. **Sharding** is opening more kitchens when one can't keep up, each handling its own set of tables. **Consistent hashing** is the seating plan that lets you add or close a kitchen without reshuffling every reservation. The **CAP theorem** is the hard choice during a crisis: if the phone line to the second kitchen goes down, do you stop taking orders (consistency) or keep serving with slightly-out-of-date info (availability)? And **Numbers to Know** are the rules of thumb — how many covers one cook can handle — that tell you *when* you actually need that second kitchen instead of guessing.
+Imagine setting up a busy restaurant. **API design** is the menu: a predictable list of what guests can ask for. **Caching** is keeping popular dishes warm on the pass so you do not re-cook them for every order. **Sharding** is opening more kitchens when one cannot keep up, and **consistent hashing** is the seating plan that lets you add or close a kitchen without reshuffling every reservation. **Indexing** is the alphabetized recipe binder, and the **CAP theorem** is the crisis choice: if the phone line to the second kitchen drops, stop taking orders or serve slightly stale information.
+
+```mermaid
+flowchart LR
+    A["Guest<br/>(client)"] --> B["Menu<br/>(API design)"]
+    B --> C["Warm dishes on the pass<br/>(cache)"]
+    C --> D["Several kitchens<br/>(sharded database)"]
+    D --> E["Recipe binder<br/>(index)"]
+    style A fill:#EAF5FD
+    style B fill:#FFF6C9
+    style C fill:#EDE8FA
+    style D fill:#DDF3EC
+    style E fill:#FFF6C9
+```
+
+## 🧭 Overview
 
 Learn the most important concepts you'll need for system design interviews, put together by FAANG managers and staff engineers.
 
@@ -223,6 +238,86 @@ Answer the question below to find your gaps.
 - **Caching's hard part is correctness.** Watch for stale reads on invalidation, cache stampedes when a hot key expires, and full-cache outages — mitigate with TTLs, locking/early recompute, and fallbacks.
 - **Pick your shard key and index around access patterns.** Both indexing and sharding optimize the queries you design for and penalize the ones you didn't — know your queries upfront.
 - **Consistency is per-feature, not per-system.** Default to eventual consistency (availability) unless the problem involves money, inventory, or booking limited resources, where strong consistency is worth the latency.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🌐 Networking and Data Basics
+
+<details>
+<summary><strong>Q1 · Mid</strong> · The problem says 'real-time'. When do you choose SSE over WebSockets, and why not default to WebSockets?</summary>
+
+Choose **SSE** when the server only pushes data down (live scores, notifications). The client opens a normal HTTP request and the server streams over it. It is simpler and fits standard HTTP infrastructure. Choose **WebSockets** only when the client needs to send data back often (chat, live collaboration). Both are stateful connections, so you cannot just drop them behind a standard load balancer, and you must plan for what happens when a server holding thousands of connections dies. Proposing WebSockets just because 'real-time' appears is a common mistake. HTTP long polling or SSE often works.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Do you model data normalized or denormalized, and when do you change your mind?</summary>
+
+Start with a **normalized relational model**. It avoids duplication, so updating a product name once updates it everywhere, at the cost of joins that get expensive on huge tables. **Denormalize specific hot paths** only after you identify a read performance problem. Duplicating a username into each order avoids a join, but renaming a user then means updating every copy. It pays off for read-heavy data that rarely changes. Do not propose denormalization upfront without a clear reason.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Walk me through cache-aside and what a cache hit buys you.</summary>
+
+On a read, check the cache first. On a hit, return it. On a miss, query the database, **store the result with a TTL**, and return it. A Redis hit takes about 1ms versus 20-50ms for a typical database query, a 20-50x speedup, and it also takes read load off the database so it can handle more writes. It is the default for most read-heavy systems. Cache only data that is read often and changes rarely.
+
+</details>
+
+### ⚡ Caching and Sharding Under Pressure
+
+<details>
+<summary><strong>Q4 · Senior</strong> · A hot cache entry expires and your database falls over. What happened, and how do you prevent it?</summary>
+
+That is a **cache stampede**. Many concurrent requests miss at once and pile onto the database to regenerate the same entry. Prevent it with **locking** so one request regenerates while the rest wait, **early recomputation** that refreshes before expiry, or **staggered TTLs** so entries do not all expire together. A related but distinct failure is a full cache outage, where every request hits the database. Defend with a small in-process fallback cache, circuit breakers to shed load, or graceful degradation until the cache recovers.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · A user edits their profile but still sees the old one. How do you keep the cache correct?</summary>
+
+Invalidation is the hardest part of caching. You can **invalidate the entry immediately after writes**, use **short TTLs** and accept some staleness, or combine both. The right mix depends on how fresh the data must be. Immediate invalidation gives fresher reads but couples every write path to the cache. Short TTLs are simple but let staleness live up to the TTL. For data that changes on every request, caching only adds latency and complexity.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · You are asked to shard the database for an Instagram-like app. How do you choose the shard key, and what does it cost?</summary>
+
+Choose the key from the **access pattern**. Sharding by `user_id` keeps a user's posts, likes, and comments on one shard, so user-scoped queries hit a single shard. The cost is that global queries such as trending posts must hit every shard and aggregate. Hash-based sharding spreads data evenly and avoids hot spots, range-based risks hot spots, and directory-based adds a dependency and latency to every request. First justify sharding with numbers. At 10K writes per second and 100GB of data you do not need it yet.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Your cache cluster uses `hash(key) % N`, and you add one server. What goes wrong, and what do you use instead?</summary>
+
+Changing N remaps **almost every key** to a different server, so most of your data must move. With 10 servers, adding one means moving roughly 90% of the data. **Consistent hashing** places servers and keys on a ring. A key belongs to the next server clockwise, so adding or removing a server moves only the keys in the affected range (about 10% in the same example). This is what makes elastic scaling of cache nodes or shards practical. Memcached and Redis Cluster, Cassandra and DynamoDB, some load balancers, and CDNs use it.
+
+</details>
+
+### ⚖️ Consistency, Numbers and Hard Limits
+
+<details>
+<summary><strong>Q8 · Staff</strong> · How do you apply CAP in a real design, and why is 'we pick consistency or availability' too simple?</summary>
+
+Pick **per feature, not per system**. In e-commerce, product descriptions and reviews can be eventually consistent, while inventory counts and order processing need strong consistency to prevent overselling. Default to availability unless the problem involves money, inventory, or limited bookings. CAP also only describes behavior during network partitions, which are relatively rare. **PACELC** covers normal operation: even when the network is healthy, strong consistency adds latency because nodes must coordinate before responding. Say that when you mention replication.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · How do you use numbers to decide whether to add a cache or shard, without doing upfront back-of-the-envelope math?</summary>
+
+Do the math **when a decision needs it**, not at the start. A well-tuned database handles tens of thousands of queries per second and a single Redis hundreds of thousands of operations per second, so 2010-era numbers make you propose sharding and caching far too early. Use the scale triggers. Consider caching when hit rate is below 80% or memory exceeds 80%. Consider scaling the database when write throughput exceeds 10k TPS or uncached read latency exceeds 5ms. Add app servers when CPU is above 70%. For sizing, state it plainly: 50K requests per second at about 5K per server means around 10 servers plus headroom.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · You shard a banking app by account. A transfer needs accounts on two shards, one shard is hot, and you must add a shard. What do you say?</summary>
+
+All three are the known costs of sharding. **Cross-shard transactions** become nearly impossible, so design shard boundaries to avoid them. If unavoidable, you need distributed transactions or sagas, which are complex and slow. **Hot spots** appear when one shard gets disproportionate traffic (think a celebrity's shard). Pick a key that distributes load, and prefer hash-based over ranges. **Resharding** is painful because you cannot add a shard without moving massive amounts of data, which is where consistent hashing helps. Sharding too early is the biggest mistake, so confirm the capacity math first.
+
+</details>
 
 ## 📚 Related Concepts
 

@@ -17,9 +17,22 @@
 
 ## 🧒 Layman's Explanation
 
-Think of the interview like cooking a full meal for a judge in under an hour. If you dive straight for the fancy sauce, you'll run out of time and serve nothing edible. So instead you follow a recipe with a clock: first agree with the judge on *what dish* you're making and which three flavors matter most (Requirements), then lay out your core ingredients (Core Entities), then decide how it'll be plated and served (API), sketch the cooking steps if it's a multi-stage dish (Data Flow), get a simple version of the whole plate finished and on the table (High-Level Design), and only then go back to refine the trickiest components — sear this better, reduce that sauce (Deep Dives).
+Think of the interview as cooking a full meal for a judge in under an hour. Diving for the fancy sauce means running out of time with nothing edible. So you follow a recipe with a clock: agree on what dish you are making (**requirements**), list the core ingredients (**entities**), decide how it will be served (**API**), get a simple whole plate on the table (**high level design**), and only then refine the trickiest parts (**deep dives**). The point is not rigidity. At every checkpoint you already hold something servable, so even if nerves hit, the judge still gets a complete meal.
 
-The whole point of the recipe isn't rigidity — it's that at every checkpoint you already have *something servable*. If nerves hit or time runs short, you still hand the judge a complete meal instead of a pile of half-prepped ingredients. That guaranteed fallback is exactly what separates candidates who "manage time well" from those who don't.
+```mermaid
+flowchart LR
+    A["Agree on the dish<br/>(requirements)"] --> B["List ingredients<br/>(core entities)"]
+    B --> C["Decide how to serve<br/>(API)"]
+    C --> D["Plate a simple meal<br/>(high level design)"]
+    D --> E["Refine the hard parts<br/>(deep dives)"]
+    style A fill:#EAF5FD
+    style B fill:#FFF6C9
+    style C fill:#EDE8FA
+    style D fill:#DDF3EC
+    style E fill:#FFF6C9
+```
+
+## 🧭 Overview
 
 The easiest way to sabotage your chances of getting an offer in your system design interview is to fail to deliver a working system. This is the most common reason that mid-level candidates fail these interviews and it often manifests as the opaque "time management". This issue isn't (always) that you need to work twice as fast — many times you just need to focus on the right things.
 
@@ -209,6 +222,79 @@ So for example, one of our non-functional requirements for Twitter was that our 
 - **Start small, then layer complexity.** List a minimal set of core entities, default to REST for the API, and build a simple high-level design one endpoint at a time before hardening it in deep dives.
 - **Note complexity, don't build it early.** When you spot a cache or queue during high-level design, make a quick verbal + written callout and move on — layering complexity too early prevents you from finishing.
 - **Balance leadership with listening in deep dives.** Seniority dictates how proactively you drive, but talking over your interviewer costs you communication and collaboration signal.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### ⏱️ Running the Interview
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Walk me through the delivery framework and the time you give each step.</summary>
+
+The steps are **Requirements (~5 min)**, **Core Entities (~2 min)**, **API or System Interface (~5 min)**, an optional **Data Flow (~5 min)**, **High Level Design (~10-15 min)**, and **Deep Dives (~10 min)**. The structure exists so you always hold something servable. Failing to deliver a working system is the most common reason mid-level candidates fail, and it shows up as 'time management'. Layer complexity on top of a complete simple design, not before it.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why list only a few core entities up front instead of drawing the full data model?</summary>
+
+Because **you don't know what you don't know**. New entities and relationships appear as you design. Start with a short bulleted list (for Twitter: User, Tweet, Follow), explain it is a first draft, and extend it. Once the high level design shows what state each request changes, add only the fields that matter next to the database. Do not write every column, since your interviewer knows a User table has a name, email, and password hash.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · The interviewer asks for 'low latency'. How do you turn that into a good non-functional requirement?</summary>
+
+**Quantify it and point it at the part that matters.** 'The system should be low latency' is nearly meaningless because almost every system should be. 'Low latency search, under 500ms' names the critical path and gives a target. For Twitter, a good one is rendering feeds in under 200ms. Pick the top 3-5 from the checklist (CAP, environment, scalability, latency, durability, security, fault tolerance, compliance) that fit the system.
+
+</details>
+
+### 🧱 Estimation, Entities and API
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Should you do capacity estimation at the start of the interview?</summary>
+
+Usually not. Calculating storage, DAU, and QPS only to conclude 'ok, so it's a lot' shows nothing beyond arithmetic. Tell the interviewer you will **do the math when it affects a decision**. For a TopK trending-topics system, estimate the number of topics, because that decides whether one min-heap instance works or you must shard it across instances. If asked how many servers you need, walk through the math aloud rather than reciting numbers.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · While drawing the high level design you notice you will need a cache and a queue. What do you do?</summary>
+
+**Make a quick verbal call-out, jot a note, and move on.** Starting with a simple design that meets the core functional requirements keeps you from never reaching a complete solution, which is a common failure. Then address the non-functional requirements in deep dives, where the cache and queue get their proper treatment. Build the design one API endpoint at a time and talk through what state changes with each request.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Sketch the API for a Twitter-like system. What do you get wrong if you are careless?</summary>
+
+Default to **REST** with plural noun resources from your entities: `POST /v1/tweets`, `GET /v1/tweets/{tweetId}`, `POST /v1/follows`, `GET /v1/feed`. The careless mistake is taking the current user's ID from the request body or path. Derive it from the **authentication token in the header** and never trust sensitive IDs from user input. Choose GraphQL only for diverse clients with varied data needs, and RPC such as gRPC for performance-critical internal calls. Design the core API before WebSockets or SSE.
+
+</details>
+
+### 🔬 Deep Dives and Leadership
+
+<details>
+<summary><strong>Q7 · Staff</strong> · Your simple Twitter design is on the board. What do you choose to deep dive on, and why?</summary>
+
+Pick the non-functional requirements the design does not meet yet. Scaling to over 100M DAU leads to horizontal scaling, caches, and database sharding. Feed latency (feeds under 200ms) is the most interesting problem for Twitter, and it leads to **fanout-on-read versus fanout-on-write** and the use of caches. The high level design is woefully inefficient at fetching feeds, so leading with that shows you can find bottlenecks yourself. Also address edge cases and update the diagram as you go.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Staff</strong> · How does your behavior in deep dives change with seniority, and what is the trap?</summary>
+
+Junior candidates can expect the interviewer to point out weaknesses. Senior candidates are expected to **identify the issues and lead the discussion**. The trap is talking over the interviewer. They often have specific signals to collect, and leaving no room to probe hurts the communication and collaboration score. Be proactive but pause, invite questions, and respond to probes by improving the design.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · You get a banking system and a social network. How do their non-functional requirements differ, and how do you say so?</summary>
+
+Use the checklist. **Durability** is the sharpest contrast: a social network can tolerate some data loss, a banking system cannot. **CAP** also differs. The social network can prioritize availability over consistency, while banking needs correctness. Banking adds security and compliance. A social network adds scale, such as 100M+ DAU and bursty traffic. State each as a quantified, system-specific requirement and keep to the top 3-5. Partition tolerance is a given in distributed systems, so the real choice is consistency versus availability.
+
+</details>
 
 ## 📚 Related Concepts
 

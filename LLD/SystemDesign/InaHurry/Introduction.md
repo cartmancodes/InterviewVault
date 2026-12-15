@@ -14,9 +14,20 @@
 
 ## 🧒 Layman's Explanation
 
-Imagine you're handed a vague brief — "open a restaurant" — and given 45 minutes to sketch how the whole operation works: the kitchen, the seating, how orders flow, how you'd cope on a packed Friday night. Nobody expects one perfect answer; they want to see how you break the problem down, decide what matters most, and reason out loud about trade-offs ("do we prep food ahead or cook to order?").
+Imagine being handed a vague brief, "open a restaurant", and given 45 minutes to sketch how it all works. Nobody expects one perfect answer. They want to see you **break the problem down** (decide what the restaurant must do first), **pick your equipment** (the kitchen gear is your **databases, caches and queues**), and **talk through trade-offs** out loud. A system design interview is that exercise for software. This guide gives you the small set of reusable equipment and, more importantly, teaches you when to reach for each piece so you can cook rather than recite the cookbook.
 
-A system design interview is that exercise for software. Instead of memorizing recipes, this guide hands you the small set of reusable "kitchen equipment" — databases, caches, load balancers, queues — and, more importantly, teaches you *when* to reach for each one and how to talk through your choices. It's deliberately "in a hurry": just the parts that actually earn points, so you can walk in able to cook rather than just recite the cookbook.
+```mermaid
+flowchart LR
+    A["Vague brief<br/>(interview prompt)"] --> B["Decide what matters<br/>(requirements)"]
+    B --> C["Choose kitchen gear<br/>(databases, caches, queues)"]
+    C --> D["Explain the trade-offs<br/>(think out loud)"]
+    style A fill:#EAF5FD
+    style B fill:#FFF6C9
+    style C fill:#EDE8FA
+    style D fill:#DDF3EC
+```
+
+## 🧭 Overview
 
 Learn system design fast. All the essentials needed to pass a system design interview, built by FAANG hiring managers and staff engineers.
 
