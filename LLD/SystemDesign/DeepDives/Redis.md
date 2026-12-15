@@ -24,9 +24,20 @@ Beyond versatility, Redis is great for its _simplicity_. Redis has a ton of feat
 
 ## 🧒 Layman's Explanation
 
-Think of Redis as a whiteboard sitting on the desk of one very fast clerk. Everything is written on the board (in memory), so reads and writes are instant — but if the building loses power, whatever wasn't copied into a filing cabinet (persistence) can be lost. There's only one clerk, and they handle one request at a time in the order it arrives, so you never get two people scribbling over each other; that's why Redis operations are naturally atomic.
+Think of Redis as a whiteboard on the desk of one very fast clerk. Everything is written on the board (**in memory**), so reads and writes are near instant. If the power goes out, whatever was not copied into the filing cabinet (**persistence**) can be lost. The clerk handles one request at a time, in the order it arrives, so two people never scribble over each other. That is why Redis commands are naturally **atomic**. The board has ready-made sections for different shapes of data, such as plain notes, labeled boxes, ranked scoreboards and running logs (**data structures**). When one desk is full, you add more desks and split the notes between them by hashing each note's name (**cluster slots**), so how you name your keys decides where they land.
 
-The whiteboard isn't just scratch paper — it has pre-drawn sections for different shapes: plain notes (strings), labeled boxes (hashes), lines of items (lists), bags of unique tags (sets), ranked scoreboards (sorted sets), and running logs (streams). Because each shape behaves predictably, you can reason about what the clerk will do. And when one whiteboard fills up, you buy more desks and split the notes across them by hashing each key to a "slot" — but the clerks barely coordinate, so *how you name your keys* decides which desk they land on, and that's the whole game of scaling Redis.
+```mermaid
+flowchart LR
+  A["Customers<br/>(app servers)"] --> B["One fast clerk<br/>(single thread)"]
+  B --> C["Whiteboard<br/>(in-memory data structures)"]
+  C -.->|"copied now and then"| D["Filing cabinet<br/>(RDB snapshots and AOF log)"]
+  B --> E["More desks, split by note name<br/>(cluster hash slots)"]
+  style A fill:#f3e5f5
+  style B fill:#FFE4B5
+  style C fill:#e1f5ff
+  style D fill:#FFB6C1
+  style E fill:#90EE90
+```
 
 ## 🎯 Redis Basics
 
@@ -298,6 +309,114 @@ Answer the question below to find your gaps.
 - **One store, many shapes.** The same primitives power caches (TTL + `allkeys-lru`), distributed locks (`SET NX EX` + Lua release), leaderboards (sorted sets), rate limiters (`INCR`/sorted sets), proximity search (geo), event sourcing (streams), and Pub/Sub.
 - **A Redis lock is an efficiency tool, not a correctness guarantee.** Async replication and the lack of built-in fencing tokens mean you should enforce true invariants where the data lives (e.g. a DB row lock) when corruption is on the line.
 - **Watch for hot keys.** Recognize them in interviews and pair remediations — client-side caching, key copies across slots, and read replicas — to their tradeoffs.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧱 Fundamentals and Durability
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Redis is single-threaded. Why is it still fast, and what does that give you?</summary>
+
+Everything lives in **memory** and each command is simple, so it runs in microseconds and a single core is rarely the bottleneck. Executing one command at a time means no locks are needed and every command, including a Lua script, is **atomic**. The page puts a node at roughly 100K writes per second with sub-millisecond reads. Newer versions offload I/O and background work to other threads, but the mental model stays one command at a time, in order.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Can you use Redis as your primary database? Explain its durability options.</summary>
+
+Generally no. **RDB** takes periodic snapshots, so a crash loses everything since the last one. **AOF** logs every write but fsyncs once per second by default, so a crash can lose up to a second of acknowledged writes. You can fsync on every write, but few deployments do because it costs the speed you chose Redis for. Add asynchronous replication and Redis doesn't give the commit-is-on-disk guarantee of a relational database. If you need that, use a real system of record, or a durable alternative such as MemoryDB.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · A Redis primary acknowledges a write and then dies. What happens to that write?</summary>
+
+Replication is **asynchronous**: the primary acknowledges before the replica has seen the write. If a replica is promoted, the last moments of acknowledged writes can simply vanish. That is the deepest reason Redis isn't a system of record, and it also breaks naive locking, because the new primary may never have heard of a lock the old one granted.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · How does Redis Cluster scale, and what do you do when two keys must live together?</summary>
+
+Every key hashes to one of **16,384 hash slots**, and each slot is owned by a node. Clients cache the slot-to-node map and connect directly, and a wrong guess gets a `MOVED` reply. Redis expects the data for a request to sit on one node, so choosing key structure is how you scale. To co-locate keys use **hash tags**: only the part inside braces is hashed, so `{user:123}:posts` and `{user:123}:likes` share a slot and can be used together in a `MULTI` transaction.
+
+</details>
+
+### 🛠️ Using Redis as a Building Block
+
+<details>
+<summary><strong>Q5 · Mid</strong> · You use Redis as a cache. How do you handle staleness and a full memory?</summary>
+
+Use a **TTL** on each key to bound staleness, since Redis never returns a value after its TTL has expired. TTL does not solve memory pressure: by default Redis rejects writes once memory is full. For a cache configure an eviction policy such as `allkeys-lru`, which discards the least-recently-used keys (Redis approximates LRU by sampling). TTL answers how stale, eviction answers how full.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · How would you build a top-N leaderboard, for example the five most-liked posts for a keyword?</summary>
+
+Use a **sorted set** with the like count as the score: `ZADD` inserts or updates a member and moves its rank, and ranked reads are logarithmic time. Trim with `ZREMRANGEBYRANK key 0 -6`, which removes everything except the top 5. This handles high write throughput and low read latency where a SQL database would start to struggle.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · One product page suddenly gets as much traffic as the rest of a 100-node cache combined. What do you do?</summary>
+
+This is the **hot key** problem: one node takes the load and starts failing. Options, each with a cost: **client-side caching** in app servers (stale by up to that cache's TTL, so keep it short on a small set of keys), **key copies** such as `product:123:1` to `:10` so copies land on different nodes (writes fan out to all copies and clients must know which keys are duplicated), and **read replicas** (clients must be configured to read from replicas, and replicas don't help a write-hot key).
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Walk me through a Redis distributed lock and why release uses a Lua script.</summary>
+
+Acquire with `SET lock:key token NX EX 30`: `NX` succeeds only if the key doesn't exist, `EX` expires it so a crashed holder can't block forever, and the random token identifies the owner. Release must not be a blind `DEL`, because your lock may have expired and been taken by someone else, and you'd delete theirs. A Lua script checks the token and deletes in one atomic step, since Redis runs the whole script as a single command.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Design a rate limiter on Redis. When do you use a fixed window versus a sliding window?</summary>
+
+Fixed window: `INCR` a per-window counter, reject with a 429 once it exceeds N, and set the expiry only when `INCR` returns 1. Calling `EXPIRE` on every request keeps pushing the reset forward, so steady traffic would never get a fresh window. Run the `INCR` and `EXPIRE` as one Lua script so a crash can't leave a counter that never resets. For a sliding window keep a **sorted set** per user with timestamps as scores, using `ZREMRANGEBYSCORE`, `ZCARD` and `ZADD` in one Lua script. It is more precise but stores one entry per request.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · Is a single Redis lock safe for ticket booking? What can go wrong and what would you do instead?</summary>
+
+Treat it as an efficiency tool, not a correctness guarantee. Async replication can grant the same lock twice after failover, and a paused or slow client can keep acting after its lock expired. **Redlock** (a majority of independent nodes) addresses part of this but is controversial, and the standard defense is a **fencing token** that the storage layer checks, which Redis doesn't provide. If a stale holder would corrupt data, enforce the invariant where the data lives, for example `SELECT ... FOR UPDATE` or a conditional `UPDATE ... WHERE version = X`, or use a consensus system like ZooKeeper or etcd.
+
+</details>
+
+### 📡 Streams, Pub/Sub and Fit
+
+<details>
+<summary><strong>Q11 · Senior</strong> · A worker crashes halfway through a job taken from a Redis stream. How does the system recover, and what must you guarantee in your code?</summary>
+
+With a consumer group, each delivered entry stays **pending** until a worker acknowledges it, and its idle time keeps climbing. Another worker can claim it with `XCLAIM` or `XAUTOCLAIM` and restart the job. Redis can't tell a slow worker from a dead one, so an item can be processed twice. Make processing **idempotent**.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · Redis Streams or Kafka for a job queue? What would push you to Kafka?</summary>
+
+Streams fit when Redis is already in your design and the queue is modest: background jobs, notification fan-out and work distribution. Stream entries are only as durable as your persistence settings, so a crash can lose recent entries. Choose **Kafka** for long retention, replay by many independent consumers, or durable ordered throughput at a scale where losing a message is unacceptable. The trade-off is Kafka's operational complexity.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · You're building chat notifications on Redis Pub/Sub. What are the limits and how do you handle offline users and scale?</summary>
+
+Pub/Sub is **at most once** and not persisted: a subscriber that is offline when a message is published misses it. Pair it with a durable source such as Redis Streams, a queue (SNS to SQS, Kafka) or an outbox in a database so clients can catch up. For scale, classic cluster Pub/Sub broadcast every message to every node, but since Redis 7 **sharded Pub/Sub** (`SPUBLISH`, `SSUBSCRIBE`) routes each channel to the shard owning its slot, so capacity grows with the cluster. Connection overhead is per node, not per channel.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · A candidate proposes building their own pub/sub by keeping, per topic, a Redis key holding subscriber server addresses. What do you say?</summary>
+
+It's usually worse than native Pub/Sub. It adds a network hop (three instead of two: look up subscribers, get the list, send to each), and the last hop needs new TCP connections to each subscriber where Pub/Sub holds them open. You also need heartbeats or TTLs to remove dead servers from the map, adding complexity and chatter when topics are many. Native Pub/Sub drops a channel from memory when its last subscriber leaves. If it looks like Pub/Sub, use Pub/Sub.
+
+</details>
 
 ## 📚 Related Concepts
 

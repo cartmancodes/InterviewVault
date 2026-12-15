@@ -14,9 +14,21 @@
 
 ## 🧒 Layman's Explanation
 
-Imagine a library where every book is filed by the reader's age. Finding "everyone between 20 and 30" is easy — those cards sit right next to each other in one drawer. But now imagine you want "every reader who lives within two kilometers of the front door." Address has two numbers, a street and a cross-street, and no single filing order can keep two-dimensional neighbors sitting next to each other on one shelf. Sort by street and you get one long avenue; sort by cross-street and you get one long boulevard; neither tells you who is actually *close*.
+Imagine a library that files every reader's card by age. "Everyone between 20 and 30" is easy, because those cards sit side by side in one drawer (a **B-tree** sorting one number). But "everyone living within two kilometers of the door" is hard, because an address has two numbers (**latitude and longitude**) and no single filing order keeps two-dimensional neighbors together. Systems recover that closeness in two ways. One keeps chopping the map into smaller boxes until each holds a handful of people (a **spatial tree**). The other gives every place a postal-code-like string, where a longer shared prefix means nearer (an **encoded key** such as geohash, S2 or H3). Either way, the map only narrows you to the right block. You still walk it and measure each door (the **exact distance check**).
 
-Systems recover that lost closeness in two ways. The first is to draw a map and keep chopping it into smaller and smaller boxes until each box holds only a handful of people — that's a **spatial tree**, and it's great when your "people" are actually shapes like roads, counties, or delivery zones. The second is to give every location a postal-code-like string where two places that share a longer prefix are guaranteed to be nearer — that's an **encoded key** (geohash, S2, H3), and it's perfect for points that move constantly, like drivers, because updating a location is just changing one number. And no matter which you use, the map only narrows you down to the right block; you still have to walk that block and measure the exact distance to each door.
+```mermaid
+flowchart LR
+  A["Address has two numbers<br/>(latitude and longitude)"] --> B["Chop the map into boxes<br/>(spatial tree)"]
+  A --> C["Postal-code-like string<br/>(encoded key, geohash or S2 or H3)"]
+  B --> D["Walk the block, measure each door<br/>(exact distance check)"]
+  C --> D
+  style A fill:#FFB6C1
+  style B fill:#FFE4B5
+  style C fill:#e1f5ff
+  style D fill:#90EE90
+```
+
+## 🧭 Why a Plain Index Fails at Location
 
 Proximity search is one of those oddly specific topics that's somehow become a regular in system design interviews. It shows up anytime you're searching by location instead of by ID or value, like drivers near a rider, restaurants near a user, or people near a location.
 
@@ -207,6 +219,86 @@ Answer the question below to find your gaps.
 - **Encoded keys reuse infrastructure you already have.** A geohash prefix scan, a Redis `ZRANGEBYSCORE`, or an `h3_cell IN (...)` lookup all run on an ordinary index — no spatial extension required — and a moving driver is a single integer update.
 - **Boundaries always leak, so query the ring.** Points a meter apart can land in different cells with different prefixes, so you query your cell plus its neighbors (the 3×3 / ring trick) and then post-filter.
 - **The index only ever gives candidates.** Every structure just turns "check every row" into "check a small patch," and you always finish with exact distance or geometry math. Spatial tree for shapes, encoded cells for moving points, and always post-filter.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧭 The Core Problem
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Why can't a normal database index answer "find all drivers within 2 km of this rider"?</summary>
+
+A **B-tree** sorts on one key, so it keeps 20, 21 and 22 together but can't keep two-dimensional neighbors together. Indexing latitude gives a horizontal strip of the earth, longitude a vertical strip, and even a composite index sorts mainly on the first column. The strip still holds millions of rows unranked by distance, so the database falls back to computing distance row by row. The root problem is that a one-dimensional order can't preserve two-dimensional closeness.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Every spatial index you've described ends with an exact distance calculation. Why is the index alone not enough?</summary>
+
+The index only turns "check every row" into "check a small **candidate set**", a patch of the map. That patch is a box or cell, not a circle, so it contains points that are inside the box but too far away. You post-filter the candidates with exact distance or geometry math to get the real answer. This holds for every structure, so the choice between them is about generating candidates cheaply.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Explain how geohash works and why shared prefixes mean nearby points.</summary>
+
+Geohash divides the world into 32 cells labeled by one character, then divides your cell into 32 smaller cells for the second character, and so on. Each extra character zooms in: roughly 5 km across at five characters and about 5 m at nine. Two points share a prefix only if they fell in the same cell at every level, so a longer shared prefix means a smaller shared cell. That lets a plain B-tree prefix scan like `LIKE 'dr5ru%'` act as a proximity query.
+
+</details>
+
+### 🌳 Spatial Trees
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Why does a quadtree struggle on real city data, and how does a k-d tree fix it?</summary>
+
+A quadtree always splits a cell at its geometric midpoint, so a dense area like Manhattan keeps getting halved until the points separate. You may need ten or more levels downtown but two in rural Vermont, so latency depends on where you look. A **k-d tree** alternates x and y and splits at the **median**, which halves the number of points instead of the area. That keeps it balanced at depth `log n` however lopsided the data is.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Quadtrees and k-d trees are fast in memory. Why aren't they used directly as database indexes?</summary>
+
+They are pointer structures, so each node sits at an arbitrary address. In RAM that's cheap, but a database reads fixed-size disk pages, and each pointer hop risks a random read of an unloaded page, so you mostly wait on disk. The fixes are the **BKD tree**, which packs points into page-sized blocks (Elasticsearch's geo index), and the **R-tree**, which stays balanced with page-sized nodes like a B-tree. The BKD tree is essentially write-once, so it suits data that doesn't change.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Staff</strong> · Your data is delivery zones (polygons) and roads, and you must answer "which zone contains this address". What index do you pick and what are its costs?</summary>
+
+Use an **R-tree**, typically PostGIS on Postgres's GiST framework. It wraps every object in a minimum bounding rectangle, so points, lines and polygons all fit, and the tree stays balanced with page-sized nodes. Costs: rectangles can overlap, so a query point may force you to descend several branches, which the R*-tree reduces with better insertion heuristics. Writes also involve splitting and merging pages, so it handles constantly moving points less cheaply than encoded keys.
+
+</details>
+
+### 🔑 Encoded Keys and Choosing
+
+<details>
+<summary><strong>Q7 · Senior</strong> · A rider stands on the edge of a geohash cell and the nearest driver is 10 m away in the next cell. Your prefix query misses them. What happened and how do you fix it?</summary>
+
+Geohash cells have boundaries, so two points a meter apart can get completely different prefixes. The fix is the **3x3 trick**: compute the query cell, add its eight neighbors, query all nine, then post-filter by exact distance to drop the corners that are inside the window but too far. Nearly every encoded-key index does some version of query-the-ring-and-post-filter.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · How does Redis answer a nearby-drivers query?</summary>
+
+`GEOADD` interleaves latitude and longitude into a **52-bit geohash integer** and stores it as the score in a sorted set. A nearby query becomes a `ZRANGEBYSCORE` over a score range, which is the geohash prefix scan in different syntax. The same boundary caveat applies, so you check neighboring cells and filter by exact distance. The appeal is cheap writes, since a moving driver is just one score update.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · Design nearby-driver dispatch where drivers update their location constantly. Which approach do you choose and why?</summary>
+
+Choose **encoded cells**, such as H3. Snap each driver to a cell (say 200 m), so a location update is a single integer update with no tree rebalancing. When a rider opens the app, take their cell plus the surrounding ring, widen by another ring if needed, run `WHERE h3_cell IN (...)` on an ordinary index, and post-filter by exact distance. The price is that you're mostly limited to points and you always query a ring of cells. A tree would be the pick only if you needed polygon containment.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · Why might a global product choose S2 or H3 over geohash, and what does each give up?</summary>
+
+Geohash treats latitude and longitude as a flat rectangle, but a degree of longitude is about 111 km at the equator and shrinks toward zero at the poles, so cells are fat near the equator and thin slivers up north. **S2** projects the globe onto a cube so cells stay roughly equal in area, and it handles polygons crossing the antimeridian. **H3** uses hexagons with six equidistant neighbors, which suits ring analytics and surge pricing, but unlike geohash and S2 its IDs aren't laid out along a space-filling curve, so you compute the ring of cells and look those IDs up rather than range-scan.
+
+</details>
 
 ## 📚 Related Concepts
 

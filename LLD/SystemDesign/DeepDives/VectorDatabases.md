@@ -31,9 +31,20 @@ This deep dive will cover what vector databases are, how they work under the hoo
 
 ## 🧒 Layman's Explanation
 
-Imagine a gigantic library, but instead of shelving books alphabetically, a librarian places every book on a giant floor-map by *what it's about*. Cookbooks cluster in one corner, thrillers in another, and a book about "diapers" ends up sitting right next to "baby bottles" because new parents care about both. Each book's spot on the map is its **vector** — just a list of coordinates. Two things that mean similar things get similar coordinates.
+Imagine a gigantic library where the librarian doesn't shelve books alphabetically. She places each book on a floor-map by what it is about, so cookbooks cluster in one corner and a book on diapers lands next to one on baby bottles. A book's spot on the map is its list of coordinates (its **vector** or **embedding**). When someone asks for "books like this one," walking to every book and measuring the distance works but is far too slow (**exact search**). So the library hangs signposts overhead, express lanes that carry you across the floor to the right neighborhood in a few hops (**HNSW**). Then you look around locally. You might miss a book that was barely closer, but you find nearly all of them far faster (**approximate nearest neighbor** search).
 
-Now someone walks in and asks, "find me books like *this* one." The dumb way is to walk to every single book and measure how far it is from the one you're holding — that works, but in a library of a million books it takes forever (this is *exact* KNN, `O(n)`). The clever way is to hang signposts overhead — express lanes that let you leap across the whole floor to the right neighborhood in a few hops, then look around locally once you're close (that's roughly how **HNSW** works). You might occasionally miss a book that was *just barely* closer, but you find almost all of them in a tiny fraction of the time. That deliberate "good enough, but fast" trade is the whole game: it's called **approximate nearest neighbor** search, and it's the beating heart of every vector database.
+```mermaid
+flowchart LR
+  A["Book placed by what it is about<br/>(embedding stored as a vector)"] --> B["Floor-map of the library<br/>(vector database)"]
+  C["Someone holds up a book<br/>(query vector)"] --> D["Signposts overhead jump you across<br/>(HNSW layers)"]
+  D --> B
+  B --> E["A few nearby books, almost all correct<br/>(approximate nearest neighbors)"]
+  style A fill:#f3e5f5
+  style B fill:#e1f5ff
+  style C fill:#FFE4B5
+  style D fill:#FFB6C1
+  style E fill:#90EE90
+```
 
 ## 🎯 What's a Vector Anyway?
 
@@ -400,6 +411,114 @@ Answer the question below to find your gaps.
 - **Filtering is the real-world wrinkle.** Pre-filter vs. post-filter vs. integrated filtered traversal all depend on data and filter selectivity — pgvector, Elasticsearch, and Pinecone each handle it differently, and the honest interview answer is "benchmark it."
 - **Writes and rebuilds are the hard part.** Unlike traditional databases, vector indexes degrade with churn; hot/cold indexes, soft deletes, and periodic rebuilds are the standard playbook.
 - **Start simple.** Reach for pgvector / Elasticsearch kNN / Redis first; only graduate to a purpose-built vector DB (Pinecone, Milvus, Qdrant…) past ~100M vectors. And never treat a vector DB as your source of truth — it's an index, not a transactional database.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧭 Similarity Search Basics
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Why can't you just compare the query vector to every stored vector?</summary>
+
+That is **exact KNN**, effectively `O(n)`. For a million vectors of 1536 dimensions it costs about 6 billion floating point operations per query, which is too slow for many applications. SIMD on CPUs and vectorized GPU operations can speed it up, but most applications tolerate a little inaccuracy, so vector databases use **approximate nearest neighbor (ANN)** indexes to skip most comparisons.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is recall and what trade-off does an ANN index make?</summary>
+
+**Recall** is the fraction of the true top-K neighbors your search actually returns, so 0.95 means 95%. A vector database lets you trade three things against each other: recall, latency and memory. 95% or higher recall is usually acceptable, and 99% or more is achievable but costs more latency or memory. In practice you tune with an evaluation set of queries with known good results.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Which similarity metric would you use, and does it matter in a system design interview?</summary>
+
+**Cosine similarity** measures the angle and ignores magnitude, which suits normalized embeddings (most models normalize). **Dot product** skips the normalization and is slightly faster, **Euclidean (L2)** uses straight-line distance, and **Hamming** counts differing bits and suits binary vectors and LSH. In an infra-style interview, saying "cosine or an appropriate metric" is enough. If your embedding model was trained for a specific objective, use the metric it was trained with.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Estimate the memory needed for 100 million 1536-dimension vectors. What does it imply?</summary>
+
+float32 uses 4 bytes per dimension, so one vector is about 6 KB. 100 million vectors is therefore roughly 600 GB of raw vectors, and HNSW roughly doubles that with its graph edges, so about 1.2 TB. That is far beyond a simple extension on one node and is around the point where the page suggests considering a purpose-built vector database. Options to reduce it include lower-dimension embeddings (128 can be plenty for some applications), and partitioned or distributed indexes.
+
+</details>
+
+### 🏗️ Indexes and Filtering
+
+<details>
+<summary><strong>Q5 · Senior</strong> · How does HNSW search work, and what does it cost?</summary>
+
+HNSW is a multi-layer graph, like a skip list for high-dimensional space. Search starts at a sparse top layer, greedily moves to the neighbor closest to the query, drops down a layer when it can't get closer, and at layer 0 does a more thorough local search for the K nearest. This gives `O(log n)` search with 95% or higher recall. The costs are memory (roughly 2x the raw vectors for the edges), slow index builds and relatively expensive inserts, since each new vector must find its place at every layer.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · When would you choose IVF over HNSW?</summary>
+
+**IVF** clusters vectors with k-means and, at query time, searches only the clusters nearest the query (`nprobe` controls how many). It builds faster, handles inserts more gracefully (assign the new vector to a cluster) and uses less memory because it stores no full graph. The downsides are typically lower recall for the same latency, especially if the data isn't naturally clustered, and the **edge problem**: a query near a cluster boundary needs adjacent clusters, so higher `nprobe` improves recall at the cost of latency. Clusters also drift, so you may need to rebuild over time.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · Compare Annoy and LSH, and say when you'd actually use each over HNSW.</summary>
+
+**Annoy** builds a forest of random-projection trees and is stored as one memory-mapped file, so many processes share it, it can exceed RAM and it loads instantly. But it is **immutable**, so any change means a rebuild, which suits static catalogs updated in batches, like a music library. **LSH** uses hash functions that deliberately collide similar vectors, builds very fast and suits streaming data and Hamming distance. HNSW usually gets better recall for the same latency, so these two are for specific constraints: static data with mmap, or very fast builds and streaming inserts.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Users want the 10 most similar products that are in stock and in their price range. How do you handle the filter?</summary>
+
+This is filtered vector search. **Post-filtering** takes the top N (N much larger than K) and filters down, but a restrictive filter may leave fewer than K results. **Pre-filtering** filters first and searches only the subset, but the ANN index may not work on an arbitrary subset. Real systems differ: pgvector leans on the Postgres planner and can pick a poor plan when selectivity is in the middle, Elasticsearch applies the filter during HNSW traversal so you get K results if they exist, and Pinecone treats metadata as a first-class part of the search. The honest answer is that it depends on the data, so benchmark with real data.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · A restrictive filter makes your top-K results come back with fewer than K items. What do you do?</summary>
+
+Post-filtering fails here because the filter discards most of the top-N candidates. Raising N helps but does more work per query. If the filtered subset is tiny, **pre-filter** and brute-force the subset, which is exact and often faster than using the index. Otherwise use a system that filters during traversal, accepting that restrictive filters make it explore more of the graph and slow down. Plan around where filter selectivity sits, and validate with a benchmark.
+
+</details>
+
+### 🏭 Operating and Designing with Vector Search
+
+<details>
+<summary><strong>Q10 · Mid</strong> · Do you need a dedicated vector database for a new feature?</summary>
+
+Probably not at first. Extensions like **pgvector**, Elasticsearch kNN or Redis Vector Search handle millions of vectors and avoid another system to run. pgvector adds ACID, familiar tooling and joins with relational data, so "similar, in stock and in the user's region" is one query. Consider a purpose-built database (Pinecone, Weaviate, Milvus, Qdrant) around 100 million or more vectors, or when scale or features demand it. The trade-off is operational overhead versus headroom.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · Vector indexes are expensive to write to. How do you handle continuous inserts, updates and deletes?</summary>
+
+HNSW inserts are compute-heavy and the graph can degrade after many inserts, and IVF may need rebuilds as clusters move. A common pattern is a small **hot index** (or even an unindexed list searched exhaustively) for recent inserts plus a large **cold index**, searching both and merging, with periodic merges via a rebuild. Updates are delete plus insert, and deletes are usually soft, so deleted vectors keep taking space until compaction. Rebuilds can take hours, so use rolling rebuilds or partitioned indexes.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · You must switch to a new embedding model. How do you migrate without breaking search?</summary>
+
+Embeddings from different models are incompatible, so this is **embedding drift**. Re-embedding everything is expensive, so build a new index alongside the old one, with items tagged by which model produced the embedding. Serve queries from the matching index until the new one is complete, then swap. Mixing query embeddings from one model with stored vectors from another gives wrong results. Budget for re-embedding cost and the time to build, since a big HNSW build can take an hour or more at 10 million vectors.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Senior</strong> · Design semantic document search or a RAG knowledge base. Where does the vector database fit?</summary>
+
+Use the common pattern: the application embeds the query, sends it to the vector service, gets back IDs of similar items, then fetches full records from the primary database. The vector database is an index, not the source of truth, since it isn't a transactional database. State that results can be eventually consistent, so a new item may take seconds or minutes to become searchable, and decide whether embeddings are created in real time or by a batch job. For RAG, the retrieved documents are passed to the LLM to synthesize the answer. Keep it simple and avoid extra patterns unless required.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · Design a recommendation feed with strict latency limits. Why would you add a second stage, and what new problems appear?</summary>
+
+Use **two-stage retrieval**: vector search returns a large candidate set (maybe the top 1000) cheaply, then a slower, richer model reranks it using features the embedding doesn't capture. This keeps the expensive model off the full corpus. New problems: **cold start**, because new users have no behavior to embed, so you need fallbacks, and the extra complexity, which isn't worth it unless the question focuses on this. You can also combine keyword and vector results in a hybrid search for queries like "red running shoes".
+
+</details>
 
 ## 📚 Related Concepts
 
