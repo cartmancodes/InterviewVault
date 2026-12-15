@@ -16,9 +16,21 @@
 
 ## 🧒 Layman's Explanation
 
-Imagine a coat check at a busy theater. You hand over your bulky coat (the long URL) and get back a tiny numbered ticket (the short code) that fits in your pocket. Later, you show the ticket and the attendant instantly walks to the exact hook and returns your coat — no rummaging through every hanger. That instant lookup is only possible because tickets are handed out in a strict order (a **counter**) so no two are ever the same, and because the hooks are organized so the attendant jumps straight to the right one (an **index**), instead of checking every coat.
+Think of a coat check at a busy theater. You hand over a bulky **coat** (the long URL) and get a tiny numbered **ticket** (the short code). Tickets are handed out in strict order, so no two match (a **counter**). The attendant goes straight to the right hook (an **index**) instead of searching every coat. On opening night almost everyone is picking coats up, so the most requested ones hang on a **rack by the door** (a cache) and **side pickup windows** (CDN edges) save guests the walk.
 
-Now picture opening night: thousands of people show up but almost all of them are *picking up* coats, not dropping new ones off (the read-heavy workload). So you keep the most-requested coats on a rack right by the door (a **cache**), and you even open pickup windows in other parts of the building (**CDN edges**) so guests near the back never walk all the way to the main closet. Handing out a new ticket is rare and cheap; returning a coat happens constantly — so you pour your energy into making pickups fast.
+```mermaid
+flowchart LR
+    A["Guest with ticket<br/>(browser with short code)"] --> B["Side pickup window<br/>(CDN edge)"]
+    B --> C["Rack by the door<br/>(Redis cache)"]
+    C --> D["Main closet with hook numbers<br/>(database with index)"]
+    E["Ticket numbering machine<br/>(atomic counter)"] --> D
+
+    style A fill:#f3e5f5
+    style B fill:#FFE4B5
+    style C fill:#e1f5ff
+    style D fill:#e1f5ff
+    style E fill:#90EE90
+```
 
 ## 🎯 Understanding the Problem
 
@@ -438,6 +450,116 @@ Answer the question below to find your gaps.
 - **Scale reads and writes independently.** Split the Primary Server into a Read Service (redirects) and Write Service (creation), then horizontally scale each. A centralized Redis counter keeps short codes globally unique across write instances.
 - **Counter batching and range allocation tame coordination cost.** Handing out batches of 1000 counter values reduces network round-trips to Redis; disjoint counter ranges per region avoid cross-region coordination. Since we only need uniqueness (not continuity), losing a few values on failover is acceptable — the DB UNIQUE constraint is the safety net.
 - **Use 302 over 301 for redirects.** A temporary redirect keeps requests flowing through your server, preserving control over expiration and (out-of-scope) click tracking, whereas 301 lets browsers cache and bypass you.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 📐 Requirements and Estimates
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the core requirements of a URL shortener, and what shapes the whole design?</summary>
+
+Functional: submit a long URL and get a short one (optionally with a custom alias and an expiration date), and use the short URL to reach the original. Non-functional: unique codes, redirects under 100ms, **99.99% availability** (availability over consistency), and 1B shortened URLs with 100M DAU. The dominant fact is the **read-to-write skew** of about 1000 reads per write. It drives caching, the database choice and how reads and writes are scaled separately.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Estimate the redirect load and the storage for this system.</summary>
+
+With 100M DAU at 5 redirects per day, that is 500M redirects per day, or about 5,787 per second on average. Traffic is not even, so multiply by 100x for spikes and plan for roughly **600k reads per second**. For storage, a row is about 200 bytes, rounded up to 500 bytes for extra metadata, so 1B mappings is about **500GB**. That fits on one modern SSD. New URLs are about 100k per day, or roughly 1 write per second.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Should the redirect be a 301 or a 302?</summary>
+
+Use a **302**. A 301 is cached by browsers, so later visits can skip your server. That prevents you from updating or expiring the link and from counting clicks. A 302 is not cached, so every request goes through you. The cost is more redirect traffic hitting your servers. Expired links return 410 Gone.
+
+</details>
+
+### 🔑 Generating Unique Short Codes
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Why does taking a prefix of the URL or a random number fail as a short code?</summary>
+
+A prefix fails uniqueness, because any two URLs sharing the first N characters get the same code. A plain random number generator does not give enough entropy to avoid collisions. Both are rejected before looking at hashes and counters.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Compare hashing the URL with a counter for generating short codes. Which would you pick?</summary>
+
+Hash plus base62, taking the first N characters, is simple and deterministic. Collisions still grow with the number of stored codes (probability `n / |S|`), so you need a UNIQUE constraint and bounded retries with a salt, which adds a database check on writes. A **counter encoded in base62** guarantees uniqueness with no checks and is cheap. Its costs are predictable codes, which can be enumerated, and a shared counter to coordinate. I would pick the counter. If predictability matters, apply a reversible transformation such as XOR with a secret key before encoding.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · How long will the codes be, and why base62 rather than base64?</summary>
+
+1B in base62 is `15ftgG`, so 6 characters. 62^6 is about 56 billion, and beyond that you move to 7 characters, which gives over 3.5 trillion. Base62 uses a-z, A-Z and 0-9. Base64 adds `+` and `/`, and `/` is a path separator while `+` can be read as a space in query strings.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Several write-service instances all need a counter. How do you keep it unique, fast and available?</summary>
+
+Use a **central Redis counter**. It is single-threaded and `INCR` is atomic, so two callers never get the same value. To avoid a network call per URL, use **counter batching**. Each instance atomically reserves a range such as 1000 values and uses it locally. Run Redis with Sentinel or Cluster for failover. A single instance handles 100k+ operations per second, far more than the write rate.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Staff</strong> · How would you run the counter across multiple regions, and what happens if Redis fails before replicating the latest value?</summary>
+
+Give each region a **disjoint range**, for example region A gets 0 to 1B and region B gets 1B to 2B, so there is no cross-region coordination. Writes use the local region's Redis. The page says a failure may lose a few values, which is fine because only uniqueness is needed, not continuity. Also be ready to say the opposite risk exists. Failing over to a stale replica could re-issue values. The database UNIQUE constraint on the short code is the final safety net.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · How do custom aliases and expiration fit in without breaking uniqueness?</summary>
+
+Check a custom alias does not already exist before using it as the code. To keep aliases from colliding with future counter-generated codes, prefix generated codes with a character aliases cannot use, or keep separate namespaces. Store the expiration date with the row. On read, return 410 Gone if it has passed, and set the cache TTL equal to or shorter than the expiration so stale entries are evicted. A background job can delete expired rows.
+
+</details>
+
+### ⚡ Fast Redirects
+
+<details>
+<summary><strong>Q10 · Mid</strong> · How do you make the lookup from short code to long URL fast in the database?</summary>
+
+Make the short code the **primary key**. That gives a B-tree index and enforces uniqueness, so lookups are O(log n) instead of a full table scan. Even so, at about 600k reads per second a single database would struggle, so a cache goes in front.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · Where do you add caching, and what are the trade-offs?</summary>
+
+Put Redis or Memcached between the server and the database. On a hit the server returns the URL from memory (about 100ns versus about 0.1ms on SSD). On a miss it reads the database and stores the result with a TTL. Costs are invalidation (minor, since URLs rarely change), a cold cache after startup, limited memory needing an eviction policy such as LRU, and one more component. A CDN with edge logic, such as Cloudflare Workers, can answer popular codes near the user without reaching the origin. It buys latency for more cost, invalidation complexity across nodes and edge limits on execution time and libraries.
+
+</details>
+
+### 📈 Scaling and Failure
+
+<details>
+<summary><strong>Q12 · Senior</strong> · Which database would you use, and why is a single one enough?</summary>
+
+Almost any works, such as Postgres, MySQL or DynamoDB, because reads are offloaded to the cache and writes are about 1 per second. 500GB fits on one server, and you can shard later if needed. Pick what you know best, and default to Postgres. The real question is availability, which comes from replication.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · What happens if the database goes down, and how do you split the server tier?</summary>
+
+Use **replication** so another copy takes over, and backups as a second layer. Both add operational complexity. Because reads far outnumber writes, split the server into a **Read Service** for redirects and a **Write Service** for creation. Then scale each independently by adding instances. Only the Write Service needs the shared counter.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · Should the same long URL always get the same short code?</summary>
+
+Hashing makes the code deterministic, which gives deduplication for free. Most shorteners still allow multiple codes per long URL, because different users want separate expiration dates, independent analytics or custom aliases. Deduplication trades those features for storage efficiency. If you do hash, canonicalize the URL first, and add a secret salt or HMAC if you need to avoid guessable or adversarial codes.
+
+</details>
 
 ## 📚 Related Concepts
 

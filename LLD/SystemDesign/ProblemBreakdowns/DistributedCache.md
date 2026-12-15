@@ -17,11 +17,21 @@ Practice with guided hints and real-time feedback
 
 ## 🧒 Layman's Explanation
 
-Imagine a giant coat-check counter at an arena. You hand over your coat (a **value**) and get a numbered ticket (a **key**); later you show the ticket and instantly get your coat back. That's a cache — instant lookups, nothing scanned.
+Imagine a coat-check at an arena. You hand over a **coat** (a value) and get a **numbered ticket** (a key), and later the ticket gets your coat back instantly. One counter cannot hold every coat, so the arena opens dozens of counters. A rule posted at the door says which ticket numbers go to which counter (**consistent hashing**), and a backup counter keeps spare copies (**replication**). When one coat is wanted by everybody, extra copies go to several counters (**hot-key handling**).
 
-But one counter can only hold so many coats and serve so many people. So the arena opens dozens of counters and posts a simple rule at the door — *"tickets starting with these numbers go to counter 7"* — so every guest walks straight to the right one without asking anyone (**consistent hashing**). Each counter also keeps a **backup counter** copying its tickets, so if one closes, service continues (**replication**). When a coat rack fills up, the attendant tosses whatever nobody has touched in the longest time (**LRU eviction**), and coats left past closing time are cleared out overnight (**TTL expiry**). And when a single celebrity's coat gets mobbed by fans wanting a photo, the arena keeps several identical copies at different counters so the crowd spreads out (**hot-key copies**).
+```mermaid
+flowchart LR
+    A["Guest with ticket<br/>(client with key)"] --> B["Door rule for ticket numbers<br/>(consistent hashing)"]
+    B --> C["Counter 7<br/>(cache shard)"]
+    C --> D["Backup counter with spare copy<br/>(replica)"]
+    B --> E["Extra copies of the popular coat<br/>(hot-key copies on other nodes)"]
 
-That progression — one counter, then many, then backups, then handling the one coat everybody wants — is exactly the journey from a single hash table to a distributed cache.
+    style A fill:#f3e5f5
+    style B fill:#FFE4B5
+    style C fill:#e1f5ff
+    style D fill:#e1f5ff
+    style E fill:#90EE90
+```
 
 ## 🎯 Understanding the Problem
 
@@ -557,6 +567,118 @@ Answer the question below to find your gaps.
 - **Hot keys are the classic follow-up.** Handle hot *reads* with key copies (`user:123#1..#3` spread across nodes) or a dedicated hot-key tier; handle hot *writes* with write batching and key sharding (`views:video123:1..:10`, summed on read).
 - **Distributed performance is about the network, not the hash table.** Request batching, consistent hashing (no central routing hop), and connection pooling cut round trips and tame p95/p99 tail latency.
 - **Right-size the depth to the level:** mid-level leans on the LRU/data-structure design, senior spends most of the time on scale and hot-key trade-offs.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧱 Single-Node Cache
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the requirements and scale for this distributed cache?</summary>
+
+Functional: `set`, `get` and `delete`, configurable expiration and **LRU eviction**. Non-functional: high availability with eventual consistency acceptable, under 10ms for gets and sets, and scale to **1TB of data and 100k requests per second at peak**. Durability, strong consistency, complex queries and transactions are out of scope. Confirm these with the interviewer, since some care about durability.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · How do you build an LRU cache where get, set and eviction are all O(1)?</summary>
+
+Combine a **hash table** with a **doubly linked list**. The hash table maps each key to a node and gives O(1) lookup. The list keeps access order, with the most recently used at the head and the least recently used at the tail. On a get, move the node to the front. On a set that exceeds capacity, remove the node before the dummy tail from both the list and the hash table. A hash table alone has no order and a list alone has slow lookup.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · How do you implement TTL expiration, and why is checking on read not enough?</summary>
+
+Store an expiry timestamp with each entry. On `get`, if the current time is past the expiry, delete the entry and return null. Entries nobody reads again would stay forever, so add a background **janitor** that periodically scans and removes expired entries. It can run on a schedule or when memory pressure crosses a threshold. The trade-off is CPU spent checking entries against memory freed promptly.
+
+</details>
+
+### 🔁 Availability and Replication
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Compare synchronous, asynchronous and peer-to-peer replication for this cache. Which would you choose?</summary>
+
+Synchronous replication waits for every replica to acknowledge. That adds write latency, and one slow or down replica blocks writes, and it gets worse as replicas are added. That fits strong consistency, which we do not need. **Asynchronous** replication acknowledges after the primary and propagates later. It is faster and more available, and replicas may briefly be stale, which is acceptable for a cache. Peer-to-peer uses gossip with no single point of failure, but it needs conflict resolution and is more complex. I would choose asynchronous for a balance of availability and simplicity, and mention peer-to-peer for maximum scalability.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · With asynchronous replication, what goes wrong when the primary fails?</summary>
+
+Replicas may be missing the latest writes, so promoting one loses some updates, which is tolerable for a cache. You also need a mechanism to **promote a replica** to primary, and that failover can add complexity and some downtime. When a replica returns, you must track which updates it missed and synchronize it. Since all writes go through the primary, there are no conflicts to resolve and the primary decides the order.
+
+</details>
+
+### 📈 Sharding and Capacity
+
+<details>
+<summary><strong>Q6 · Senior</strong> · How many nodes does the cluster need? Walk through the estimate.</summary>
+
+Estimate two ways. For throughput, assume a benchmarked host handles 20,000 requests per second, so 100k / 20k = 5 nodes, or around 8 with buffer for spikes and failures. For storage, a 32GB instance gives about 24GB usable, so 1024GB / 24GB ≈ 43 nodes, or about **50 with buffer**. Storage dominates, so provision 50 nodes, which also leaves ample throughput headroom. These are illustrative numbers and you should say to benchmark the real workload.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Why use consistent hashing rather than <code>hash(key) % N</code> to pick the node?</summary>
+
+With modulo, changing the node count, say from 4 to 5, changes the result for most keys, so most of the cache must be remapped. **Consistent hashing** places nodes and keys on a circular keyspace. A key goes to the first node clockwise from its hash position. When a node is added or removed, only the keys in that node's range move. It also means clients can compute the owning node themselves, without a round trip to a central routing service.
+
+</details>
+
+### 🔥 Hot Keys
+
+<details>
+<summary><strong>Q8 · Senior</strong> · A viral key gets 100,000 reads per second. How do you handle hot reads?</summary>
+
+Scaling up every node is expensive and does not address the root cause. Better options are a **dedicated hot-key tier**, which needs monitoring and promotion or demotion logic, or **read replicas**, which copy whole nodes and are overkill if only a few keys are hot. The most targeted option is **copies of just the hot keys**. Create `user:123#1`, `#2` and `#3`, and consistent hashing places them on different nodes. Clients read a random suffix. With 4 copies, 100k reads per second becomes about 25k per copy.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · When do hot-key read copies backfire?</summary>
+
+Writes must update **every copy**. That is fine for a key with 100k reads and 1 write per second, and it is why eventual consistency makes the sync manageable. For a key that is hot for both reads and writes, the cost of updating all copies can make things worse. There is also overhead in detecting hot keys and in deciding when to create and remove copies.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · A vote counter takes 10,000 writes per second on one key. What do you do?</summary>
+
+Two techniques. **Write batching** buffers writes on the client for about 50-100ms and applies them as one update, for example adding 1,000 at once, cutting write pressure by an order of magnitude. The cost is delayed write visibility and lost buffered writes if the batcher fails. **Key sharding** splits the key into sub-keys such as `views:video123:1` to `:10`, writes go to a random one, so 10 shards cut each to about 1,000 writes per second. Reads must sum all shards, which trades read cost for write cost. It only works for operations that can be decomposed and recomposed.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · Hot keys are often blamed on the cache. Whose problem is it, and how do you answer that in an interview?</summary>
+
+The page notes it is usually a property of the **client or user of the cache**, not the cache itself, but interviewers still ask. Acknowledge that, then separate hot reads from hot writes and give a concrete mitigation for each with its trade-off. Showing operational awareness that hot keys are a real concern is the point.
+
+</details>
+
+### ⚡ Performance
+
+<details>
+<summary><strong>Q12 · Senior</strong> · What keeps latency under 10ms once the cache spans dozens of nodes?</summary>
+
+Network round trips dominate, not in-memory lookups. **Request batching** reduces round trips. **Consistent hashing** removes the need to ask a central router where a key lives. **Connection pooling** keeps persistent connections so there are no handshakes per request, which helps tail latencies such as p95 and p99.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Mid</strong> · Describe the final design on one whiteboard.</summary>
+
+Each node holds a hash table plus a linked list for LRU. Around that: asynchronous replication for availability and hot-read handling, consistent hashing for sharding and routing, random suffixes to spread hot-key writes, and write batching with connection pooling to cut network overhead. About 50 nodes cover 1TB.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · The requirements exclude durability. What changes if the interviewer wants it?</summary>
+
+The page leaves durability out of scope and says some interviewers care, so ask. The design gets more expensive, because acknowledging writes only after they reach durable storage works against the under-10ms latency and availability goals. It would shift the balance toward the **replication trade-offs** discussed earlier. Redis, for example, replicates asynchronously by default and offers `WAIT` to make clients wait for replica acknowledgement. State the trade-off and let the interviewer pick.
+
+</details>
 
 ## 📚 Related Concepts
 

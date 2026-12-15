@@ -18,9 +18,21 @@ Practice with guided hints and real-time feedback
 
 ## 🧒 Layman's Explanation
 
-Think of ChatGPT as a wildly popular restaurant with a tiny number of world-class chefs (the GPUs) who are absurdly expensive to hire. When you order (send a prompt), you don't want to stare at an empty table for 30 seconds while the whole meal is cooked — you want the first bite to land almost immediately and the rest to keep flowing smoothly. So the kitchen sends out your dish one spoonful at a time as it's plated (**streaming tokens**), instead of making you wait for the entire plate.
+Think of a restaurant with a few world-class **chefs** (GPUs) who cost a fortune. Each dish is sent out one **spoonful at a time** (streamed tokens), so the first bite lands fast. Orders wait on a **rail** (a queue), and each chef cooks many orders on one big stove (**continuous batching**). Paying members get bumped forward (**tier priority**), and no one hogs the kitchen (**per-user fairness**). The waiter keeps a **short summary** of the earlier chat instead of re-reading all of it (summarization and prefix caching).
 
-Because there are so few chefs and everyone is hungry at once, orders line up on a rail (**a queue**), and each chef cooks many orders at the same time on one big stove rather than one plate at a time (**continuous batching**) — that's how you keep the expensive chefs busy every second. Regulars who pay for a membership get their tickets bumped toward the front when the kitchen is slammed (**tier priority**), and no single glutton ordering a 30-course banquet is allowed to starve everyone else (**per-user fairness**). Finally, a waiter who had to re-read your entire dinner conversation from the start before every new sentence would be painfully slow and costly, so instead the kitchen keeps a short summary of what you talked about earlier and only re-reads the last few things you said (**summarization + prefix caching**). Every trick in this doc is really just: get the first bite out fast, keep the chefs busy, share them fairly, and stop paying to re-read the whole conversation.
+```mermaid
+flowchart LR
+    A["Diner's order<br/>(prompt)"] --> B["Order rail<br/>(queue with admission control)"]
+    B --> C["Chef cooking many orders<br/>(GPU worker with continuous batching)"]
+    C --> D["Spoonfuls sent out<br/>(tokens streamed over SSE)"]
+    E["Short summary of earlier talk<br/>(rolling summary and prefix cache)"] --> C
+
+    style A fill:#f3e5f5
+    style B fill:#FFE4B5
+    style C fill:#90EE90
+    style D fill:#e1f5ff
+    style E fill:#e1f5ff
+```
 
 ## 🎯 Understanding the Problem
 
@@ -417,6 +429,116 @@ Answer the question below to find your gaps.
 - **GPUs are the bottleneck, so keep them busy and protected.** A queue absorbs spiky traffic, continuous batching is the single biggest utilization lever, and bounded-depth backpressure caps wait time and lets the system fail fast instead of melting.
 - **Fairness and tier priority are two different goals.** Per-user cost budgets (metering tokens, not requests) stop one heavy user from starving others; tier-weighted queueing gives paid users a better experience only when capacity is tight.
 - **Cost grows with conversation length; fix it with truncation, prefix caching, and rolling summaries.** Reuse the KV cache for the stable prompt prefix and compress old turns, spending lossiness on old, low-value context while protecting recent turns.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 📐 Requirements and Basic Design
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the key requirements and scale numbers for a ChatGPT-style service?</summary>
+
+Functional: send a prompt and get an AI response, and view past chats and resume them with context carried over. The LLM is a black box, text only. The design is driven by non-functional requirements: time-to-first-token under about 500ms with smooth streaming after that (a full response can take up to ~30 seconds), **availability over consistency** for conversation state (~99.9%+), and fair allocation of scarce GPUs. Scale is about 200M DAU, ~20k prompts per second at peak and ~120k concurrent in-flight streams.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Walk me through the basic request path and why the Chat Service and Inference Service are separate.</summary>
+
+The client calls the API Gateway, which authenticates and forwards to the Chat Service. It writes the user message to Postgres, calls the Inference Service with the prompt, and writes the assistant message back. They are separate because the chat tier is cheap and stateless while inference is GPU-bound and expensive, so each must **scale independently**. The naive version is fully synchronous, which means a blank screen for up to 30 seconds and no admission control. The deep dives fix both.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · How do you resume an old chat so the model keeps context?</summary>
+
+Read the chat's earlier messages from the `messages` table in creation order, concatenate them with their roles, add the new user message and send that to inference. Chat and message lists are cursor-paginated. This works but sends the full history every turn, which gets more expensive each turn and breaks past the context window. Summarization and prefix caching address that.
+
+</details>
+
+### 📡 Streaming Tokens
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Why is polling a bad way to stream tokens?</summary>
+
+First-token latency is gated by the poll interval, so a 500ms poll adds up to 500ms of dead time. It is wasteful, because at 120k concurrent streams polling every 300ms is **400k requests per second**, mostly empty. It is also lumpy, with tokens arriving in batches instead of flowing. Polling also needs a token buffer, and Redis loses data on restart while Postgres would take hundreds of tiny writes per response.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Would you use WebSockets or SSE to push tokens to the browser, and what carries tokens from the GPU worker?</summary>
+
+**SSE.** Generation only pushes one way, so a bidirectional WebSocket adds an upgrade handshake, per-connection state and proxy requirements for a direction we never use. SSE runs over plain HTTP, and `EventSource` reconnects by itself. Anything the client sends mid-stream, like "stop generating", goes in a separate HTTP request. Between the Chat Service and the worker, use **gRPC server-streaming**, which sends tokens one at a time over one HTTP/2 connection with a typed contract.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Staff</strong> · The Chat Service is stateless and redeployed all day, yet each stream lasts up to 30 seconds. How do you keep a stream unbroken through a deploy?</summary>
+
+If the instance that got the prompt relays tokens directly, a deploy either kills thousands of in-flight streams or blocks until they drain. **Decouple** the worker from the connection holder with a channel keyed by a `runId`. The worker publishes each token delta and any Chat Service instance can subscribe and forward it to the browser. Publish deltas, not cumulative text, since resending a growing prefix on every token is quadratic.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · Why Redis Streams rather than Redis Pub/Sub for the token channel?</summary>
+
+Pub/Sub is fire-and-forget. It delivers only to currently connected subscribers and buffers nothing, so tokens published while a client is reconnecting are lost and the answer has a hole. A **Redis Stream** is an append-only log. The worker `XADD`s each delta, and the Chat Service reads with blocking `XREAD` from the client's last-seen entry ID. After a reconnect the new instance replays exactly the missed entries and continues live. Use `MAXLEN` and a short TTL to bound memory. The stream is not the system of record, since the finished message is written to Postgres.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Mid</strong> · What is a Generation and what lifecycle does it have?</summary>
+
+A Generation is one inference attempt for a message. It carries the `runId`, `chatId`, `messageId`, status, model and input and output token counts used for billing and quotas. Status moves queued, then streaming, then done, cancelled or failed. Scheduling and cancellation are operations on this entity rather than on the message.
+
+</details>
+
+### 🗓️ GPU Scheduling and Fairness
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Why put a queue between the Chat Service and the GPU workers, and what are its limits?</summary>
+
+Calling workers directly gives no admission control, so a spike to 20k prompts per second slams saturated workers. It also gives no view of which worker has room, and one long prompt can block short ones. A queue lets **workers pull when they have capacity**, and a burst becomes a few extra seconds of wait rather than errors. An unbounded queue just grows under sustained overload and users wait with no idea how long. So add backpressure with a bounded depth, which caps the wait and gives a fast "at capacity, try again".
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · Why does continuous batching improve GPU utilization so much?</summary>
+
+Token generation is **memory-bandwidth bound**. Each forward pass streams the whole weight set through the compute units just to produce one token per sequence. Running many sequences together advances all of them by one token for a single weight load. Continuous batching evicts a finished sequence immediately and slots in a queued one, so a short reply never idles the GPU waiting on a long essay. The cost is a more complex worker, and very different prompt lengths can still leave some work idle.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · Why is a global requests-per-minute rate limit wrong here, and what would you build instead?</summary>
+
+Requests are not the cost, tokens are. One 30k-token prompt passes a request cap while using more GPU than a hundred short ones, and the limit ignores paid versus free. First, key the limiter by `userId` so one user cannot starve the pool, with per-user counters in Redis. Then meter **estimated tokens** against a refilling budget, and make the queue tier-aware so paid requests are pulled first. Estimates are imperfect, so reconcile against actuals afterward.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · Under sustained peak, strict tier priority starves free users. How do you handle degradation?</summary>
+
+Make degradation explicit. When demand still exceeds capacity after admission control, throttle, defer or downgrade free users first, for example by routing them to a smaller model, before paid users notice. Reserve a floor of capacity for free traffic so paid cannot crowd it out entirely. Per-user cost budgets handle fairness between users, and tier-weighted queueing handles priority between tiers. They are two different goals with two different mechanisms.
+
+</details>
+
+### 💰 Cost, Context and Cancellation
+
+<details>
+<summary><strong>Q13 · Senior</strong> · Conversations keep growing and every turn replays the history. How do you control cost without making the assistant forgetful?</summary>
+
+Replaying is the baseline problem. A 50-turn chat at ~500 tokens per turn is about 25k input tokens, billed on every call, and it eventually exceeds the context window. Truncating to the last N turns bounds cost but causes obvious amnesia. Combine two levers. **Prefix caching** reuses the KV cache for the stable prompt prefix, which cuts input cost and TTFT. A **rolling summary** compresses older turns and keeps recent ones verbatim, which keeps the prompt inside the window. Summaries cost an extra model call and can drop details, and rewriting the summary every turn would invalidate the prefix cache, so update it on a slower cadence.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · What should happen when the user hits stop, and what if they just close the tab?</summary>
+
+Stop is an explicit `POST /chats/{chatId}/runs/{runId}/cancel`. The Chat Service marks the Generation `cancelled` and publishes a cancel signal keyed by the `runId`. The worker checks between token batches, drops the sequence and frees its GPU slot. Reclaiming a 30-second generation is real money back. Closing the tab is **not** a cancel. Generation keeps going so the user can reconnect to the stream or refetch the finished message from Postgres.
+
+</details>
 
 ## 📚 Related Concepts
 
