@@ -23,9 +23,22 @@ Learn about the long running tasks pattern and how to use it in your system desi
 
 ## 🧒 Layman's Explanation
 
-Imagine dropping clothes off at a dry cleaner. You don't stand at the counter for the two days it takes to clean your suit — the clerk takes your items, hands you a numbered claim ticket, and you leave. That ticket is your **job ID**. Behind the scenes, the cleaning staff (the **worker pool**) works through a rack of tickets (the **queue**) at their own pace, and when your suit is ready they text you (the **notification**). If one presser calls in sick, another simply grabs the next ticket on the rack — nothing is lost. And a stain that just won't come out gets set aside on a special "needs attention" shelf (the **dead letter queue**) instead of jamming up the whole line.
+Imagine dropping a suit off at a dry cleaner. You don't stand at the counter for two days. The clerk hands you a numbered claim ticket (a **job ID**) and you leave. Behind the counter, the cleaning staff (the **worker pool**) work through a rack of tickets (the **queue**) at their own pace, and they text you when your suit is ready (the **notification**). If one presser calls in sick, another grabs the next ticket, so nothing is lost. A stain that never comes out goes on a "needs attention" shelf (the **dead letter queue**) so it doesn't jam the line. The habit is simple: take the ticket, walk away, get told when it's done.
 
-Synchronous processing is the opposite: it's like being forced to wait at the counter, staring at the wall, for the full 45 seconds it takes to generate a report — or worse, being kicked out (a **timeout**) before it's even done. The whole pattern boils down to one habit: take the ticket, walk away, and get notified when the work is actually finished.
+```mermaid
+flowchart LR
+    C["Customer<br/>(client)"] -->|"drops off, gets ticket"| K["Clerk<br/>(web server)"]
+    K --> R["Rack of tickets<br/>(queue)"]
+    R --> S["Cleaning staff<br/>(worker pool)"]
+    S -->|"text when ready"| C
+    S -->|"stain won't come out"| D["Needs-attention shelf<br/>(dead letter queue)"]
+
+    style C fill:#EAF5FD
+    style K fill:#FFF6C9
+    style R fill:#DDF3EC
+    style S fill:#DDF3EC
+    style D fill:#FCE5EA
+```
 
 ## ⚠️ The Problem
 
@@ -325,3 +338,106 @@ Most importantly, don't overthink it. This pattern shows up in nearly every comp
 Answer the question below to find your gaps.
 
 Get a quick-reference sheet for this topic, perfect for last-minute review.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧱 Why and How
+
+<details>
+<summary><strong>Q1 · Mid</strong> · A "Generate Report" button takes about 45 seconds. How do you design it?</summary>
+
+Split acceptance from processing. The web server validates the request, creates a job row with status `pending`, pushes the **job ID** (not the full data) to a **queue**, and returns the ID in milliseconds. A separate **worker pool** pulls jobs, updates the status, stores results (for example in S3), and marks the job `completed` or `failed`. A synchronous call is risky because web servers and load balancers time out around 30 to 60 seconds, and impatient users click again, which creates duplicate work.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What do you gain and what do you pay for with async workers?</summary>
+
+You gain fast responses, **independent scaling** (small cheap web servers, GPU or compute-optimized workers), fault isolation (a crashed worker does not take down the API), and better resource use. You pay in complexity: queues, workers and job-status tracking to run, eventual consistency (the work is not done when the API returns), and monitoring of queue depth, worker health and failure rates. You also get new failure modes such as full queues and poison messages.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · The interviewer says "we process 1 million images a day, each takes 10 seconds". What do you conclude?</summary>
+
+One million a day is about 12 images per second. At 10 seconds each, that is about 120 seconds of processing for every second of wall clock. The web tier would be saturated and unable to serve users. So offload to an **async worker pool** on compute-optimized hardware that scales independently of the web servers. Doing this math out loud is the signal the pattern is needed.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Why put only the job ID on the queue and keep the job details in a database?</summary>
+
+The queue stays small and cheap. SQS has a 1 MB message limit, so you usually pass IDs anyway. The database becomes the source of truth for status, so the client can poll it and workers can update it. If the queue goes down, web servers can still accept requests and jobs wait in the database as `pending`.
+
+</details>
+
+### ⚙️ Queues and Workers
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Redis with BullMQ, SQS, RabbitMQ or Kafka: which queue do you pick and why?</summary>
+
+In an interview, name one you know well and move on. Kafka is a safe default, and its log gives replay, fan-out and long retention. **Redis with BullMQ** is simple and has retries, delays and priorities, but it is memory-first, so a hard crash can lose jobs. **SQS** is fully managed but charges per message and caps messages at 1 MB. **RabbitMQ** has rich routing but you must run clusters yourself. The key requirement is a durable queue that handles concurrent workers without duplicating work.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Servers, serverless functions, or containers for the workers?</summary>
+
+**Plain servers** (10 to 20 worker processes per machine) are simplest and easy to debug, and long jobs are fine, but you pay for idle capacity. **Serverless** scales automatically and suits spiky load, but jobs are limited to 15 to 60 minutes, cold starts add latency, and local storage is minimal. **Containers** on Kubernetes or ECS sit in the middle: long jobs and automatic scaling, with more setup. Default to regular servers unless the interviewer pushes toward serverless.
+
+</details>
+
+### 💥 Failure Scenarios
+
+<details>
+<summary><strong>Q7 · Senior</strong> · A worker crashes in the middle of a job. How does the system recover, and how long does it take?</summary>
+
+Another worker retries the job. The queue detects the crash through a **heartbeat** or lease: an SQS visibility timeout, a RabbitMQ heartbeat interval, or a Kafka session timeout. If the interval is too long, crashes delay jobs. If it is too short, you can mark jobs failed while they still run, for example during a garbage collection pause. Pick the longest interval users can tolerate, and 10 to 30 seconds is a reasonable start.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · One bad job crashes every worker that touches it. What do you do?</summary>
+
+That is a **poison message**. Without a limit it retries forever, wastes cycles and can take down the fleet. After a set number of failures, usually 3 to 5, move it to a **dead letter queue** (an SQS redrive policy or a RabbitMQ dead letter exchange). Healthy work continues. Humans investigate the DLQ, fix the bug or the data, and re-enqueue. Alert on DLQ growth, because a growing DLQ signals a bug.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · A user clicks "Generate Report" three times. How do you avoid three jobs and three emails?</summary>
+
+Use an **idempotency key** that identifies the operation. For user actions, combine user ID, action and a time bucket. For system jobs, derive it from the input. On submit, look up the key. If a job exists, return its ID, and otherwise create the job and store the key. Also make the work itself idempotent, so a retried job checks whether the email was sent or the file processed before acting. Otherwise side effects such as double emails or charges still happen on retry.
+
+</details>
+
+### 📈 Scale and Workflows
+
+<details>
+<summary><strong>Q10 · Senior</strong> · Black Friday brings 10x the jobs and the queue grows to millions. What do you do?</summary>
+
+Apply **backpressure** and scale. Set a queue-depth limit and reject new jobs with a fast "system busy" response, rather than accepting work you cannot finish. **Autoscale workers on queue depth**, not CPU, because by the time CPU is high the queue is already backed up. Scale back down as it drains. Unbounded queues mean memory growth and wait times of hours.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · Reports take 5 seconds or 5 hours and share one queue. What breaks and how do you fix it?</summary>
+
+Long jobs cause **head-of-line blocking**: a quick report waits hours behind a year-end export, worker utilization is uneven, and autoscaling is hard because durations are unpredictable. Separate queues by expected duration: a fast queue with many small workers and a slow queue with fewer, larger ones. If duration is unknown, start in the fast queue and move jobs that exceed a time limit. Another option is to split big jobs into smaller chunks, like batching followers in feed fan-out.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · A report needs three steps: fetch data, generate the PDF, then email it. How do you coordinate them?</summary>
+
+For a simple chain, each worker enqueues the next step before marking itself complete, and each job carries full context (workflow ID, step, previous steps, data location) so steps retry independently. For branching or parallel flows, use an orchestrator such as AWS Step Functions, Temporal or Airflow. They give per-step retries and visibility into where a workflow is stuck. The trade-off is added complexity, so only use one when dependencies are truly complex. The Multi-Step Processes pattern covers this in depth.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · How does the user find out the job finished, and what do you expose for status?</summary>
+
+Return the job ID at once and keep a status endpoint backed by the job table (`pending`, `processing`, `completed`, `failed`), which the client can poll for progress or queue position. For completion, notify by email, push notification or a WebSocket update. The cost is extra database load and API surface for status tracking, which is part of why this pattern adds complexity.
+
+</details>

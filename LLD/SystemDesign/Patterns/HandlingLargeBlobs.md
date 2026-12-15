@@ -19,9 +19,21 @@
 
 ## 🧒 Layman's Explanation
 
-Imagine you run a members-only warehouse. When a member wants to drop off a giant crate, you don't personally carry it in and stack it — that would jam your front desk while everyone else waits. Instead, you check their membership, hand them a one-time gate pass that works for the next 15 minutes at loading dock 7 *only*, and they back their own truck right up to the dock. Pickup works the same way: you hand out a pass and the nearest branch warehouse (a **CDN edge**) loads their car, so nobody drives across the country for a crate that could be stored down the street.
+Imagine a members-only warehouse. When a member arrives with a giant crate, you don't carry it in yourself, because that would jam the front desk. You check their membership and hand them a one-time gate pass (a **presigned URL**) for one dock and the next 15 minutes. They back their truck up to the dock (**blob storage**) and unload it themselves. Pickup works the same way, with the nearest branch warehouse (a **CDN**) loading their car. The front desk only keeps a logbook (the **metadata database**) of what should be on each dock, and a nightly audit (**reconciliation**) checks the logbook against the docks.
 
-If the crate is enormous, they bring it in on pallets (**chunks**) — that way a jam on pallet 60 doesn't mean re-hauling the first 59; they just resume from where they stopped. Your front desk never touches the freight itself. It only issues passes (**presigned URLs**) and keeps a logbook (**the metadata database**) of what's *supposed* to be on each dock. And because the trucks come and go without checking in, you run a nightly audit (**reconciliation**) to make sure the logbook matches what's actually sitting on the docks.
+```mermaid
+flowchart LR
+    M["Member with a crate<br/>(client)"] -->|"asks"| D["Front desk<br/>(app server)"]
+    D -->|"hands a one-time pass"| M
+    M -->|"drives to the dock"| S["Loading dock<br/>(blob storage)"]
+    D -->|"writes"| L["Logbook<br/>(metadata database)"]
+    S -->|"tells the desk"| D
+
+    style M fill:#EAF5FD
+    style D fill:#FFF6C9
+    style S fill:#DDF3EC
+    style L fill:#EDE8FA
+```
 
 ## ⚠️ The Problem
 
@@ -297,6 +309,102 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 - **Direct uploads create a distributed-state problem.** Metadata lives in your DB, bytes live in storage, and they update at different times. Don't trust the client's "done!" — let **storage event notifications** (SNS/SQS, Pub/Sub, Event Grid) confirm what exists, with a **reconciliation** job as a safety net for stuck `pending` rows.
 - **The storage key is the join point.** Use a server-generated pattern like `uploads/{user_id}/{timestamp}/{uuid}`, never client-supplied keys, so storage events map cleanly back to the exact database row.
 - **Know when NOT to use it.** Small files, synchronous validation (e.g. CSV header checks), compliance/data-inspection requirements, and instant-feedback UX all justify the traditional proxy approach.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧱 Why Bypass the Server
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Users upload 2 GB videos through your API servers and the servers keep falling over. What do you change?</summary>
+
+Stop proxying the bytes. The app server only checks the user and quota, then returns a **presigned URL** that lets the client upload straight to blob storage (S3, GCS, Azure). Application servers were acting as dumb pipes, adding latency and cost with no value. Downloads work the same way, served from a **CDN** with signed URLs. The server's role becomes access control, and it never touches the bytes.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is a presigned URL, and how can a server create one without calling the storage service?</summary>
+
+It is a URL that grants time-limited permission to upload or download one specific object, typically for 15 minutes to 1 hour. The server computes a signature over the request details (method, path, expiry) using its secret key, in memory, with no network call. When the client uses the URL, the storage service recomputes the signature with its copy of the credentials. If it matches and the URL has not expired, the request proceeds.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · Anyone holding a presigned upload URL can use it. How do you stop it from being abused?</summary>
+
+Bake restrictions into the signature: `content-length-range` for min and max size, and `content-type` to allow only the expected type. A URL signed for a 5 MB image is then rejected for a 500 MB video. Keep the expiry short. Generate the storage key on the server and never accept client-chosen keys, which risk overwrites. Without a size limit, someone could upload terabytes on a URL meant for a small image and blow up your storage bill.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · How do CDN signed URLs differ from S3 presigned URLs, and when would you serve through a CDN?</summary>
+
+The difference is **who validates the signature**. Storage validates an S3 presigned URL using your cloud credentials. A CDN edge validates its signed URL or cookie with a public key, while you hold the private key, so it never calls back to your servers. Direct storage access is simpler and cheaper for infrequent downloads. A CDN costs more but is much faster for popular files, such as a Sydney user pulling from a Virginia bucket at about 200 ms per request against single-digit milliseconds from an edge cache.
+
+</details>
+
+### 📦 Large Files and Resumability
+
+<details>
+<summary><strong>Q5 · Mid</strong> · A 25 GB upload fails at 99%. How do you avoid starting over?</summary>
+
+Use **chunked uploads**: S3 multipart (parts of 5 MB or more, each with its own presigned URL), GCS resumable uploads, or Azure block blobs. The storage service tracks which parts arrived. After a drop, the client asks which parts exist (`ListParts` in S3) and resumes from the first missing one. The client must keep the session identifier, such as the S3 upload ID. Completed parts also give a free progress bar.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · What happens at the end of a multipart upload, and what operational problem do unfinished uploads cause?</summary>
+
+The client calls a **completion endpoint** with the part numbers and checksums, and the storage service stitches the parts into one object. Until that succeeds, parts are stored and billed but no file is readable. Abandoned uploads keep costing money, so set **lifecycle rules** to delete incomplete uploads after 24 to 48 hours (1 to 2 days).
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Downloads of 5 GB files are slow and restart when the connection breaks. How do you improve it?</summary>
+
+A CDN fixes geography but not a long single transfer. Use **range requests**, where the client fetches byte ranges such as `bytes=0-10485759`, tracks completed ranges, and requests only the missing ones after reconnecting. Browsers and download managers do this if storage and CDN support ranges, and they do. Make sure signed URLs do not restrict the HTTP verbs or headers needed. Parallel chunk downloads can raise speed 3 to 4x against per-connection throttling, but the complexity is rarely worth it.
+
+</details>
+
+### 🔄 Keeping State in Sync
+
+<details>
+<summary><strong>Q8 · Senior</strong> · The client uploads straight to S3. How does your database learn the file is really there?</summary>
+
+Do not trust the client's "upload complete" call. It can be lost, sent early, or faked. When you issue the presigned URL, insert a row with status `pending` and the server-generated `storage_key`. S3 then publishes an **event notification** (to SNS or SQS) that includes the object key, so you find the exact row and mark it `completed`. The storage service confirms what exists, and the client is out of the trust path.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · Storage events can be delayed or lost. How do you keep metadata and storage consistent?</summary>
+
+Treat events as the primary path and add **reconciliation** as a safety net. A periodic job finds rows stuck in `pending` and checks storage: if the object exists it moves to `completed`, and if the upload is orphaned or expired it moves to `failed`. The `status` column is a small state machine that both the event handler and the reconciliation job can advance. The cost is a short delay in status updates, which is cheaper than proxying gigabytes.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · Why keep file metadata in your database and not in object tags, and how do you tie the two together?</summary>
+
+Object tags are limited (S3 allows up to 10 tags of 256 characters) and cannot answer queries like "all PDFs uploaded by user X last week". Keep rich metadata in the database and link it with the **storage key**, built on the server from a pattern such as `uploads/{user_id}/{timestamp}/{uuid}`. Storage events carry that key, so each event maps to one row. Create the row with `pending` when you hand out the URL, before the file exists.
+
+</details>
+
+### 🛡️ Judgment Calls
+
+<details>
+<summary><strong>Q11 · Staff</strong> · How do you stop a user from uploading malware and sharing the link immediately?</summary>
+
+Never let uploads be reachable straight away. Send them to a **quarantine bucket**, run virus scans, content analysis, file-type checks and size checks, and only then move the file to the public bucket and set the database status to available. This is sturdier than detecting abuse in real time. Even if someone bypasses rate limits, they cannot use the file until it is approved, and the delay makes automated attacks harder to tune.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · When would you not use presigned direct uploads, and what do you do instead?</summary>
+
+Skip the pattern for files under about 10 MB, where the extra round trip is not worth it. Proxy through your servers, ideally in chunks, when you must validate before accepting (for example CSV headers), when compliance requires scanning or inspection before storage (credit card numbers, HIPAA), or when the UX needs an instant result from the file, such as face detection while a profile photo uploads. Each case needs the server to see the bytes as they flow.
+
+</details>
 
 ## 📚 Related Concepts
 
