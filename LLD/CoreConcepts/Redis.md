@@ -57,23 +57,23 @@ graph LR
 
 ## 🧒 Layman's Explanation
 
-Forget the jargon for a minute. Redis is best understood through the rhythms of small, busy places.
+Picture a diner with one extremely fast cook working from a whiteboard on the wall. The whiteboard is **memory (RAM)**, so every order is read in an instant. Because there is only one cook (**single-threaded**), orders are handled one at a time, nobody fights over the fryer, and no locks are needed. The catch is that one 17-ingredient omelet (a **slow command** such as `KEYS *`) makes the whole line wait. At closing, the manager photographs the board (an **RDB snapshot**) and also keeps a logbook of every chalk mark (the **AOF**), so a wiped board can be rebuilt.
 
-**The diner counter at lunch rush.** Picture a single, preternaturally fast short-order cook behind the counter. Every order — pancakes, coffee, eggs benedict — is handled by this one cook in the exact order it lands on the rail. Because there's only one cook, there's no fight over the fryer, no two hands reaching for the same spatula, no need for locks or coordination. Things just happen in order. The catch? If someone orders a 17-ingredient omelet, every customer behind them waits. That single-cook design is why Redis is so fast and lock-free, and also why one slow command (`KEYS *`, a giant `HGETALL`, a runaway Lua script) freezes the entire line.
+```mermaid
+flowchart LR
+    C["Customers<br/>(clients)"] --> Q["Order rail<br/>(command queue)"]
+    Q --> K["One fast cook<br/>(single thread)"]
+    K --> B["Whiteboard<br/>(in-memory data)"]
+    B -->|"closing photo"| P["Photo<br/>(RDB snapshot)"]
+    B -->|"every chalk mark"| L["Logbook<br/>(AOF)"]
 
-**The whiteboard at a coffee shop.** Orders go up on the whiteboard the second they're called in, and come down when the drink is delivered. The board is fast because it lives right there on the wall — no filing cabinet involved. That's Redis being in-memory. At closing time, the manager snaps a photo of the whiteboard so they have a record for tomorrow (that's an **RDB snapshot**). For a more paranoid record, every chalk mark is also copied into a logbook as it happens (that's **AOF**). Lose the whiteboard mid-day with no logbook, and you've lost everything written since the last photo.
-
-**The bulletin board with thumbtacks.** Announcements get pinned up for a moment — anyone in the room sees them. Step out for coffee? You miss whatever was pinned while you were gone, and there's no replay. That's Redis **Pub/Sub**: blazing fast broadcast, zero memory of what was said, zero durability.
-
-### The three deep-dive concepts in plain terms
-
-- **SWR (Stale-While-Revalidate)**: like a cafe handing you yesterday's pastry with a fresh espresso while the new batch is still in the oven. You're never standing at the counter staring at nothing — you eat the slightly older croissant now, and the next person gets the fresh one.
-- **Pub/Sub**: like a school PA system. The announcement goes out to everyone present in the building right now. If you're absent, in the bathroom, or your radio is off — too bad. No replay, no transcript, no "wait, what did they say?"
-- **Version increments**: like a magazine subscription. You don't recycle issue 46 and reprint corrections on top of it. You print issue 47 with a new number, and the old one becomes obsolete the moment the new one hits the mailbox. Readers naturally pick up the latest issue; the old ones gather dust until thrown out.
-
-### When the analogy breaks down
-
-Real Redis has clustering, replication, and Sentinel-driven failover that don't fit a single coffee shop — imagine a chain with branches across town, each carrying part of the menu, with managers gossiping over walkie-talkies about who's still open. And the "fire-and-forget" nature of Pub/Sub catches a lot of engineers off guard: they assume the bulletin board is a mailbox, get burned when an absent subscriber misses a critical announcement, and only then learn to reach for Streams.
+    style C fill:#FFFFFF
+    style Q fill:#FFF6C9
+    style K fill:#EAF5FD
+    style B fill:#DDF3EC
+    style P fill:#EDE8FA
+    style L fill:#EDE8FA
+```
 
 ---
 
@@ -931,3 +931,157 @@ When designing with Redis, internalize three rules:
 3. **Atomicity is via Lua, not transactions.** Reach for Lua when you need compound atomic logic.
 
 Master those, and Redis becomes the most reliable performance lever in your stack.
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧵 Core Behaviour
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Redis is single-threaded. Why is it still so fast?</summary>
+
+Data lives in **memory**, so reads and writes run at RAM speed, and command execution on one thread needs no locks, so there is no coordination overhead. Each command, including `INCR`, `LPUSH` and `ZADD`, is atomic by default. Network I/O can use extra threads since Redis 6, but command logic stays single-threaded. The trade-off is that one slow command blocks every client.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why is `KEYS *` dangerous in production, and what do you use instead?</summary>
+
+`KEYS` is O(N) over the whole keyspace and blocks the single thread, so on a 10M-key database it can freeze every client for seconds. Use **`SCAN`** (and `SSCAN`, `HSCAN`, `ZSCAN`), which iterate with a cursor in small steps. The same applies to `SMEMBERS` and `HGETALL` on huge collections and `LRANGE key 0 -1` on a giant list.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Which Redis structure would you use for a leaderboard, and which for counting unique visitors?</summary>
+
+Use a **sorted set** for the leaderboard: `ZADD` to update scores, `ZREVRANGE` for the top 10 and `ZRANK` for a user's rank, all O(log N). For unique visitors at huge scale use **HyperLogLog**, which estimates cardinality in about 12KB. The trade-off is that HyperLogLog gives an approximate count and cannot list who visited. A set gives exact membership but memory grows with the number of members.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · When should you not use Redis as your main store?</summary>
+
+Avoid it for **multi-MB values** (a single 50MB `SET` blocks everyone for tens of milliseconds), for data where **no loss is tolerable** (even AOF `everysec` can lose about 1 second of writes), for **complex queries** (no joins or SQL), and when the **working set exceeds RAM**, since memory costs far more per GB than SSD. In those cases use Postgres or a transactional log, with Redis as a cache in front.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Redis p99 latency suddenly spikes. How do you investigate?</summary>
+
+Remember that every command competes for one thread, so look for something blocking it. Check `SLOWLOG GET` first, since the culprit is usually a `KEYS`, `HGETALL` or another O(N) command. Then look for oversized keys with `redis-cli --bigkeys`, a long-running Lua script, a `BGSAVE` fork on a write-heavy instance, and connection pool sizing (too few queue at the client, too many burn CPU). Fixing it means replacing O(N) commands with cursors, splitting big keys and rightsizing pools.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Staff</strong> · One Redis instance tops out around 100K-200K ops/sec. How do you scale beyond that?</summary>
+
+Throughput is bound by one core, so adding cores does not help. Scale **out**: add replicas for read-heavy traffic (accepting stale reads), or use **Redis Cluster** to shard writes across primaries. Also reduce load per request with pipelining (10 sequential GETs cost about 5ms versus about 0.6ms pipelined) and with an in-process L1 cache. Each step has a cost: replicas add lag, and Cluster restricts multi-key operations to one slot.
+
+</details>
+
+### 💾 Durability and Availability
+
+<details>
+<summary><strong>Q7 · Mid</strong> · What is the difference between RDB and AOF, and what can you lose on a crash with each?</summary>
+
+**RDB** takes periodic point-in-time snapshots: compact and quick to restart, but a crash loses everything since the last snapshot. **AOF** appends every write to a log: with `appendfsync everysec` (the default) you lose up to about 1 second, with `always` almost nothing but slower writes. AOF files are larger and replay on startup is slower. Hybrid persistence (Redis 4.0+) starts the AOF with an RDB snapshot, giving fast restart and a durable tail.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · How would you configure persistence for a session store versus a pure cache?</summary>
+
+For a **session store**, use AOF `everysec` plus periodic RDB for backups, which is the page's production recommendation, accepting up to about 1 second of loss. For a **pure cache**, you can disable both, since data can be rebuilt from the source. Watch the cost of RDB: `BGSAVE` forks, and on a write-heavy 100GB instance copy-on-write can briefly push memory to 150-200GB, so provision RAM for that or snapshot from a replica.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · A Redis primary fails and Sentinel promotes a replica. What data can you lose, and how do you reduce it?</summary>
+
+Replication is **asynchronous**, so writes the primary acknowledged but had not yet sent to the replica are lost on promotion. Sentinel detects failure through a quorum and clients ask it who the primary is. You can use `WAIT` to make the primary wait for N replica acknowledgements, but it is best-effort, not synchronous replication. If you cannot tolerate that loss, Redis should not be the system of record.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · How does Redis Cluster route keys, and what are the traps with multi-key operations?</summary>
+
+Cluster maps each key to one of 16,384 slots with `CRC16(key) mod 16384`, and each primary owns a range, so clients route directly. Multi-key commands and Lua scripts only work if all keys share a slot. **Hash tags** such as `{user:123}:cart` force colocation by hashing only the part in braces. Over-tagging defeats sharding, because everything lands on one node and becomes a hot spot. During resharding, clients may see `ASK` redirects, which cluster-aware clients handle.
+
+</details>
+
+### ⚛️ Atomicity and Memory
+
+<details>
+<summary><strong>Q11 · Senior</strong> · Compare MULTI/EXEC, WATCH and Lua for an atomic read-modify-write. Which do you pick?</summary>
+
+`MULTI/EXEC` runs queued commands without interleaving but has **no rollback** on logical errors, and you cannot branch on a value you read inside it. `WATCH` adds optimistic locking: `EXEC` aborts if a watched key changed, so you retry, which is fine under low contention and wasteful under high contention. A **Lua script** runs the whole read-and-write as one indivisible operation in one round trip with no retries. Prefer Lua, with the caveat that a slow script blocks the entire server.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · How do you build a safe distributed lock on Redis?</summary>
+
+Acquire with `SET lock:resource <random_token> NX PX 30000`, so only one client wins and the lock expires on its own. Release with a Lua script that deletes the key **only if the stored token matches**, because a plain `DEL` could remove a lock that someone else acquired after yours expired. Limits: if the work outlasts the TTL the lock is lost, and since replication is async, a failover can promote a replica that never saw the lock. For strict correctness, add fencing or use a stronger coordinator.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · Design a rate limiter on Redis. How do you keep it correct under concurrency?</summary>
+
+Use a **token bucket** stored in a hash holding the token count and last-update time, updated by a **Lua script** so the read, refill, decrement and write happen atomically and concurrent requests cannot oversell tokens. One call per request is a single round trip. Key per user or API key so load spreads across cluster slots. Trade-offs: a very hot key concentrates load on one node, and you must decide whether to fail open or closed if Redis is down.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Mid</strong> · When Redis hits `maxmemory`, what happens, and which eviction policy would you choose for a cache?</summary>
+
+Redis must evict or refuse writes, depending on `maxmemory-policy`. For a general cache use **`allkeys-lru`**, or **`allkeys-lfu`** when access is skewed with a long tail. Use `volatile-lru` for mixed data where only some keys have TTLs, and `noeviction` for critical data, which rejects writes with an OOM error. LRU is approximate: Redis samples 5 keys by default and evicts the worst, and more samples gives better accuracy at more CPU.
+
+</details>
+
+### 🌊 Caching and Messaging Patterns
+
+<details>
+<summary><strong>Q15 · Senior</strong> · A hot key expires and 1,000 requests miss at once. How do you protect the database?</summary>
+
+That is a **thundering herd**. Use **stale-while-revalidate**: store `fresh_until` and `stale_until` with the value, serve stale data instantly after the fresh window, and refresh in the background. Add a **single-flight** lock (`SET ... NX PX`) so only one request does the refresh while the rest get stale data. Without that lock, 1,000 stale reads would trigger 1,000 refreshes. The cost is bounded staleness.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Staff</strong> · How do you choose the fresh and stale windows for SWR, and what happens if the database goes down?</summary>
+
+The staleness a user can see is bounded by `stale_until - fresh_until`, so set it to what the product tolerates. The page's example is 60s fresh and 30 minutes stale. If the database is down, readers keep getting stale data until `stale_until`, and a circuit breaker can extend that window instead of surfacing errors. Past `stale_until` the entry is dead and the next read must load synchronously. Add probabilistic early refresh to avoid bunching refreshes at the deadline, and cache not-found results with a shorter TTL.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Senior</strong> · Why is deleting a cache key after a DB write not race-safe, and what is the fix?</summary>
+
+Reader A reads the old value and is slow. Writer B updates the DB and deletes the key. Then A writes its old value back, so the cache is stale until the TTL. The fix is **versioned keys**: keep `product:123:ver` and read `product:123:v{ver}`, and on a write do `INCR` on the version. Readers then miss cleanly on the new key, and a late write lands on the orphaned old key, which TTL or eviction cleans up. It costs one extra read per lookup.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Staff</strong> · Compare cache invalidation strategies and say which you default to.</summary>
+
+**TTL only** is trivial and fine when staleness is tolerable. **Delete on write** is cheap but has the race above. **Version increment** is race-free and cheap, so it is the page's default for programmatic invalidation. **CAS via Lua** helps when concurrent writers compete to fill the cache. **CDC-based invalidation** covers many systems off one source of truth, at the highest complexity. Pick the simplest one whose failure mode your data can tolerate.
+
+</details>
+
+<details>
+<summary><strong>Q19 · Senior</strong> · Pub/Sub or Streams for a job queue? What do you lose with Pub/Sub?</summary>
+
+Use **Streams** whenever you cannot lose messages. Pub/Sub is fire-and-forget: a subscriber that is disconnected misses the message forever, and there is no ack, replay or consumer group. A slow subscriber is disconnected when its output buffer overflows. Streams add persistence, consumer groups, `XACK` for at-least-once delivery and replay. Pub/Sub still fits cache invalidation and presence, and a good pattern is Pub/Sub as the "wake up" with the real work in a durable store.
+
+</details>
+
+<details>
+<summary><strong>Q20 · Staff</strong> · You use Pub/Sub for fan-out in Redis Cluster and adding nodes does not help. Why, and what do you do?</summary>
+
+Classic `PUBLISH` is broadcast to **every node** in the cluster, so more nodes does not add throughput and every publish costs cluster-wide. On Redis 7+, switch to **sharded Pub/Sub** (`SPUBLISH`/`SSUBSCRIBE`), which routes by slot like a normal key. Otherwise use a separate Redis instance for messaging or move durable fan-out to Streams. Remember that subscribers hold a dedicated connection that cannot run normal commands.
+
+</details>
