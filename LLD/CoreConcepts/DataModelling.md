@@ -1262,9 +1262,9 @@ SELECT create_hypertable('metrics', 'timestamp', chunk_time_interval => INTERVAL
 ### 🗄️ Choosing a Database and Modelling Basics
 
 <details>
-<summary><strong>Q1 · Mid</strong> · How much data modelling do interviewers expect, and when does it come up?</summary>
+<summary><strong>Q1 · Mid</strong> · Walk me through how you get from the requirements to a first schema.</summary>
 
-A clear, functional schema that matches the requirements, not a fully normalized diagram of everything. List the **core entities** early (about 2 minutes, usually one table each), then sketch key fields, relationships and indexes as part of the roughly 10-minute high-level design. Tie each choice back to the requirements and move on, since modelling is a core part but not the focus.
+List the **core entities** from the requirements early, since each usually becomes one table. Give each a system-generated primary key, add the key fields, and draw the relationships: 1:N as a foreign key on the child, N:M as a join table. Then read each API endpoint's access pattern to choose indexes, and pick the database from the consistency needs. Aim for a clear, functional schema that matches the requirements, not a fully normalized diagram of everything, and tie each choice back to a requirement.
 
 </details>
 
@@ -1306,7 +1306,7 @@ Many-to-many relationships need a join table. Create `likes(user_id, post_id, cr
 ### 🏗️ Schema, Indexes and Scaling
 
 <details>
-<summary><strong>Q7 · Senior</strong> · What three factors drive your schema choices, and which matters most?</summary>
+<summary><strong>Q7 · Senior</strong> · What drives your schema choices for a new system, and which factor matters most?</summary>
 
 **Data volume** (where data can physically live and whether to partition), **access patterns** and **consistency requirements**. Access patterns matter most because they come directly from the API endpoints and drive indexing. Strong consistency points to one ACID database, while eventual consistency lets you spread data across systems. Example: "Since likes can be eventually consistent and feeds must load fast, I'll denormalize like counts onto posts."
 
@@ -1373,14 +1373,14 @@ The page recommends **UUID v7** for new systems. It is globally unique, which is
 <details>
 <summary><strong>Q16 · Senior</strong> · When do you use soft deletes, and what are the downsides?</summary>
 
-Use a `deleted_at` column when you need audit trails (finance, healthcare), undo or regulatory retention. Every query must filter `deleted_at IS NULL`, ideally through a view, and a partial index on active rows keeps lookups fast. Avoid soft deletes on high-write tables like logs and events, since they bloat the table. Use archival tables there instead.
+Use a `deleted_at` column when you need audit trails (finance, healthcare), undo or a retention period. Every query must filter `deleted_at IS NULL`, ideally through a view, and a partial index on active rows keeps lookups fast. Avoid soft deletes on high-write tables like logs and events, since they bloat the table. Use archival tables there instead. A soft-deleted row still holds the personal data, so it does not satisfy a GDPR erasure request: plan a hard delete or anonymisation once any legal retention period ends.
 
 </details>
 
 <details>
 <summary><strong>Q17 · Staff</strong> · How do you add a NOT NULL column to a huge live table without downtime?</summary>
 
-Use the **expand and contract** pattern. First add the column as nullable, which is instant. Then backfill in throttled batches so you do not overload the database. Only after the full backfill add the NOT NULL constraint. Finally deploy code that stops using any old column and drop it. Doing it in one step breaks live deployments. Tools include Flyway, Liquibase, gh-ost and pgroll.
+Use the **expand and contract** pattern. First add the column as nullable, which is a fast metadata change in PostgreSQL, and deploy code that writes it on every new row. Then backfill existing rows in throttled batches so you do not overload the database. Only after the full backfill add the NOT NULL constraint. In PostgreSQL, a plain `SET NOT NULL` scans the table under an exclusive lock, so add a `CHECK (col IS NOT NULL) NOT VALID` constraint and `VALIDATE` it separately first. Finally switch reads over, deploy code that stops using any old column, and drop it. Doing it in one step breaks live deployments. Tools include Flyway, Liquibase, gh-ost and pgroll.
 
 </details>
 

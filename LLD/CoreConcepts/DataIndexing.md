@@ -1402,28 +1402,28 @@ Logging tables with frequent inserts and rare queries, small tables of a few hun
 <details>
 <summary><strong>Q5 · Mid</strong> · Which queries can a composite index on (A, B, C) serve?</summary>
 
-Queries filtering on `A`, on `A, B` or on `A, B, C`, because the index is sorted by A first, then B within A, then C. It does not help queries on `B`, `C` or `B, C` alone, since those are not a sorted prefix. So **column order matters**, and you choose it from the queries you run.
+Queries filtering on `A`, on `A, B` or on `A, B, C` (the **leftmost prefix**), because the index is sorted by A first, then B within A, then C. It cannot seek directly on `B`, `C` or `B, C` alone, since those are not a sorted prefix. Some engines (MySQL 8, PostgreSQL 18) can "skip scan" when A has few distinct values, but do not design around it. So **column order matters**: put columns compared with `=` first and the range or `ORDER BY` column last, because a range on an early column stops the later columns from narrowing the seek.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Mid</strong> · What is a covering index?</summary>
+<summary><strong>Q6 · Mid</strong> · There is an index on the column you filter by, yet `EXPLAIN` shows a sequential scan. What are the likely reasons?</summary>
 
-An index that contains every column the query needs, so the database answers from the index alone without touching the table. This is an **index-only scan**. For `SELECT email, name WHERE user_id = 123`, an index on `(user_id, email, name)` avoids the row fetch that a plain `user_id` index requires.
+The query wraps the column in a function (`LOWER(email)`) or casts it, so the raw index does not apply. The filter is not a leftmost prefix of a composite index, or it is a leading-wildcard `LIKE '%son'`. The table is small, or the filter matches a large share of rows (a **low-cardinality** column like a boolean), so the planner correctly judges a scan cheaper than many random index lookups. Or the statistics are stale, which `ANALYZE` fixes.
 
 </details>
 
 <details>
 <summary><strong>Q7 · Senior</strong> · You ingest metrics at very high write volume. B-Tree or LSM tree, and how does an LSM write work?</summary>
 
-An **LSM tree** suits write-heavy ingestion. A write is appended to a write-ahead log for crash recovery and inserted into an in-memory sorted **MemTable**. When the MemTable is full it is flushed to disk as an immutable **SSTable**. Everything is sequential appends, so writes are fast. A B-Tree updates pages in place, which is slower for this workload. Cassandra, RocksDB, LevelDB and HBase use LSM.
+An **LSM tree** suits write-heavy ingestion. A write is appended to a write-ahead log for crash recovery and inserted into an in-memory sorted **MemTable**. When the MemTable is full it is flushed to disk as an immutable **SSTable**. Everything is sequential appends, so writes are fast. A B-Tree must find and modify the right page for every key, which means random I/O and page splits under a heavy write stream. Cassandra, RocksDB, LevelDB and HBase use LSM.
 
 </details>
 
 <details>
 <summary><strong>Q8 · Staff</strong> · What do you pay for LSM's fast writes, and what does compaction do about it?</summary>
 
-Reads get slower because a lookup may check the MemTable and then SSTables across several levels, which is **read amplification**. Range scans are slower than on a B-Tree, and the page also lists write amplification under space. **Compaction** merges SSTables in the background so fewer files need checking. In an interview, avoid LSM for read-heavy or low-latency-read workloads.
+Reads get slower because a lookup may check the MemTable and then SSTables across several levels, which is **read amplification**. Range scans are slower than on a B-Tree too. **Compaction** merges SSTables in the background so fewer files need checking, but it rewrites the same data several times, which is **write amplification**, and it competes with live traffic for disk I/O. Per-SSTable **Bloom filters** let point lookups skip files that cannot hold the key. In an interview, avoid LSM for read-heavy or low-latency-read workloads.
 
 </details>
 
@@ -1437,7 +1437,7 @@ A B-Tree on latitude says nothing about longitude, so a 2D proximity query still
 <details>
 <summary><strong>Q10 · Senior</strong> · Compare geohash, quadtree and R-Tree. Which would you pick for ride-sharing driver matching?</summary>
 
-Geohash is simple and good for proximity, but has edge cases at cell boundaries, where two close points can have different prefixes. A quadtree adapts to uneven density, such as a city versus countryside, at the cost of memory overhead. An R-Tree handles complex shapes like delivery zones but is more complex to implement. For drivers, whose density varies a lot and who move, a quadtree is a reasonable answer, and geohash is a fine simple one if you state the boundary caveat.
+Geohash is simple and good for proximity, but has edge cases at cell boundaries, where two close points can have different prefixes. A quadtree adapts to uneven density, such as a city versus countryside, at the cost of memory overhead. An R-Tree handles complex shapes like delivery zones but is more complex to implement. For drivers, who report a new location every few seconds, **geohash** is the usual pick (for example Redis `GEO` commands): an update just changes the key, while a quadtree would keep splitting and merging nodes as drivers move. Handle the boundary caveat by also searching the 8 neighbouring cells. A quadtree fits better for data that is unevenly spread but changes slowly, such as restaurants.
 
 </details>
 
@@ -1474,7 +1474,7 @@ The index is on the raw column, so a query on `LOWER(email)` cannot use it. Crea
 <details>
 <summary><strong>Q15 · Senior</strong> · A query is slow in production. How do you find out why?</summary>
 
-Run `EXPLAIN (ANALYZE, BUFFERS)`. A `Seq Scan` on a large table suggests a missing index, an `Index Only Scan` is the best case, and a `Bitmap Heap Scan` is acceptable for ranges. If estimated rows differ greatly from actual rows, the planner statistics are stale, so run `ANALYZE`. High buffer reads point to a cold cache.
+Run `EXPLAIN (ANALYZE, BUFFERS)`. A `Seq Scan` on a large table suggests a missing index, an `Index Only Scan` is the best case, and a `Bitmap Heap Scan` is acceptable for ranges. If estimated rows differ greatly from actual rows, the planner statistics are stale, so run `ANALYZE`. Many `shared read` buffers against few `shared hit` mean the pages came from disk, so the cache is cold or the working set does not fit in memory.
 
 </details>
 
@@ -1488,7 +1488,7 @@ Use `CREATE INDEX CONCURRENTLY` in PostgreSQL. A plain `CREATE INDEX` blocks wri
 <details>
 <summary><strong>Q17 · Staff</strong> · A write-heavy table has ten indexes and writes are slow. What do you do?</summary>
 
-Every index multiplies write cost, since one logical insert becomes a write to the table plus each index. The page cites a table with 10 indexes being about 5x slower than the same table with 2. Find indexes with `idx_scan = 0` in `pg_stat_user_indexes`, drop the unused ones, and index only columns you actually query. Review monthly, since access patterns change.
+Every index multiplies write cost, since one logical insert becomes a write to the table plus each index. The page cites a table with 10 indexes being about 5x slower than the same table with 2. Find indexes with `idx_scan = 0` in `pg_stat_user_indexes`, drop the unused ones (but keep primary-key and unique indexes, which enforce constraints even if never scanned, and make sure the stats cover a full business cycle), and index only columns you actually query. Review regularly, since access patterns change.
 
 </details>
 
@@ -1502,14 +1502,14 @@ Use a **partial index**, for example `CREATE INDEX ... ON orders(user_id) WHERE 
 <details>
 <summary><strong>Q19 · Staff</strong> · Why do systems that work fine at 1M rows often fall over at 10M, and how do you prevent it?</summary>
 
-A full scan that is tolerable at 1M becomes unacceptable at 10M, so any missing or badly ordered index surfaces at scale. The page's examples: a missing index on `pull_requests.head_sha` caused a 30-minute outage by forcing full scans on 50M rows, and a composite `(shop_id, status, created_at)` index cut a checkout query from 500ms to 3ms. Prevent it by deriving indexes from access patterns up front and checking plans with `EXPLAIN` on production-sized data.
+A full scan grows linearly with the table, while an index lookup stays at a few page reads. At 1M rows the table often fits in memory and a scan is merely slow. At 10M it spills to disk, every request on that path scans, and concurrent scans saturate I/O, so one missing or badly ordered index can take the whole database down. Prevent it by deriving indexes from each endpoint's access pattern up front, testing plans with `EXPLAIN` on production-sized data, and alerting on slow queries and sequential scans of large tables.
 
 </details>
 
 <details>
-<summary><strong>Q20 · Staff</strong> · When is a covering index worth its cost?</summary>
+<summary><strong>Q20 · Staff</strong> · `SELECT email, name FROM users WHERE user_id = ?` is your hottest query. Would you make a covering index, and what does it cost?</summary>
 
-On a hot read path where the same few columns are always fetched together, since it removes the table fetch entirely (an index-only scan). In PostgreSQL 11+, use `INCLUDE (email, name)` to carry extra columns in the index leaf. The price is a larger index and slower writes, so avoid it on write-heavy tables or for rarely used queries.
+A **covering index** holds every column the query needs, so the database can answer with an **index-only scan** and skip the table fetch. In PostgreSQL 11+, write `CREATE INDEX ... ON users(user_id) INCLUDE (email, name)` so the extra columns ride in the leaf without affecting sort order. In PostgreSQL the table is still visited for pages not yet marked all-visible by vacuum, so the gain is largest on tables that change slowly. The price is a larger index and slower writes, so use it for hot read paths, not on write-heavy tables or rarely run queries.
 
 </details>
 

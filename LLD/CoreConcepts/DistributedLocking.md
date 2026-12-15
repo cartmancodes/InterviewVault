@@ -732,9 +732,9 @@ Acquire with a single `SET lock:{resource} <token> NX PX 30000`. `NX` sets the k
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Why does the release step compare a token before deleting the key?</summary>
+<summary><strong>Q3 · Mid</strong> · A teammate acquires the lock with `SETNX` and then calls `EXPIRE` as a second command. What can go wrong?</summary>
 
-Without the check, a client whose lock already expired could delete a lock now held by someone else. The unique token proves ownership. The check and the delete must be one atomic operation, because with a separate GET followed by DEL another client could acquire the lock in between. A Lua script runs atomically inside Redis, which closes that gap.
+The two commands are not atomic. If the process crashes, or the connection drops, after `SETNX` succeeds but before `EXPIRE` runs, the key exists with **no TTL**, and nobody can ever acquire the lock again until someone deletes it by hand. Use the single atomic `SET key token NX PX ttl` instead. The same reasoning applies to release: checking the token and deleting must happen together in a Lua script, or an expired holder can delete a lock that now belongs to someone else.
 
 </details>
 
@@ -785,7 +785,7 @@ The client records the start time, then tries `SET NX PX` on **5 independent Red
 <details>
 <summary><strong>Q10 · Staff</strong> · Is Redlock safe enough for financial operations? What is the criticism?</summary>
 
-Martin Kleppmann's 2016 critique argues Redlock is still unsafe when a process pause is combined with clock skew, because it relies on timing assumptions. Redlock also costs five Redis instances. For strict correctness the page recommends pairing any lock with **fencing tokens**, or using a consensus system like ZooKeeper or etcd. In an interview, say that the lock gives efficiency and the fencing check gives correctness.
+Martin Kleppmann's 2016 critique makes two points. Redlock issues no **fencing token**, so a client that pauses (GC, VM stall) past the TTL can still write after another client took the lock. And its safety depends on timing assumptions: bounded network delay, bounded pauses and clocks that do not jump, so a clock jump on one instance can expire a key early and let a second client win a majority. Redis's author disputes parts of this, but the safe interview position stands. Redlock also costs five independent Redis instances. For strict correctness the page recommends pairing any lock with **fencing tokens**, or using a consensus system like ZooKeeper or etcd. In an interview, say that the lock gives efficiency and the fencing check gives correctness.
 
 </details>
 
@@ -822,7 +822,7 @@ ZooKeeper locks use **ephemeral nodes**, which are deleted when the client's ses
 <details>
 <summary><strong>Q15 · Senior</strong> · A payment request may be retried by the client. How do you prevent double charging, and do you need a lock?</summary>
 
-Start with an **idempotency key** and avoid the lock if you can. The client sends a unique key with each charge. The server inserts it with `ON CONFLICT DO NOTHING`, processes the charge only if the insert was new, and stores the response. A retry finds the key and returns the saved response without charging again. Stripe stores keys in PostgreSQL this way. It is simpler than locking and has no expiry problem.
+Start with an **idempotency key** and avoid the lock if you can. The client sends a unique key with each charge. The server inserts it with `ON CONFLICT DO NOTHING`, processes the charge only if the insert was new, and stores the response. A retry finds the key and returns the saved response without charging again. If the retry arrives while the first request is still running, return a "request in progress" error rather than processing it. Stripe's API popularised this pattern. Because the unique constraint in the database decides the winner, there is no lock to expire.
 
 </details>
 
@@ -843,14 +843,14 @@ Ask in order. Can idempotency keys solve it? Then no lock. Is it scoped to one P
 <details>
 <summary><strong>Q18 · Staff</strong> · Design leader election for a set of service instances. What happens when the leader crashes?</summary>
 
-Each instance tries to acquire a `/leader` key in etcd or ZooKeeper with a TTL, for example 10s. One wins and renews its lease about every 5s, doing leader work such as scheduling jobs. If it crashes, renewals stop, the lease expires after 10s, and another instance acquires the key. Expect up to roughly one TTL without a leader. A paused old leader can still act after losing leadership, so protect shared writes with fencing tokens. Kubernetes controller managers use etcd for this.
+Each instance tries to acquire a `/leader` key in etcd or ZooKeeper with a TTL, for example 10s. One wins and renews its lease about every 5s, doing leader work such as scheduling jobs. If it crashes, renewals stop, the lease expires after 10s, and another instance acquires the key. Expect up to roughly one TTL without a leader. A paused old leader can still act after losing leadership, so protect shared writes with fencing tokens. Kubernetes controller managers work this way, renewing a Lease object that the API server stores in etcd.
 
 </details>
 
 <details>
 <summary><strong>Q19 · Staff</strong> · Design double-booking prevention for a listing's nights. Is the lock alone enough?</summary>
 
-Take a lock per listing (and date range) so concurrent bookings queue up instead of racing. Airbnb uses distributed locks for this. But the lock is the efficiency layer. Make the **database enforce correctness** with a conditional write or version check, so a holder that lost its lock during a pause cannot overwrite a newer booking. That keeps correctness independent of timing.
+Take a lock per listing (and date range) so concurrent bookings queue up instead of racing. But the lock is only the efficiency layer. Make the **database enforce correctness**, for example a unique constraint on `(listing_id, night)` in a booked-nights table, a PostgreSQL exclusion constraint on the date range, or a conditional write with a version check. Then a holder that lost its lock during a pause cannot create an overlapping booking. That keeps correctness independent of timing.
 
 </details>
 
