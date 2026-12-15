@@ -18,11 +18,20 @@
 
 ## 🧒 Layman's Explanation
 
-Imagine a busy sushi restaurant with a conveyor belt. Plates of fish (**events**) glide past a line of chefs (**operators**), and each chef does one job — one adds rice, one adds wasabi, one counts how many salmon plates went by in the last five minutes. The belt itself is the **stream**; the kitchen entrance where raw fish arrives is the **source**, and the customer's table is the **sink**.
+Imagine a busy sushi restaurant with a conveyor belt. Plates of fish (**events**) glide past a line of chefs (**operators**), and each chef has one job, such as counting salmon plates in the last five minutes. The belt is the **stream**, the kitchen entrance is the **source** and the customer's table is the **sink**. The counting chef must remember a running tally (**state**). Periodically the head chef (**Job Manager**) shouts "freeze!" and everyone writes down what they hold (a **checkpoint**), so a replacement can resume from the last note. A rule like "wait an extra minute past closing" (**watermarks**) lets late plates still be counted.
 
-Some chefs need memory: the one counting salmon plates has to remember the running tally (**state**). To make sure nothing is lost if a chef faints, the head chef (**Job Manager**) periodically shouts "freeze!" and everyone writes down exactly what they're holding (**a checkpoint**). If a chef collapses, a replacement picks up from the last written note instead of re-watching the whole day's belt.
-
-And because plates sometimes get bumped and arrive out of order, the kitchen uses a rule like "wait one extra minute past closing before finalizing the 5-o'clock count" (**watermarks**) so late-arriving plates still get counted correctly. Flink is the restaurant management system that makes all of this run reliably at scale.
+```mermaid
+flowchart LR
+    A["Kitchen entrance<br/>(source)"] --> B["Chefs on the belt<br/>(operators)"]
+    B --> C["Customer table<br/>(sink)"]
+    B --> D["Running tally<br/>(state)"]
+    E["Head chef shouts freeze<br/>(Job Manager checkpoint)"] --> D
+    F["Wait past closing<br/>(watermark)"] --> B
+    style B fill:#90EE90
+    style D fill:#e1f5ff
+    style E fill:#FFE4B5
+    style F fill:#FFE4B5
+```
 
 ---
 
@@ -502,6 +511,116 @@ Mark as read
 - **Windows shape aggregation.** Tumbling, sliding, session, and global windows trade cost for accuracy — reason backwards from requirements to the cheapest window that works.
 - **Checkpointing delivers exactly-once.** Chandy-Lamport barriers snapshot operator state; on failure the job pauses, restores from the latest checkpoint, rewinds sources (e.g. Kafka offsets), and resumes — but exactly-once for *external* systems still needs idempotent/transactional sinks.
 - **Use it where it fits.** Flink shines for real-time stateful processing (usually Kafka → DB/warehouse) but carries real operational overhead; for trivial transforms a plain Kafka consumer is often enough.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🌊 When and Why Flink
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Why not just write a service that reads Kafka and keeps per-user click counters in memory?</summary>
+
+Once there is a 5-minute window you have state, and three problems appear. A crash loses the state, and re-reading the whole topic is slow and expensive. Scaling means redistributing state between instances, a complicated process with many failure cases. And late or out-of-order events hurt the accuracy of counts. **Flink** manages state, checkpoints and event time for you.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Senior</strong> · Your interviewer asks for real-time analytics. How do you decide whether you need Flink at all?</summary>
+
+First ask whether you truly need real-time latency, because stream processing is hard and expensive to get right and many problems reduce to batch with something like Spark. If you only transform messages as they flow through Kafka, a plain consumer service is enough. Flink earns its place with real-time, stateful processing such as windows, joins and pattern detection. It also brings operational overhead for deployment, monitoring and scaling.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What are the core pieces of a Flink application?</summary>
+
+A **dataflow graph**: **sources** read from systems like Kafka, **operators** (map, filter, window, join and so on) transform data, **streams** are the edges between them, and **sinks** write out to a database, warehouse or queue. You define the graph and Flink arranges the resources to run it. Most interview designs start from Kafka.
+
+</details>
+
+### 🧠 State, Time and Windows
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is a watermark and what problem does it solve?</summary>
+
+A watermark flows with the data and declares that all events before a timestamp have arrived. It tells Flink when to trigger window computations and how to handle late and out-of-order events. It is configured at the source. The common strategy is **Bounded Out-Of-Orderness**, which waits a set time for late events. The alternative, no watermarks, does not wait.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Events arrive very late, after the watermark. How do you keep results accurate?</summary>
+
+A window can be configured with **allowed lateness** to accept events after it closes, up to a grace period. Mission-critical systems usually add an offline **true-up** process so even very late data is eventually included, as in the Ad Click Aggregator design. The trade-off is that a longer wait improves accuracy but delays results and holds more state.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Tumbling, sliding or session window: how do you choose?</summary>
+
+Reason backward from the requirement to the cheapest window that gives enough accuracy. A 5-minute tumbling window emits once every 5 minutes. A 5-minute sliding window with a 1-minute interval emits every minute, which is more work. **Session** windows are sized by activity. Window choice strongly affects both accuracy and resource usage, so be ready to justify it.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · How would you compute clicks per ad every 5 minutes in Flink?</summary>
+
+Read clicks from Kafka, `keyBy` the ad ID to make a keyed stream, apply a 5-minute tumbling window, and reduce by adding counts. Windows are kept independently per key, and the result is emitted at the end of each window. Write the results to a sink such as a database or Redis for a dashboard. Choose the watermark strategy for late data as discussed above.
+
+</details>
+
+### 🛡️ Fault Tolerance and Cluster
+
+<details>
+<summary><strong>Q8 · Senior</strong> · A Task Manager dies. Walk me through recovery.</summary>
+
+The Job Manager notices missing heartbeats and marks it failed. The whole job pauses, even tasks on healthy nodes, because Flink treats a job as one consistent unit. It fetches the latest checkpoint, redistributes tasks to healthy Task Managers, restores each task's state, rewinds sources to their checkpointed positions, such as Kafka offsets, and resumes. Kafka needs enough retention to rewind to the checkpoint offset.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · How does Flink take a consistent checkpoint while data keeps flowing?</summary>
+
+It uses the Chandy-Lamport style of distributed snapshot. The Job Manager sends a **checkpoint barrier** to the sources, and the barrier flows through the topology alongside the data. When an operator has received barriers from all its inputs, it snapshots its state into its backend. When every operator is done, the checkpoint is registered as complete with the Job Manager.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · Flink gives exactly-once. Does that mean my database gets each record exactly once?</summary>
+
+No. Exactly-once applies to Flink's internal state. After a failure and replay, writes to external systems such as APIs or databases can happen more than once. For end-to-end exactly-once you need **idempotent** operations or transactional behavior with the external system. Also ask whether you need exactly-once at all, since it adds performance overhead and complexity.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · Your job keeps a lot of state. How do you pick a state backend?</summary>
+
+Memory keeps state on the JVM heap, which is fast but limited by RAM. The filesystem backend stores state on a filesystem. **RocksDB** supports state larger than memory and can handle terabytes, at higher latency. All can be configured to store state remotely in S3 or GCS in the cloud. State growth and recovery are the main operational challenges, so be ready to discuss them.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · How is the Flink cluster itself made highly available, and how does it scale a job?</summary>
+
+There is a single leader **Job Manager**, which schedules tasks, coordinates checkpoints and handles failures. High availability comes from running several Job Managers and electing a leader with a quorum mechanism, usually ZooKeeper. **Task Managers** are the workers, and each offers task slots, the unit of parallelism and resource scheduling. Slots isolate memory between tasks and are shared among operators of the same job.
+
+</details>
+
+### 🎤 Design Judgment
+
+<details>
+<summary><strong>Q13 · Staff</strong> · Design a fraud detection pipeline using Flink.</summary>
+
+Read transactions from Kafka. Use keyed state and windows to detect patterns such as transaction velocity and suspicious sequences. Emit alerts to two sinks: Kafka, so other systems can act, for example by deactivating an account, and Elasticsearch for querying. The whole flow lives in one job. Call out the state size, the watermark choice and that external writes need idempotency.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Mid</strong> · Is a Flink stream the same as a Kafka topic?</summary>
+
+No. A Kafka topic is a persistent log with offsets. A Flink stream is just the flow of data between operators, with no offsets or expectation of persistence. Durability in Flink comes from **checkpoints** instead. That is also why source rewind depends on the source, such as Kafka retaining the data.
+
+</details>
 
 ## 📚 Related Concepts
 

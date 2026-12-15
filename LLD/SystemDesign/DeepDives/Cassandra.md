@@ -17,11 +17,22 @@
 
 ## 🧒 Layman's Explanation
 
-Imagine a huge circle of librarians standing shoulder to shoulder in a ring. When a new book arrives, you compute a number from its title and walk clockwise around the ring until you reach the first librarian past that number — that librarian keeps the book, and the next couple of librarians clockwise each keep a photocopy (this is **replication**, so nothing is lost if one librarian goes home sick). Because every book maps to a spot on the same ring, adding or removing a librarian only shuffles the books of one neighbor, not the whole library (this is **consistent hashing**).
+Imagine a huge ring of librarians. To file a new book, you compute a number from its title and walk clockwise to the first librarian past that number. That librarian keeps the book, and the next couple of librarians clockwise keep photocopies (**replication**), so nothing is lost if one goes home sick. Because every book maps to a spot on the same ring, adding or removing a librarian only shuffles the books of one neighbour (**consistent hashing**). Each librarian writes new arrivals on a fast notepad (the **Memtable**) and later copies it into a permanent binder that is never edited (an **SSTable**). Adding is cheap, which is why writes are fast.
 
-Each librarian never erases anything mid-shift. New arrivals and corrections get scribbled onto a fast notepad (the **Memtable**), and periodically the notepad is copied into a permanent, sorted binder that's never edited again (an **SSTable**). To find a book you check the notepad first, then flip through binders newest-to-oldest. This "only ever add, never overwrite" habit is why Cassandra writes so fast — and why the whole library stays open for business even when a few librarians step out.
+```mermaid
+flowchart LR
+    A["Book title<br/>(partition key)"] --> B["Spot on the ring<br/>(hash token)"]
+    B --> C["First librarian clockwise<br/>(owner node)"]
+    C --> D["Next librarians<br/>(replica nodes)"]
+    C --> E["Fast notepad<br/>(Memtable)"]
+    E --> F["Permanent binder<br/>(SSTable)"]
+    style C fill:#90EE90
+    style D fill:#e1f5ff
+    style E fill:#FFE4B5
+    style F fill:#e1f5ff
+```
 
----
+## 🧭 Overview
 
 Databases are a fundamental and core aspect of system design, and one of the most versatile / popular databases to have in your toolbox is [Cassandra](https://cassandra.apache.org/_/index.html). Cassandra was originally built by Facebook to support its rapidly scaling inbox search feature. Since then, Cassandra has been adopted by [countless companies](https://cassandra.apache.org/_/case-studies.html) to rapidly scale data storage, throughput, and readback. From Discord (explored later in this post), to Netflix, to Apple, to Bloomberg, Cassandra is a NoSQL database that is here to stay, used by a wide array of firms for a large set of use-cases.
 
@@ -401,6 +412,116 @@ Answer the question below to find your gaps.
 - **Model queries first, not entities.** Because there are no JOINs or foreign keys, data modeling is query-driven — pick the partition key for your access pattern, control partition size (Discord's `bucket`), use clustering keys for ordering, and denormalize across tables (Ticketmaster's `event_sections`).
 - **Resilient by gossip and hinted handoff.** Any node can coordinate a query; nodes share state via gossip with vector clocks, detect failures with a Phi Accrual detector, and use hinted handoffs to avoid losing writes to temporarily offline replicas.
 - **Right tool, wrong tool.** Reach for Cassandra when you need availability, scale, high write throughput, or flexible/sparse schemas with clear access patterns — avoid it when you need strict consistency, multi-table JOINs, or ad-hoc aggregations.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧱 Data Model and Partitioning
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is the difference between a partition key and a clustering key?</summary>
+
+The **partition key** decides which partition, and so which nodes, hold the row. The **clustering key** decides the sort order of rows inside that partition. Together they form the primary key. For example, in `PRIMARY KEY ((channel_id, bucket), message_id)` the partition key is `(channel_id, bucket)` and the clustering key is `message_id`.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why does Cassandra use consistent hashing instead of <code>hash(value) % num_nodes</code>?</summary>
+
+With modulo hashing, changing the node count remaps most values, so data would move between nodes in bulk. Load can also be uneven. With **consistent hashing** on a ring, adding or removing a node only affects one adjacent node. Cassandra then maps many **vnodes** to each physical node to even out load, and bigger machines can own more vnodes.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · How does Cassandra choose replicas for a key, and how do you stop one failure from taking out all copies?</summary>
+
+It hashes the key to a vnode and scans clockwise for more vnodes until it has the replication factor, skipping vnodes on a physical node already chosen. For production use **NetworkTopologyStrategy**, which is data center and rack aware and spreads replicas across racks and data centers. `SimpleStrategy` only scans clockwise and suits testing or simple deployments.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · You model chat messages with <code>PRIMARY KEY (channel_id, message_id)</code> and the busiest channels get slow. What went wrong and how do you fix it?</summary>
+
+All of a channel's messages live in one partition, so busy channels create very large partitions, and those hurt performance. The partition also grows forever. Discord's fix was to add a `bucket` to the partition key, covering 10 days of data, so the key became `((channel_id, bucket), message_id)`. Partitions stay bounded and recent reads usually hit one partition. The cost is that reading old or inactive channels may need to touch several buckets.
+
+</details>
+
+### ⚖️ Consistency and Availability
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What does <code>QUORUM</code> mean, and why does QUORUM on both reads and writes give you visible writes?</summary>
+
+`QUORUM` needs a majority of replicas, `n/2 + 1`, to respond. With 3 replicas that is 2. A write quorum and a read quorum must share at least one replica, so a read always touches a node that saw the latest write. Using `ONE` for both gives better availability and latency but no such guarantee.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Your interviewer says the system needs strong consistency and multi-row transactions. Is Cassandra a fit?</summary>
+
+Usually not. Cassandra leans toward availability, offers no ACID transactions, and only gives atomic and isolated writes at the row level within a partition. QUORUM reads and writes get you visibility of writes, but not transactions or joins. For strict consistency pick a relational or other transactional store, and keep Cassandra for availability-first, write-heavy parts.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · How do two replicas that disagree on a column get resolved?</summary>
+
+Every column carries a write timestamp, and conflicts resolve by **last write wins**. That is simple and needs no coordination, but it means a concurrent update with an earlier timestamp is silently lost. This is acceptable for data like browse counts and risky for data that must merge.
+
+</details>
+
+### 💾 Storage Engine and Failures
+
+<details>
+<summary><strong>Q8 · Mid</strong> · Why are Cassandra writes fast?</summary>
+
+A write is appended to the **commit log** (a write-ahead log for durability) and put in the in-memory **Memtable**. It is later flushed to an immutable **SSTable**. Nothing is updated in place, so writes are almost entirely appends. Updates and deletes are new entries, and a delete writes a **tombstone**. The trade-off is that writes are favoured over reads.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Walk me through a read. Why can reads be slower than writes?</summary>
+
+Cassandra checks the Memtable first. If the key is not there, a **bloom filter** tells it which SSTables might hold it, and it reads those from newest to oldest to find the latest row state. A key's data may be spread across several SSTables, so a read can touch more than one. **Compaction** merges SSTables and removes deleted rows with their tombstones, which keeps reads cheaper.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · A replica goes offline for a few minutes during writes. What happens to those writes, and what if it is down for a long time?</summary>
+
+The coordinator stores a **hint** for the offline node and replays it when the node returns, so short outages do not lose writes. Hints have a short lifespan, so a node that is gone for a long time is rebuilt or fixed by read repair instead. Cassandra also does not treat a failed node as truly down until an administrator decommissions or rebuilds it, which stops brief glitches from triggering a data rebalance.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · How does the cluster know which nodes are alive without a central coordinator?</summary>
+
+Nodes share cluster state through **gossip**, a peer-to-peer protocol with `generation` and `version` numbers per node so old information is ignored. Each node uses a **Phi Accrual Failure Detector** to decide on its own whether a peer is reachable. Gossip is biased toward **seed nodes** so that no sub-cluster forms that never hears about the rest. Any node can act as the query coordinator, so there is no single point of failure.
+
+</details>
+
+### 🎤 Modeling and Design Judgment
+
+<details>
+<summary><strong>Q12 · Senior</strong> · How is modeling data in Cassandra different from a relational database?</summary>
+
+It is **query-driven**, not entity-driven. There are no joins or foreign keys and queries serve one table, so you start from the access patterns and design a table for each. You then **denormalize**, duplicating data across tables. For each table decide the partition key, the expected partition size, the clustering key and what to copy in.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · Design the Ticketmaster seat browsing data model in Cassandra.</summary>
+
+Start from the UX. A `tickets` table keyed by `event_id` alone puts a 10,000+ ticket event in one partition and forces aggregation work on every view. Use `PRIMARY KEY ((event_id, section_id), seat_id)` so each section is its own partition and an event spreads over several nodes. For the venue map, add a denormalized `event_sections` table with `num_tickets` and `price_floor`, partitioned by `event_id`. Events have fewer than 100 sections, so that read hits one partition. Eventual consistency is fine because the checkout step can verify the seat against a consistent database.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · When would you choose Cassandra, and when would you avoid it?</summary>
+
+Choose it when you need availability, horizontal scale, high write throughput, flexible or sparse columns, and you have clear access patterns. Avoid it when you need strict consistency, multi-table joins or ad hoc aggregations. If you need occasional extra queries, a **Storage Attached Index** or a materialized view can avoid maintaining another denormalized table by hand, at some cost in performance or complexity.
+
+</details>
 
 ## 📚 Related Concepts
 
