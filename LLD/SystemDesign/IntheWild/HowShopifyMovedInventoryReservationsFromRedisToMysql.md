@@ -17,9 +17,20 @@ Originally published by Shopify Engineering on May 12, 2026
 
 ## 🧒 Layman's Explanation
 
-Imagine the last few hoodies in a flash sale as numbered claim tickets in a bowl at the front counter. The **old way** was a single whiteboard that said "3 left"; every buyer had to walk up, erase it, and rewrite it, one at a time — so during a rush a long line formed just to touch that one board. That whiteboard lived in a different room (**Redis**) than the merchant's real stockroom ledger (**MySQL**), and if a clerk crossed an item off the ledger but tripped before updating the whiteboard, the two rooms disagreed — hiding a hoodie that was already for sale, or handing out one that was already gone.
+Imagine the last few hoodies in a flash sale as numbered claim tickets in a bowl. The old way was one whiteboard saying "3 left" (a **counter**), so every buyer queued to erase and rewrite it. The whiteboard also lived in a different room (**Redis**) from the real stockroom ledger (**MySQL**), so a clerk who tripped between the two could leave them disagreeing. The new way puts real tickets in a bowl inside the ledger room (**one MySQL transaction**). Each buyer grabs a different free ticket and skips any ticket someone else holds (**SKIP LOCKED**), while a staffer tops up the bowl to at most 1,000 tickets (**replenishment**).
 
-The **new way** drops the whiteboard and puts actual numbered tickets in the bowl. Each buyer grabs a *different* ticket without waiting on anyone else (that is `SKIP LOCKED` — skip any ticket someone's already holding and take the next free one). A staffer quietly refills the bowl from the stockroom (**replenishment**) but never puts out more than 1,000 tickets at a time. And because the ticket bowl and the ledger now sit in the *same room* (one MySQL transaction), the clerk can hand out a ticket and cross the item off the ledger in a single motion — trip or no trip, they can never fall out of sync.
+```mermaid
+graph LR
+    B["Buyers<br/>(checkouts)"] -->|"grab free tickets"| T["Ticket bowl<br/>(reservation_units rows)"]
+    S["Stockroom ledger<br/>(MySQL inventory)"]
+    T -->|"same room, one motion"| S
+    R["Staffer refills bowl<br/>(replenishment)"] --> T
+
+    style B fill:#EDE8FA
+    style T fill:#FFF6C9
+    style S fill:#EAF5FD
+    style R fill:#DDF3EC
+```
 
 ## 🎯 The TLDR
 
@@ -175,6 +186,86 @@ The bounded pool deserves a close look before you copy it, because that's where 
 - **Bound the pool and replenish it.** Capping rows at 1,000 per item keeps scans fast; a replenishment process (plus an inline, lock-guarded refill fallback) keeps the pool from running dry mid-rush.
 - **Making locks behave took three fixes:** put the query's columns in the primary key (halving lock traffic), switch these transactions to READ COMMITTED (to avoid gap locks that block replenishment), and acquire locks in a consistent order (to break the deadlock cycle).
 - **The lesson generalizes:** before reaching for Redis, Kafka, or a custom coordination layer for high-throughput mutual exclusion, check whether your existing relational database — with the right table design — is already enough.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🔒 Oversell Protection and Atomicity
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What does an inventory reservation system do during checkout, and what goes wrong if it fails?</summary>
+
+When a buyer starts paying, it reserves their items for a few minutes so nobody else can take them. If payment succeeds, the items are permanently deducted from the merchant's inventory. If payment fails or times out, the reservation is released. Two failures cost money. Overselling means one of two buyers of the last unit gets a cancelled order, and hiding stock that is still in the warehouse loses a sale.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Senior</strong> · Redis counted concurrent decrements correctly. Why did Shopify still replace it?</summary>
+
+Atomicity, not concurrency, was the problem. Reservations lived in Redis while the permanent inventory ledger lived in MySQL, so claiming a reservation needed two writes that could not commit together. If Shopify updates MySQL then crashes before clearing Redis, it hides stock that is really available. In the reverse order, it frees units that were already sold. Reordering the writes only changes which failure is possible.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · Why would two-phase commit or an outbox not have closed the Redis and MySQL gap?</summary>
+
+Two-phase commit needs both stores to take part in the same coordination protocol, and Redis cannot. An outbox or reconciliation job can detect and repair a mismatch eventually, but inventory stays wrong until it runs. During a flash sale, even a short window of wrong inventory can mean selling the same unit twice. Putting the reservation in the ledger's own database removes the gap instead of repairing it afterwards.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Staff</strong> · Would you always move reservations into the main database like Shopify did?</summary>
+
+No. The decision hinges on whether the hold and the record it guards must commit together. If they must, put them in the same database. If they do not, a Redis counter is still the simpler tool, and nothing in the story argues against it. Shopify's case also depended on MySQL 8 shipping `SKIP LOCKED`. The old conclusion that MySQL could not handle this was right when it was made and wrong by the time they revisited it.
+
+</details>
+
+### 🎟️ Row-per-Unit Design
+
+<details>
+<summary><strong>Q5 · Mid</strong> · Why does a single row with a quantity counter collapse during a flash sale?</summary>
+
+Every checkout for a popular item runs `UPDATE ... SET available = available - 1` on the same row. InnoDB grants that row lock to one transaction at a time, so thousands of checkouts queue behind one lock and the database processes them one after another. The counter becomes the bottleneck regardless of how many buyers or servers exist.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · How does one row per reservable unit with <code>SKIP LOCKED</code> fix that?</summary>
+
+Each row in `reservation_units` is one unit that can be reserved. To reserve three hoodies, the transaction selects three available rows with `FOR UPDATE SKIP LOCKED`, removes them from the pool, and creates one hold in `reserved_quantities`. An ordinary `FOR UPDATE` waits on a locked row, but **SKIP LOCKED** passes over it and takes the next free one. So two buyers lock different rows and commit in parallel. It is the same one-row-per-seat idea as a ticket-booking design.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Why cap the pool at 1,000 rows per item, and what happens if a rush drains it?</summary>
+
+A row per unit of the full inventory could mean hundreds of thousands of mostly idle rows for one item, and scans slow as the table grows. With millions of items that is a non-starter. A **bounded pool** of 1,000 rows plus a replenishment process fixes this. If a rush drains it first, the request refills the pool inline and retries. A lock lets only one transaction refill, so capacity is not added twice. That request is slower, but a buyer is not rejected while the ledger still shows stock.
+
+</details>
+
+### 🔬 Locks and Isolation
+
+<details>
+<summary><strong>Q8 · Staff</strong> · Why did Shopify put the query's columns in the primary key?</summary>
+
+InnoDB stores the table in primary-key order. A locking query through a secondary index locks both the index entry and the underlying table row, which is two locks per unit. Making `(shop_id, inventory_item_id, inventory_group_id, id)` the primary key lets the query scan and lock table rows directly. That is one lock per reservation unit, cutting lock traffic on the hottest path in half.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · Why move these transactions to READ COMMITTED?</summary>
+
+Under REPEATABLE READ, a locking query also locks the gaps between rows to stop inserts into the range. When the pool is empty there are no rows to lock, so it locks the gap at the end of the index. That is exactly where replenishment inserts new rows, so reservations could block it or deadlock with it. READ COMMITTED does not take those gap locks. It was the first time Shopify used a non-default isolation level anywhere in its codebase.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · Two code paths touch the reservation tables in different orders and deadlock. How do you fix it?</summary>
+
+Make every path acquire locks in the same order, which breaks the cycle where each transaction holds a lock the other needs. Shopify's rule is that a reservation removes rows from `reservation_units` before inserting the hold into `reserved_quantities`. With a single global order, circular waits cannot form. The post does not say how Shopify enforces the order across code paths.
+
+</details>
 
 ## 📚 Related Concepts
 

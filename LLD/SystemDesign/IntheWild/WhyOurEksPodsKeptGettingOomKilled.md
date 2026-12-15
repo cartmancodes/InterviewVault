@@ -6,38 +6,21 @@
 
 ## 🧒 Layman's Explanation
 
-Give every worker in a workshop their own bench, and nobody queues for tools — that is a **memory arena**: a private pool a thread allocates from without taking a lock shared with every other thread. Each bench also gets its own scrap bin, and a worker at bench 7 cannot use the offcuts sitting in bin 3 — the wood exists and is paid for, but it is unreachable, so bench 7 just orders more.
-
-A landlord who bills by total square footage does not care which bin anything sits in. Nobody wasted material and nobody leaked anything — there were simply more benches than the room needed, and the sum of everyone's small, reasonable scrap pile is what went over budget.
-
-### The Whole Path, in One Picture
-
-Here is that same shape as an actual allocation moving through the machine. You do not need any kernel background to read it — every technical term that shows up later in the article is just a closer look at one box in this picture.
+Give every worker in a workshop their own bench and nobody queues for tools. That bench is a **memory arena**, a private pool a thread allocates from without a shared lock. Each bench has its own scrap bin, and a worker at bench 7 cannot use offcuts in bin 3. The wood is paid for but unreachable, so bench 7 orders more. The landlord bills by total square footage (the **cgroup memory limit**) and does not care which bin holds the scrap. Nothing leaked. There were simply more benches than the room needed, because the workshop counted the whole building's staff (**the node's cores**) instead of the staff allowed in the room (**the pod's CPU limit**).
 
 ```mermaid
-flowchart TD
-    THREAD["A thread calls malloc"] --> ARENA["Assigned to an arena<br/>a bench, sticky, decided once"]
-    ARENA -->|"the main arena"| GROW["The heap grows in place<br/>one shared region"]
-    ARENA -->|"any other arena"| NEW["A new, separate 64 MB<br/>region is carved out"]
-    GROW --> FREE["The thread frees memory<br/>back into its own arena"]
-    NEW --> FREE
-    FREE -->|"freed at the very edge"| GIVEBACK["Handed back to the OS"]
-    FREE -->|"freed in the middle,<br/>live data still above it"| STUCK["Stranded: stays resident,<br/>invisible to other arenas"]
-    GIVEBACK --> RSS["Counted in the process's<br/>resident memory, RSS"]
-    STUCK --> RSS
-    RSS --> CGROUP["The pod's memory limit sums<br/>RSS across every arena"]
-    CGROUP -->|"under the limit"| OK["Pod runs on, unaware"]
-    CGROUP -->|"over the limit"| KILL["kubelet kills the pod:<br/>exit 137, OOMKilled"]
+flowchart LR
+    T["Workers<br/>(threads)"] --> B["Benches with own bins<br/>(glibc arenas)"]
+    B --> S["Scrap stuck in bins<br/>(freed but resident memory)"]
+    S --> L["Landlord's bill<br/>(cgroup memory limit)"]
+    L --> K["Eviction notice<br/>(OOMKilled, exit 137)"]
 
-    classDef good fill:#DDF3EC
-    classDef warn fill:#FFF6C9
-    classDef bad fill:#FCE5EA
-    class GIVEBACK,OK good
-    class STUCK,CGROUP warn
-    class KILL bad
+    style T fill:#EDE8FA
+    style B fill:#FFF6C9
+    style S fill:#FFF6C9
+    style L fill:#EAF5FD
+    style K fill:#FCE5EA
 ```
-
-Nothing in that picture is a mistake by itself — every arrow is a reasonable design choice. The bug is what happens when the left branch (a new arena, over and over) fires far more often than intended, and the "stranded" branch accumulates across all of them. The rest of this article is about why that happens, and how to tell it apart from a real leak.
 
 ## 🎯 The TLDR
 
@@ -369,6 +352,107 @@ The third is the most portable. Free memory and returned memory are not the same
 - [imaginary#314 — container memory is never deallocated](https://github.com/h2non/imaginary/issues/314) — the same failure in a Go + cgo + libvips service under a 128 Mi pod limit.
 - [Python C-API: Memory Management](https://docs.python.org/3/c-api/memory.html) — pymalloc's 512-byte threshold and arena sizes, and the fallback to `PyMem_RawMalloc` above it.
 - `mallopt(3)` and `malloc_trim(3)` — the documented behaviour of `M_ARENA_MAX`, the `GLIBC_TUNABLES` interface, and the guarantee that since glibc 2.8 `malloc_trim` walks every arena.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🩺 Diagnosing the Symptom
+
+<details>
+<summary><strong>Q1 · Mid</strong> · A Python pod is killed with exit 137 and no traceback, <code>tracemalloc</code> is flat, and the same code is fine on a laptop. What are you looking at?</summary>
+
+Exit 137 with `OOMKilled` means the kernel killed the container for exceeding its cgroup limit, so the program successfully got too much memory. That is the opposite of a Python `MemoryError`, where the allocator was refused. A flat `tracemalloc` beside a climbing RSS means the memory is not on the Python heap. It is native, such as C-extension buffers or allocator fragmentation. The pattern in this incident was RSS climbing under load, plateauing high, never returning, and appearing under concurrency rather than volume.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why does glibc have per-thread arenas at all?</summary>
+
+Every `malloc` mutates shared bookkeeping such as free lists and the top-of-heap pointer, which needs a lock. With one arena, every thread queues on that lock for every allocation, one of the most frequent operations in a program. Giving threads their own arenas removes the contention. Assignment is sticky, decided on first allocation, so a thread does not pay to shop for the best arena on each call.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · Someone sums the 64 MB mappings in <code>pmap</code> and reports several gigabytes leaked to arenas. What is wrong with that, and what is the real cost?</summary>
+
+A secondary arena is `mmap`ed and demand-paged, so it reserves **address space**, not RAM. Untouched pages cost essentially nothing, which is why `VIRT` is nearly useless here and `RES` matters. The real cost is **fragmentation inside each arena**. Freed blocks return to their own arena's free list, and glibc gives pages back to the OS only when free space sits at the top of that heap. Free memory stranded in the middle stays resident and counts against the cgroup, and each arena strands its own.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Why can memory freed in one arena not simply be reused by a thread on another?</summary>
+
+Free memory goes back to the arena it came from, with no rebalancing between arenas. Secondary arenas are genuinely separate `mmap` regions, so a thread on arena 2 cannot reach arena 1's free list and asks for more instead. Return to the OS is also limited. The main arena uses `brk`, one pointer, so memory comes back only from the top. A freed block with live data above it cannot be returned however large it is. An arena that peaked at 40 MB and now holds 2 MB of live data can still be mostly resident.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · How would you prove it is arena fragmentation and not a real leak before changing anything?</summary>
+
+Use a ladder, cheapest first. First, compare the Python heap with process RSS to show the memory is native. Second, count the `<heap>` entries from `malloc_info` against `nproc` on the node. Third, look at `pmap` for a column of 64 MB anonymous mappings, and read `RSS` with `VIRT` together, since a big `VIRT` alone is not a problem. Fourth, call `malloc_trim(0)`. If RSS drops sharply, the memory was free but resident and tuning will help. If it barely moves, the memory is live, you have a real leak, and arena tuning will not help.
+
+</details>
+
+### ☸️ Containers and Python
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Why does the same pod spec behave differently on different EC2 instance types?</summary>
+
+glibc sets the arena ceiling at 8 × cores on 64-bit, from `sysconf(_SC_NPROCESSORS_ONLN)`, which inside a container reports the node's cores. It cannot see the CFS CPU quota from `limits.cpu`. A pod limited to half a core on a 64-core instance still gets a ceiling of 512. The `8 ×` headroom assumes thread counts track cores, and a container breaks that assumption. The same spec therefore strands more memory on a bigger node, which is a nasty property to debug.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Estimate the arena ceiling and address-space reservation for a half-core pod on a 64-vCPU node, versus an 8-core laptop.</summary>
+
+On the node it is 8 × 64 = 512 arenas, and each secondary arena maps 64 MB, so up to about 32 GB of address space. On the laptop it is 8 × 8 = 64 arenas. Neither number is RAM, since pages are demand-paged. The point is that the stranding potential is 8 times larger on the node, which is why the bug is far milder on a laptop and looks like a different problem. The worst-case stranded memory is roughly the arenas actually created times the bytes each strands.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Mid</strong> · Why do Python tools hide this problem?</summary>
+
+Three reasons. `tracemalloc` only sees allocations through Python's allocator APIs, so it reports a small NumPy wrapper but not the megabytes of data hanging off it. pymalloc handles only allocations of 512 bytes or less, so anything bigger goes straight to `malloc`. And C extensions release the GIL and allocate in real concurrent threads. A flat `tracemalloc` next to climbing RSS is the expected reading for this bug, not a contradiction.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · The service looks single-threaded in its own code but has dozens of arenas. Where do the threads come from, and what is a better fix than capping arenas?</summary>
+
+NumPy's BLAS backend (OpenBLAS or MKL) starts a thread pool sized to the machine's core count without being asked. On a 64-core node, one matrix operation can put 64 compute threads in your process, and each one that allocates gets bound to an arena. Capping `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS`, or `OMP_NUM_THREADS` fixes the cause, the thread count, rather than compensating for it. It also avoids CFS throttling for threads that cannot actually run on a fractional CPU.
+
+</details>
+
+### 🔧 The Fix and Its Limits
+
+<details>
+<summary><strong>Q10 · Mid</strong> · How do you apply <code>MALLOC_ARENA_MAX</code> in Kubernetes, and what mistakes are easy to make?</summary>
+
+Set it as an environment variable in the pod spec, because glibc reads it during allocator initialization, so exporting it later does nothing. The name has no trailing underscore, unlike neighbours such as `MALLOC_TRIM_THRESHOLD_`, and a misspelled name is silently ignored, so verify the effect. glibc 2.26 and later also accepts `GLIBC_TUNABLES=glibc.malloc.arena_max=2`. On Alpine none of it applies, because musl has no arena concept.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · Why set the limit to 2 and not 1, and how would you choose the value for your service?</summary>
+
+One arena forces every thread through the main arena's single lock, reinstating the contention arenas exist to remove, which can cost real throughput in an allocation-heavy multithreaded service. Two keeps a second arena available and recovers most of the concurrency benefit at a small fraction of the footprint. The marginal value of arenas falls quickly while fragmentation cost stays roughly linear. But 2 is a starting point. You are trading throughput for a bounded footprint, so measure p99 latency and RSS at 1, 2, 4, and 8 and pick from data.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · Besides <code>MALLOC_ARENA_MAX</code>, what other options exist, and in what order would you try them?</summary>
+
+In order of how well they address the cause: reduce the thread count, which removes the arenas at their source. Fix the allocation pattern, since long-lived small allocations interleaved with short-lived large ones strand pages, so pooling or reusing buffers removes fragmentation instead of confining it. Call `malloc_trim(0)` periodically, for example after a large batch job. Or replace the allocator with jemalloc or tcmalloc via `LD_PRELOAD`, which handle fragmentation better but bring a bigger change and tuning surface.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · A teammate wants to add <code>MALLOC_ARENA_MAX=2</code> to every container that uses more memory than expected. When is that the wrong fix?</summary>
+
+When it is a real leak, since bounding arenas slows the climb but you still get killed, just later and with a worse understanding. When the process is single-threaded, because one thread uses the main arena and there is nothing to cap. When `VIRT` is large but `RSS` is fine, because nothing is wrong. And if latency regresses after setting it, believe the latency, since you moved the cost rather than removing it. The general lesson is that any runtime sizing itself from the node instead of the cgroup, such as thread pools, connection pools, or Spark's `local[*]`, will keep finding you.
+
+</details>
 
 ## 📚 Related Concepts
 

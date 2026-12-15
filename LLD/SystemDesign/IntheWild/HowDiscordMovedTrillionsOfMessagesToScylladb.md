@@ -18,11 +18,19 @@ Originally published by Discord Engineering on March 6, 2023
 
 ## 🧒 Layman's Explanation
 
-Picture a huge library where every request for books in a given room always goes to the same three clerks. Most readers want the newest arrivals in the most *popular* room, so those three clerks get mobbed while clerks in quiet rooms sit idle. And because every request waits for at least two of the three clerks to agree before answering (that's **quorum**), one mobbed clerk drags down unrelated requests that also happen to need them.
+Picture a huge library where every request for one room's books goes to the same three **clerks (replica nodes)**. When a popular room gets mobbed, those clerks are swamped, and any other request that needs them waits too. Discord made two fixes. It swapped in faster clerks who never take surprise breaks (**ScyllaDB**, which has no JVM garbage-collection pauses). It also added a **front desk (Rust data service)**: when a thousand people ask for the same book at once, the desk sends one runner and hands the same copy to everyone (**request coalescing**). Every request for one room goes to the same desk (**consistent hashing** on channel ID), so duplicates meet and merge.
 
-Discord fixed this in two ways. First, they swapped the clerks for faster ones who never take unpredictable breaks — ScyllaDB is written in C++, so it avoids the JVM's garbage collector that used to freeze Cassandra's work at random moments. Second, they added a **front desk** before the clerks: when a thousand people ask for the exact same book at the same instant, the front desk sends *one* person to fetch it and hands the same copy to everyone waiting, instead of making a thousand identical trips. This is **request coalescing**. And because all requests about the same room are always routed to the same front desk (via **consistent hashing** on the channel ID), the duplicate requests actually meet in one place where they can be combined.
+```mermaid
+graph LR
+    R["Readers<br/>(clients)"] --> D["Front desk<br/>(Rust data service)"]
+    D -->|"one runner"| C["Clerks<br/>(ScyllaDB nodes)"]
+    C -->|"one copy"| D
+    D --> R
 
-The key insight: a faster clerk and fewer trips solve *different* problems. ScyllaDB made each trip cheaper; coalescing reduced how many trips happened at all.
+    style R fill:#EDE8FA
+    style D fill:#FFF6C9
+    style C fill:#DDF3EC
+```
 
 ## 🎯 The TLDR
 
@@ -210,6 +218,86 @@ graph LR
 - **Request coalescing bounds duplicate reads to N.** Routing every request for a channel to the same instance (consistent hashing on `channel_id`) lets identical in-flight requests share one query — so millions of simultaneous readers collapse to at most one database read per service instance.
 - **Coalescing was chosen over caching to keep consistency simple.** Unlike a cache, coalescing never serves a stale result and needs no expiration or invalidation; it only lets requests that overlap in time share work the database is already doing.
 - **The two changes were decoupled.** The data services shipped while Cassandra was still the primary store, reducing hot-partition incidents before the ScyllaDB migration was even complete — and took the cluster from 177 nodes to 72.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧱 Storage Model and Hot Partitions
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Discord's messages table uses <code>(channel_id, bucket)</code> as the partition key. What does each part do, and why is there a bucket?</summary>
+
+`channel_id` keeps one channel's messages together, and `bucket` is a window of time. Together they put one channel's messages from one period in one partition, replicated on three nodes. The **bucket** stops a busy channel from growing one unbounded partition. Within a partition, `message_id` orders messages newest first.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is a hot partition, and why did one popular channel slow down unrelated queries at Discord?</summary>
+
+A **hot partition** is one partition that receives far more traffic than the rest. Most live reads hit a channel's newest bucket, and popular channels draw thousands of reads, all landing on the same three replicas. Those nodes also held partitions for thousands of quiet channels. Because reads and writes ran at quorum (two of three replicas), an overwhelmed node slowed every query that needed it, including unrelated ones.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · A teammate says to fix the hot partition by adding more buckets. Why did Discord not do that?</summary>
+
+The partition was hot because the data was popular, not because there were too few buckets. Live reads still target the newest data, so demand stays concentrated. More buckets could spread the load only by making the main query, reading a channel in order, more complicated. The cheaper fix was to **cut the number of reads that reach the database**.
+
+</details>
+
+### 🔧 Coalescing and Routing
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is request coalescing, and when does it help?</summary>
+
+The first request for a key starts the database query. Identical requests arriving while it runs join that task, and all of them get the same result when it returns. It helps when many clients ask for the same data at nearly the same moment, such as an `@everyone` announcement in a huge server. It does nothing for requests that do not overlap in time.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Why did Discord route requests by <code>channel_id</code> with consistent hashing before coalescing?</summary>
+
+Coalescing only works inside one process, so duplicate requests must arrive at the same instance. Hashing on `channel_id` sends every request for a channel to the same data service instance. **Consistent hashing** keeps that mapping stable as instances are added or removed. With random routing, duplicates would spread across instances and each instance would still send its own query. With routing, the database sees at most one read per service instance for the same message.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Why coalescing instead of putting a cache in front of ScyllaDB?</summary>
+
+A cache would also absorb requests that arrive after the first query finished, but it brings expiration and invalidation. Coalescing never serves an old result. It only lets overlapping requests share work already in flight. Discord accepted a lower hit rate in exchange for much simpler consistency. The data service is also the right place because it sees that two separate RPCs want the same message, which the database cannot tell.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Walk through what happens when thousands of members open a channel right after an <code>@everyone</code> post.</summary>
+
+Each client request hits the API, which holds the business logic. The API routes it by `channel_id` to one Rust data service instance. The first request starts one query for the message against the partition on ScyllaDB. Every identical request that arrives before it returns subscribes to the same in-flight task. When the database answers, the instance sends that one result to all waiting requests. Thousands of reads become one.
+
+</details>
+
+### 🏗️ Migration and Operations
+
+<details>
+<summary><strong>Q8 · Staff</strong> · Why could Discord not fix the Cassandra compaction backlog by running compaction harder?</summary>
+
+Compaction competes with live traffic for the same CPU and disk, so more compaction makes latency worse. The backlog is also a feedback loop. More uncompacted SSTables make reads slower, slower reads use more node resources, and that leaves less capacity for compaction. Engineers fell back on the manual "gossip dance": take a node out of service to compact, bring it back, let it replay missed writes, then repeat on the next node. That was operational toil, which is part of why they changed databases.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · Why did Discord ship the data services while Cassandra was still the primary store?</summary>
+
+The two changes were independent, so they could ship separately. Coalescing cut duplicate reads against hot partitions even on Cassandra, making latency incidents less frequent and keeping the cluster manageable. That bought the team time to finish testing and tuning ScyllaDB. Splitting the work also reduces risk, because each change can be judged on its own results. Together they took the cluster from 177 nodes to 72 and p99 reads from a range of 40 to 125 ms to a steady 15 ms.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · What failure modes would you worry about in the coalescing layer? The post does not cover this.</summary>
+
+This is design reasoning, not something the post describes. If a data service instance dies, consistent hashing remaps its channels to other instances and in-flight requests must be retried. If the shared query fails, every request waiting on it fails together, so callers need retries with some jitter. A single very hot channel still funnels all its traffic through one instance, so that instance's capacity becomes the limit. Coalescing bounds database reads per instance but does not shrink the request volume the instance itself must handle.
+
+</details>
 
 ## 📚 Related Concepts
 
