@@ -58,24 +58,21 @@ mindmap
 
 ## 🧒 Layman's Explanation
 
-System design is the art of **planning the city before you build it**. Anyone can throw up a single house using whatever materials are at hand and call it done. But when you need to house millions of people, the rules change completely. You need roads (networks) so people can move around, water and sewage systems (databases) to keep the place running, neighborhoods (sharding) so the load is spread out, zoning laws (load balancing) so traffic doesn't pile up in one spot, and emergency services (failover) for when things inevitably break. System design is figuring out all of this on paper before the first brick is laid.
+System design is **planning a city before you build it**. One house needs only what is at hand, but housing millions needs **roads** (networking), **neighborhoods** that split the load (sharding), a **corner shop** stocked with popular goods (caching) and a **book index** so nobody flips every page (indexing). You work all of this out on paper first. Every choice then trades off **consistency**, **latency** and **cost**, and you rarely get all three.
 
-Or think of it like **scaling a restaurant**. When you're cooking for 5 friends, you do everything yourself: shop, prep, cook, serve, wash dishes. It's fine. But to serve 5,000 customers a night, you need a kitchen brigade with dedicated stations (services), a host stand managing the door (load balancer), a reservation system so you remember who's coming (cache), and walk-in fridges with bulk storage (storage tiers). The food on the plate might be the same, but the entire operation behind it is unrecognizable.
+```mermaid
+flowchart TD
+    CITY["City plan<br/>(system design)"] --> ROADS["Roads<br/>(networking)"]
+    CITY --> HOODS["Neighborhoods<br/>(sharding)"]
+    CITY --> SHOP["Corner shop<br/>(caching)"]
+    CITY --> INDEX["Book index<br/>(indexing)"]
 
-Same with an **airport vs a single-runway field**. Both let planes land. But one handles two Cessnas a week and the other juggles 1,500 jumbo jets a day with air traffic control, terminals, baggage systems, and customs. Same goal, wildly different infrastructure. Traffic dictates architecture.
-
-Each core concept is one tool in the city planner's belt:
-
-- **Caching** = keep popular items at hand (like a chef keeping salt and pepper on the counter)
-- **Sharding** = split the workload across teams (one chef does appetizers, another does desserts)
-- **Indexing** = the index at the back of a textbook (skip flipping through every page)
-- **Networking** = the postal system (how messages travel between buildings)
-- **Locking** = the restroom occupied sign (one person inside at a time, please)
-- **Data modelling** = how you label your filing cabinet drawers (so future-you can actually find things)
-
-### When the analogy breaks down
-
-Real systems aren't restaurants or cities; they have to handle **all** of these concerns simultaneously, in real time, while users are actively using them. Every decision is a constant trade-off between **consistency** (is the data correct?), **latency** (is it fast?), and **cost** (can we afford it?). You almost never get all three. The job of a system designer is choosing which trade-offs to make, knowing why, and explaining them clearly.
+    style CITY fill:#EAF5FD
+    style ROADS fill:#FFF6C9
+    style HOODS fill:#DDF3EC
+    style SHOP fill:#DDF3EC
+    style INDEX fill:#FFF6C9
+```
 
 ---
 
@@ -1187,3 +1184,141 @@ graph TB
 - [Consistent Hashing Explained](https://www.hellointerview.com/learn/system-design/core-concepts/consistent-hashing)
 - [CAP Theorem in Practice](https://www.hellointerview.com/learn/system-design/core-concepts/cap-theorem)
 - [Performance Numbers Reference](https://www.hellointerview.com/learn/system-design/core-concepts/numbers-to-know)
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧱 APIs, Data Modeling and Indexing
+
+<details>
+<summary><strong>Q1 · Mid</strong> · How do you choose between REST, GraphQL and gRPC?</summary>
+
+**REST** is the default (the page says about 90% of interviews): well understood and works everywhere. Pick **GraphQL** when several client types, such as a mobile app and a web dashboard, need different fields and over-fetching or under-fetching is a pain. Pick **gRPC** for internal service-to-service calls where performance matters. It is binary over HTTP/2 and has limited browser support, so avoid it for public APIs. Do not spend long here. Sketch 4-5 endpoints in a couple of minutes and move on.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Normalized or denormalized schema: which do you start with?</summary>
+
+Start **normalized** in a relational model: no duplication, one source of truth and easy updates, at the price of joins and slower reads. Then denormalize specific hot paths only if you find a read-performance problem. Denormalizing gives fast reads with no joins, but data is duplicated, updates get complex and copies can become inconsistent. Do not propose denormalization up front without a clear reason.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · In DynamoDB you need "posts by user" and also "posts by hashtag". How do you model it?</summary>
+
+You design NoSQL around known queries. For "posts by user", use partition key `userId` and sort key `timestamp`, which gives a fast single-partition lookup but slow hashtag queries. For hashtags, partition by `hashtag` with a timestamp sort key. With several access patterns, add a **Global Secondary Index** or keep multiple tables. The catch is that you must know your queries up front, since new access patterns are hard to add later, and each extra copy of the data needs updating on write.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · When do you add an index, and what does it cost?</summary>
+
+Add one on the columns your frequent queries filter on, for example the email column for login lookups or `user_id` on an orders table. A **B-tree** index (the common type) handles exact lookups, ranges and sorted results. A **hash** index handles exact matches only. Without an index, finding one user among 10 million rows means scanning them all. The costs are extra storage, **slower writes** because every index must be updated, and maintenance. So add indexes freely on read-heavy tables and carefully on write-heavy ones.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Relational or NoSQL for an orders system versus a high-write activity feed? Defend the split.</summary>
+
+**Relational** (PostgreSQL, MySQL) suits orders, accounts and financial data: structured relationships, joins and ACID transactions with strong consistency. **NoSQL** (DynamoDB, MongoDB) suits rapidly changing data, high write throughput and massive scale, with a flexible schema and horizontal scaling, but no complex joins and usually eventual consistency. The mixed answer is fine, and the page does the same for an e-commerce system. The trade-off for NoSQL is that you must design around your queries up front.
+
+</details>
+
+### ⚡ Caching and Sharding
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Walk me through cache-aside and say what the speedup is.</summary>
+
+Read: check Redis, on a hit return it, on a miss query the database, store the result with a TTL, then return it. Write: update the database, then delete the cache key. A Redis hit is about 1ms and a database query about 20-50ms, so 20-50x faster. The risks are stale data between the write and the delete or expiry, and a stampede when a hot key expires. Mention the TTL as a backstop for staleness.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · What makes caching go wrong, and what should you not cache?</summary>
+
+Three challenges: **invalidation** (keeping data fresh, with immediate invalidation, short TTLs or write-through), **stampede and cache failure** (in-process fallback, circuit breakers, request coalescing) and **choosing what to cache** (profile first, cache hot paths). Do not cache everything. Cache data that is read often and rarely changes. If it changes on every request, a cache only adds latency and complexity. The trade-off is hit rate against memory cost.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · When should you shard? What do candidates get wrong?</summary>
+
+Consider sharding when you hit a limit: storage beyond a few TB, writes above about 10K TPS, or reads that replicas can no longer absorb. The biggest mistake is **sharding too early**. A well-tuned single database with read replicas goes much further than most candidates think, so first optimize queries, add indexes, add replicas and add caching. Sharding adds cost: cross-shard queries and transactions get hard and resharding is painful. Justify why one database will not work before you shard.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · How do you choose a shard key? Compare user_id, region, tenant_id and timestamp.</summary>
+
+Start from the most common query. **user_id**: fast user-scoped queries but slow global queries (Instagram style). **region**: low latency per region but cross-region queries are complex. **tenant_id**: ideal for B2B SaaS such as Slack but tenant sizes are uneven, so one huge tenant makes a hot shard. **timestamp**: good for time-based access but all current writes hit the newest shard, a hot spot. State the key and say which queries get fast and which get slow. That trade-off is what the interviewer is listening for.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · Name the problems sharding creates and how you would handle each.</summary>
+
+**Cross-shard transactions** are nearly impossible: draw shard boundaries so a transaction stays in one shard, and use sagas if you cannot. **Hot spots** from uneven distribution: choose the key carefully, monitor the distribution and watch for the celebrity problem. **Resharding** moves massive amounts of data: use consistent hashing, plan for growth and over-provision shards. **Cross-shard joins**: denormalize, join in the application and accept the limits. The recurring theme is that sharding trades query flexibility for scale.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · A multi-tenant SaaS needs sharding. Hash, range or directory-based?</summary>
+
+**Hash-based** gives an even distribution with no hot spots and fits most systems, but a range scan then touches every shard. **Range-based** (for example CompanyA on shard 1, CompanyB on shard 2) gives natural partitions and suits geographic or tenant splits, at the risk of hot spots. **Directory-based** uses a lookup table from key to shard, which is flexible (you can move a big tenant), but adds an extra dependency that every request must consult and that must stay available. For a SaaS with very uneven tenants, range or directory by tenant is the likely answer, while hash is the default otherwise.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · Why use consistent hashing for a cache cluster instead of `hash % N`?</summary>
+
+With `% N`, adding or removing one server changes the mapping of almost every key, about 90% when going from 10 servers, so the cache effectively goes cold and the database takes the load. With a **hash ring** (0 to 2^32, keys go clockwise to the next server), only about 10% of keys move. **Virtual nodes** (about 100 per server) keep the load even. In an interview a one-line mention is usually enough unless the interviewer asks how it works.
+
+</details>
+
+### 🌐 Distributed Systems and Numbers
+
+<details>
+<summary><strong>Q13 · Mid</strong> · Explain the CAP theorem. Why is it really a choice between C and A?</summary>
+
+The three properties are **Consistency** (all nodes see the same data), **Availability** (every request gets a response) and **Partition tolerance** (the system works when the network between nodes fails). Network partitions are unavoidable in a distributed system, so partition tolerance is not optional. During a partition you choose: a **CP** system returns an error rather than risk stale data, and an **AP** system answers with possibly stale data.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Senior</strong> · For an e-commerce system, which parts would you make consistent and which available?</summary>
+
+Mix models per component. **Product catalog** and **reviews** can be eventually consistent (AP), since stale descriptions or a delayed review do no harm, so a store like DynamoDB or Cassandra fits. **Inventory** and **order processing** should be strongly consistent (CP, for example Postgres with ACID transactions) to prevent overselling and lost orders. The rule of thumb is to ask "what happens if the data is stale?". Money, bookings and stock mean CP. Feeds and analytics mean AP, where being down is worse than being slightly stale.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Staff</strong> · The page labels MongoDB as CP and Cassandra and DynamoDB as AP. How far can you trust those labels?</summary>
+
+Treat them as simplified starting points. CAP only describes behavior **during a partition**, and many databases are tunable. Cassandra lets you pick a consistency level per request, and DynamoDB offers strongly consistent reads as an option, so one system can lean either way depending on configuration. So in an interview, state the behavior you need ("reads of inventory must be strongly consistent") and then name how the chosen database provides it, rather than reciting a label.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Mid</strong> · You expect 50,000 requests per second and one server handles about 5,000. How many servers?</summary>
+
+50,000 ÷ 5,000 gives 10 servers at exactly full load. That leaves no room, so add headroom for spikes and failures: the page deploys 15 servers, which is 50% headroom. Then monitor CPU, memory, latency and error rates. Do this math when a decision depends on it, such as an interviewer asking "how many servers do we need", not at the start.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Staff</strong> · 100M users post 10 times a year at 1KB each. Do you shard?</summary>
+
+That is 1B posts a year, so about 1TB a year and about 5TB over 5 years. A single Postgres handles a few TB easily, so storage alone does not force sharding yet, though 5TB is near the edge. Shard if you expect to grow to 50TB or more, have high write throughput, or need geographic distribution. Otherwise first use replicas, indexes and caching. Answer with the numbers, then say what would change your mind.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Senior</strong> · Using the latency numbers, why does a cache help, and why does geography matter?</summary>
+
+An in-process hit is about 0.01ms, a Redis GET in the same AZ is typically 1-2ms, and an indexed PostgreSQL read is typically 5-15ms, rising to 20-50ms when cold. So a cache saves roughly 5x to 50x. A cross-region network call costs 80-200ms, and the speed of light cannot be optimized away. So serve data from the user's region (replicas, CDN, regional cache) rather than just adding a faster cache in the wrong place.
+
+</details>

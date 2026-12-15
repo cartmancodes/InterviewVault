@@ -78,31 +78,18 @@ mindmap
 
 ## 🧒 Layman's Explanation
 
-Imagine you're cooking dinner. You don't run down to the basement pantry every single time you need salt — you keep the salt, pepper, and the five spices you actually use on the **kitchen counter**. The basement is your database (huge, organized, slow to reach). The counter is your cache (tiny, messy, instantly available). Caching is just that: keep the stuff you grab often within arm's reach.
+Think of cooking dinner. The **basement pantry** holds everything, but every trip down there is slow. So you keep the salt, pepper and olive oil you grab constantly on the **kitchen counter**. The pantry is your **database**: huge, but slow to reach. The counter is your **cache**: small, but instantly in reach. Caching is deciding what earns a spot on the counter. Counter space runs out, so you push back whatever you use least (**eviction**), and anything left out too long goes stale (**TTL** expiry).
 
+```mermaid
+flowchart LR
+    C["Cook<br/>(app server)"] -->|"grab first"| K["Kitchen counter<br/>(cache)"]
+    K -->|"not there"| P["Basement pantry<br/>(database)"]
+    P -->|"restock the counter"| K
+
+    style C fill:#EAF5FD
+    style K fill:#DDF3EC
+    style P fill:#FCE5EA
 ```
-  Basement Pantry  (Database)              Kitchen Counter  (Cache)
-  ┌──────────────┐                          ┌──────────────┐
-  │ 500 spices   │   ── slow trip ──▶       │ salt, pepper │
-  │ 200 sauces   │                          │ olive oil    │
-  │ flour, sugar │   ◀── fast grab ──       │ chili flakes │
-  └──────────────┘                          └──────────────┘
-```
-
-A second analogy: a **library's "recently returned" shelf**. Most libraries put hot books right behind the front desk. The next person who asks for *Atomic Habits* doesn't have to walk through five aisles — the librarian just turns around and grabs it. Same book, same building, dramatically less work. That's exactly what Redis does for your servers.
-
-A third one you live with daily: your **browser's bookmark bar and saved passwords**. You don't re-type `gmail.com` and re-enter credentials every morning — your browser caches them. Instant access for the things you do constantly, while everything else still lives in the giant, searchable history.
-
-The whole game of caching is deciding **what deserves a spot on the counter** and **how long it stays before getting tossed**.
-
-### When the analogy breaks down
-
-Real kitchens have problems caches inherit:
-
-- **Stale food** — that yogurt on the counter expired; the cached user profile still says the old email. This is **stale cache**.
-- **Rotting spices** — paprika loses flavor in 6 months whether you used it or not. That's why caches use **TTL (time-to-live) eviction** to auto-toss old entries.
-- **Counter is full** — you can't keep every spice out. Caches use **LRU/LFU** to decide what gets pushed back to the pantry.
-- **Two cooks, two counters** — if your spouse keeps a separate counter upstairs, you'll disagree on whether the salt is full. That's the **cache consistency** problem across multiple servers.
 
 ---
 
@@ -1591,6 +1578,162 @@ graph LR
 - LRU + TTL is the default eviction
 - Redis is the default cache
 - Always address invalidation strategy
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧱 Where and How to Cache
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Where can you put a cache, and which one is the default answer in an interview?</summary>
+
+Four places: **external** (Redis or Memcached), **CDN**, **client-side** and **in-process**. Default to an **external Redis cache**. It is shared by every app server, scales on its own and supports eviction policies. The costs are about 1ms of network latency and one more system to run, which must be redundant so it is not a single point of failure. Use a CDN for static media close to users (20-40ms from the edge against 250-300ms from the origin). Use in-process only for small, extremely hot values.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · The interviewer asks "should we add a cache here?" How do you decide?</summary>
+
+Find the bottleneck first, then justify the cache with numbers. Good triggers are a read-heavy path (10M+ reads a day), expensive queries (200ms+), database CPU above 80%, or a latency target under 10ms. With low traffic and simple, indexed queries, a cache only adds invalidation problems. Saying "the database is the bottleneck, so..." beats opening with "we'll add Redis".
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Walk me through **cache-aside** for reads and writes.</summary>
+
+On a **read**, the app checks the cache. On a hit it returns the value (about 1ms). On a miss it queries the database (about 50ms), stores the result with a TTL and returns it. On a **write**, the app updates the database, then deletes the cache key, so the next read fetches fresh data. It is the default because it is simple and caches only what is requested. The trade-offs are extra latency on a miss, possible stale data, and a thundering herd on popular keys.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Why is cache-aside the default over **read-through**?</summary>
+
+Both give the same read behavior. The difference is who talks to the database. In cache-aside the **application** does it and the cache is a plain store. In read-through the cache is a smart layer that fetches from the database itself, so the app only knows the cache. Read-through centralizes the logic but needs a specialized cache service and gives the app less control. That is why it shows up mostly in CDNs, and why you name cache-aside for application-level data.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · When would you choose **write-through** over cache-aside, and what does it cost?</summary>
+
+Choose it when reads must always return fresh data and you can tolerate slower writes. The cache layer writes to the cache and the database synchronously before acknowledging, so there are no stale reads after a write. The costs are slower writes (they wait for the database), a cache polluted with data nobody reads, and specialized infrastructure. It still has dual-write consistency issues, because two stores are updated and one write can fail. Cache-aside instead deletes the key and lets the next read refill it.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · What is **write-behind**, and where would you refuse to use it?</summary>
+
+The cache acknowledges the write immediately and flushes to the database in the background, often in batches. That gives very fast writes and less database write load. The risk is **data loss** if the cache crashes before the flush, plus eventual consistency and awkward error handling. Use it for analytics, metrics and log pipelines. Refuse it for critical data such as payments or orders, where an acknowledged write must not disappear.
+
+</details>
+
+### ♻️ Eviction, TTL and Freshness
+
+<details>
+<summary><strong>Q7 · Mid</strong> · Compare LRU, LFU, FIFO and TTL. Which is the usual default?</summary>
+
+**LRU** evicts the entry not accessed for the longest time and is the default (a linked list plus a hash map gives O(1) access and eviction). **LFU** evicts the lowest access count, which suits trending content, but new items start with low frequency and get evicted easily. **FIFO** evicts the oldest insert and ignores usage, so it is rarely used. **TTL** is not an eviction order but an expiry for freshness. In practice you combine **TTL + LRU**: expire old data, and evict the least recent when memory is full.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Pick an eviction policy and TTL for user profiles, the trending feed and session data. Justify them.</summary>
+
+Use LRU everywhere and vary the TTL by how fast the data changes and how wrong it may be. **User profiles**: about 10 minutes, since they are read on every page load but edited rarely, and you also delete the key on update. **Trending feed**: about 1 minute, because it is an expensive aggregation that only needs minute-level freshness. **Session data**: about 30 minutes. Static content can sit for around a day. A longer TTL raises the hit rate but widens the staleness window, and that is the trade-off to state.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · A user changes their profile photo but still sees the old one. Why, and how do you fix it?</summary>
+
+The database was updated but the cache still holds the old value until it is invalidated or expires. Fixes, in order of preference: **invalidate on write** (delete the key so the next read refetches), a **short TTL** that caps staleness (for example 60 seconds), or **accepting eventual consistency** for data like feeds and metrics. The choice is freshness against complexity and load. Invalidation is the most common because it is cheap and precise.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · Even with "update the DB, then delete the cache key", stale data can survive. How, and what do you do about it?</summary>
+
+There is a race. A reader misses, reads the old value from the database, then the writer updates the database and deletes the key, and finally the reader writes its old value into the cache. The stale entry now stays until the TTL runs out. Mitigations: keep a **TTL** as a backstop, use **lease tokens** so a fill that raced with an invalidation is rejected, or invalidate from the database's change log (Facebook's McSqueal reads the MySQL binlog). You still end up with bounded staleness, not strict consistency, so say that data needing strict freshness should not rely on a cache.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Mid</strong> · How do you design cache keys, and how do you handle a schema change?</summary>
+
+Use namespaced, readable keys such as `v2:user:123:profile`, so there are no collisions (`123` alone is ambiguous) and metrics can be grouped by entity type. Put a **version prefix** in the key. When the cached data's schema changes, bump the version. Old keys become unreachable and LRU evicts them, so you need no explicit invalidation sweep. The trade-off is a cold cache for that data right after the bump.
+
+</details>
+
+### ⚡ Failure and Scale Scenarios
+
+<details>
+<summary><strong>Q12 · Senior</strong> · A hugely popular key expires and 1,000 requests hit the database at once. What is this, and how do you stop it?</summary>
+
+It is a **cache stampede** (thundering herd). Options: **request coalescing** (single flight), where one request rebuilds the value and the rest wait for it; **cache warming**, refreshing popular keys before they expire; **probabilistic early expiration**, where requests randomly refresh the entry as the TTL nears its end; or a **long TTL with invalidation on writes**, so expiry is not the trigger. Coalescing is the usual first answer. The trade-off is that waiting requests see added latency while the rebuild runs.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · How does Facebook's **lease token** differ from an in-process single-flight lock?</summary>
+
+With a lease, the **cache itself** hands one client a lease token on a miss, meaning "you may fetch from the database". Other clients that miss the same key are told to wait and retry, then read the cached value. Because the cache coordinates, it works across all app servers. An in-process single-flight (Go's `singleflight`, Guava's `LoadingCache`) only collapses duplicates inside one process. With 50 app servers you can still send 50 database queries for one key. The lease costs extra cache logic and a wait path for clients.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Senior</strong> · After a deploy, a whole batch of keys expires in the same second and the database spikes. What went wrong?</summary>
+
+Every key got the same TTL, so they all expire together, a **cache avalanche**. Add **TTL jitter**: a random 10-20% on top of the base TTL, so a 600s TTL becomes 600-660s and misses spread out over time. It differs from a stampede, which is one hot key expiring, while an avalanche is many keys expiring together. Jitter costs a little extra staleness on some keys, which is almost always fine.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Senior</strong> · An attacker keeps requesting user IDs that do not exist. Every request misses the cache and hits the database. What do you do?</summary>
+
+This is **cache penetration**. Use **negative caching**: store a sentinel for "not found" with a short TTL (for example 60 seconds), so repeats are answered from the cache. Or put a **Bloom filter** in front, which cheaply answers "definitely does not exist" without a database query. A false-positive rate around 1% is acceptable, because a false positive only means one normal lookup. Keep the negative TTL short, since the entity may be created soon after.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Staff</strong> · One celebrity's profile key gets 1M requests/second and overloads a single Redis shard. How do you fix it?</summary>
+
+A **hot key** lives on one node, so adding nodes does not help. Options: **replicate the hot key** under several names (`user:x:1`, `user:x:2`, ...) and spread reads across them; add a small **in-process cache** on every app server so most reads never reach Redis; **rate-limit** abusive traffic; or push hot static content to a **CDN**. The cost is consistency. Every replica or local copy must be invalidated or expire quickly, so you accept a short staleness window for that key.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Staff</strong> · Redis restarts and the cache comes back empty during peak traffic. How do you avoid a meltdown?</summary>
+
+An empty cache means a 100% miss rate, and the database takes the full load. Options: **proactive warming**, a background job that preloads the hottest keys (for example the top 10,000 users from analytics) with a small sleep so it does not overwhelm the database; **snapshot restore** from an RDB snapshot, which is instant but only if it is compatible with the new code; or **lazy warming**, which is slowest because the first users pay database latency. Pair any of them with request coalescing and a circuit breaker. Warm before shifting traffic, not after.
+
+</details>
+
+### 📐 Estimation and Design
+
+<details>
+<summary><strong>Q18 · Mid</strong> · 10M daily active users each make 20 requests a day. Estimate the database load and what a cache changes.</summary>
+
+That is 200M reads a day, roughly 2,300 reads per second on average (200M ÷ 86,400), and peak will be higher. Even indexed, queries cost 20-50ms each. A cache hit costs under 2ms. At the page's target hit rate of 90% or more, the database sees about a tenth of the reads, roughly 230 per second on average. Say that the average hides peaks, so you size for peak. Then name what to cache, such as profiles that are read constantly but edited rarely.
+
+</details>
+
+<details>
+<summary><strong>Q19 · Staff</strong> · Your Redis cluster goes down entirely. What happens, and how should the design have prepared for it?</summary>
+
+Reads fall through to the database. If the hit rate was around 90%, the database suddenly takes about 10x its normal read load, which can topple it. Preparation: run Redis **redundantly** (it is a single point of failure otherwise), keep an **in-process L1 cache** for the hottest keys (Netflix's L1 absorbs 90%+ of reads), use **circuit breakers** and request coalescing so the fallback does not stampede, and be ready to shed load. The trade-off is more layers to keep consistent.
+
+</details>
+
+<details>
+<summary><strong>Q20 · Staff</strong> · Design a two-tier (L1 + L2) cache. What are the trade-offs?</summary>
+
+L1 is an in-process cache in each app server: small (for example 10K entries), about 0.01ms, with a short TTL (30 seconds in the page's example). L2 is a shared Redis cluster with millions of entries at about 1ms and a longer TTL (10 minutes). A miss in both goes to the database (about 50ms). On an L2 hit, populate L1. Together they serve about 99% of reads, so the database sees under 1%. The cost is consistency: each server has its own L1, so an invalidation that only deletes the Redis key can leave stale values in L1 for up to its TTL. Keep L1 TTLs short for that reason.
+
+</details>
+
+---
 
 ---
 
