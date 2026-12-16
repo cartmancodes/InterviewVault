@@ -548,7 +548,7 @@ Use **sliding window counter** when fairness across the window boundary matters,
 ### ⚛️ Atomicity and Consistency
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Why is `HMGET` then `MULTI/EXEC` a broken way to implement a token bucket, and what is the fix?</summary>
+<summary><strong>Q7 · Senior</strong> · Why is <code>HMGET</code> then <code>MULTI/EXEC</code> a broken way to implement a token bucket, and what is the fix?</summary>
 
 The read happens outside the transaction, which is a **TOCTOU race**. Two gateways can both read "1 token left", both compute allow, and both write 0, so two requests passed on one token. `MULTI/EXEC` only stops interleaving of the writes. The fix is a **Lua script**, which Redis runs atomically and single-threaded, so refill, check, decrement and `EXPIRE` happen as one indivisible step. For a plain fixed-window counter, use `INCR` and check its returned value, not a prior `GET`.
 

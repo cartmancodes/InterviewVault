@@ -1407,7 +1407,7 @@ Queries filtering on `A`, on `A, B` or on `A, B, C` (the **leftmost prefix**), b
 </details>
 
 <details>
-<summary><strong>Q6 · Mid</strong> · There is an index on the column you filter by, yet `EXPLAIN` shows a sequential scan. What are the likely reasons?</summary>
+<summary><strong>Q6 · Mid</strong> · There is an index on the column you filter by, yet <code>EXPLAIN</code> shows a sequential scan. What are the likely reasons?</summary>
 
 The query wraps the column in a function (`LOWER(email)`) or casts it, so the raw index does not apply. The filter is not a leftmost prefix of a composite index, or it is a leading-wildcard `LIKE '%son'`. The table is small, or the filter matches a large share of rows (a **low-cardinality** column like a boolean), so the planner correctly judges a scan cheaper than many random index lookups. Or the statistics are stale, which `ANALYZE` fixes.
 
@@ -1458,14 +1458,14 @@ User by email: **B-Tree** (equality plus sorting). Session store: **hash** (exac
 ### 🧩 Composite, Covering and Production Practice
 
 <details>
-<summary><strong>Q13 · Senior</strong> · Design the index for "a user's recent posts" (`WHERE user_id = ? ORDER BY created_at DESC`).</summary>
+<summary><strong>Q13 · Senior</strong> · Design the index for "a user's recent posts" (<code>WHERE user_id = ? ORDER BY created_at DESC</code>).</summary>
 
 Create a composite B-Tree index on `(user_id, created_at)`. The first column narrows to one user's rows and the second keeps them sorted by time, so the database reads the newest rows directly. Two single-column indexes would not give that combined filter and ordering in one lookup. Start from the API endpoint's access pattern, then pick the index.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Senior</strong> · Your query uses `WHERE LOWER(email) = 'alice@example.com'` but is doing a sequential scan despite an index on `email`. Why, and what's the fix?</summary>
+<summary><strong>Q14 · Senior</strong> · Your query uses <code>WHERE LOWER(email) = 'alice@example.com'</code> but is doing a sequential scan despite an index on <code>email</code>. Why, and what's the fix?</summary>
 
 The index is on the raw column, so a query on `LOWER(email)` cannot use it. Create a **functional (expression) index**: `CREATE INDEX ... ON users(LOWER(email))`. The same technique covers date truncation and JSON fields such as `metadata->>'order_type'`.
 
@@ -1507,7 +1507,7 @@ A full scan grows linearly with the table, while an index lookup stays at a few 
 </details>
 
 <details>
-<summary><strong>Q20 · Staff</strong> · `SELECT email, name FROM users WHERE user_id = ?` is your hottest query. Would you make a covering index, and what does it cost?</summary>
+<summary><strong>Q20 · Staff</strong> · <code>SELECT email, name FROM users WHERE user_id = ?</code> is your hottest query. Would you make a covering index, and what does it cost?</summary>
 
 A **covering index** holds every column the query needs, so the database can answer with an **index-only scan** and skip the table fetch. In PostgreSQL 11+, write `CREATE INDEX ... ON users(user_id) INCLUDE (email, name)` so the extra columns ride in the leaf without affecting sort order. In PostgreSQL the table is still visited for pages not yet marked all-visible by vacuum, so the gain is largest on tables that change slowly. The price is a larger index and slower writes, so use it for hot read paths, not on write-heavy tables or rarely run queries.
 

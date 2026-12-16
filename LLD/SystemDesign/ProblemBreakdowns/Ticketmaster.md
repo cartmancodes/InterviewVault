@@ -534,7 +534,7 @@ A user can reach the payment page and type card details, then learn the ticket w
 ### 🔒 Reservations and Concurrency
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Why is holding a `SELECT FOR UPDATE` lock during checkout a bad idea?</summary>
+<summary><strong>Q5 · Senior</strong> · Why is holding a <code>SELECT FOR UPDATE</code> lock during checkout a bad idea?</summary>
 
 Database locks are meant for single, near-instant transactions. Holding one open for minutes strains database resources and raises the risk of lock contention and deadlocks. Releasing also depends on the user finishing or on session timeouts, so an abandoned checkout can leave a ticket locked indefinitely.
 
@@ -585,7 +585,7 @@ SSE pushes seat changes to keep the map fresh, but for a hugely popular event th
 </details>
 
 <details>
-<summary><strong>Q12 · Senior</strong> · Search with `LIKE '%Taylor%'` is too slow. How do you meet the 500ms target?</summary>
+<summary><strong>Q12 · Senior</strong> · Search with <code>LIKE '%Taylor%'</code> is too slow. How do you meet the 500ms target?</summary>
 
 The leading wildcard forces a full table scan. Progress through indexes on frequently searched columns, query tuning, then database full-text indexes (tsvector with GIN in PostgreSQL). The last step is Elasticsearch, kept in sync from PostgreSQL by change data capture, which also gives fuzzy matching for typos. The costs are slower writes and more storage for indexes, and the extra infrastructure and sync complexity of Elasticsearch.
 

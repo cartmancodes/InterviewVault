@@ -686,7 +686,7 @@ A user on a cell boundary would otherwise miss a business 1 meter away in the ne
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Compare a B-tree bounding box, a geohash index, PostGIS and Elasticsearch `geo_point`. What do you recommend?</summary>
+<summary><strong>Q4 · Senior</strong> · Compare a B-tree bounding box, a geohash index, PostGIS and Elasticsearch <code>geo_point</code>. What do you recommend?</summary>
 
 A B-tree box has poor composite selectivity and still needs a Haversine post-filter. A geohash string index works in any SQL or KV store and doubles as a cache key, but cells are rectangular and neighbors are manual. PostGIS GiST is a true 2D index that handles the sphere, poles and antimeridian but needs the extension. Elasticsearch combines geo, text and facets in one query but must be kept in sync. Recommend PostGIS as the source of truth for exact distance, Elasticsearch as the read-optimized search index, and geohash as the Redis cache key for hot results.
 
@@ -695,7 +695,7 @@ A B-tree box has poor composite selectivity and still needs a Haversine post-fil
 ### ⭐ Reviews and Ratings
 
 <details>
-<summary><strong>Q5 · Mid</strong> · How do you keep `avg_rating` correct without recomputing it for every request?</summary>
+<summary><strong>Q5 · Mid</strong> · How do you keep <code>avg_rating</code> correct without recomputing it for every request?</summary>
 
 Store `sum_stars` and `review_count` as integers on the Business row and update them incrementally on insert, edit and delete. Compute `avg_rating = sum_stars / review_count` on read or when indexing. Never store a floating-point running average, because drift accumulates with many updates.
 

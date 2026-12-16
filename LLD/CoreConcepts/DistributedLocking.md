@@ -732,7 +732,7 @@ Acquire with a single `SET lock:{resource} <token> NX PX 30000`. `NX` sets the k
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · A teammate acquires the lock with `SETNX` and then calls `EXPIRE` as a second command. What can go wrong?</summary>
+<summary><strong>Q3 · Mid</strong> · A teammate acquires the lock with <code>SETNX</code> and then calls <code>EXPIRE</code> as a second command. What can go wrong?</summary>
 
 The two commands are not atomic. If the process crashes, or the connection drops, after `SETNX` succeeds but before `EXPIRE` runs, the key exists with **no TTL**, and nobody can ever acquire the lock again until someone deletes it by hand. Use the single atomic `SET key token NX PX ttl` instead. The same reasoning applies to release: checking the token and deleting must happen together in a Lua script, or an expired holder can delete a lock that now belongs to someone else.
 

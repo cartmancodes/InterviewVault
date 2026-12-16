@@ -1085,7 +1085,7 @@ graph TB
 ### 🧱 How the Ring Works
 
 <details>
-<summary><strong>Q1 · Mid</strong> · Why does `hash(key) % N` break down when the number of servers changes?</summary>
+<summary><strong>Q1 · Mid</strong> · Why does <code>hash(key) % N</code> break down when the number of servers changes?</summary>
 
 The server for a key depends on N itself, so changing N changes the answer for most keys and most data must be moved. Removing a server does the same. A key keeps its server only if `h % N` equals `h % (N+1)`, so about N/(N+1) of keys move when you add one server: roughly 75% going from 3 to 4 servers and roughly 90% going from 10 to 11. The result is a flood of data movement and, for a cache, a flood of misses.
 

@@ -501,7 +501,7 @@ It verifies the signed impression ID, drops duplicates, publishes the click to K
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Why not just `INSERT` every click into Postgres and run `GROUP BY` for the dashboard?</summary>
+<summary><strong>Q3 · Mid</strong> · Why not just <code>INSERT</code> every click into Postgres and run <code>GROUP BY</code> for the dashboard?</summary>
 
 That is the right Stage 1 design for 0 to 100 clicks/sec. It breaks because every click is a durable WAL write and the aggregation queries scan the hot tail of the same table. Reads and writes fight over one disk, and the primary starts to lag at a few hundred writes/sec. The fix is a buffer in front (queue plus batch inserts), then a stream processor writing pre-aggregated rows into an **OLAP store**.
 
@@ -538,7 +538,7 @@ Keeping every impression ID forever means unbounded storage. Keys are written on
 </details>
 
 <details>
-<summary><strong>Q8 · Staff</strong> · In the sequence, Redis `SET NX` happens before the Kafka write. What goes wrong if the Kafka write then fails?</summary>
+<summary><strong>Q8 · Staff</strong> · In the sequence, Redis <code>SET NX</code> happens before the Kafka write. What goes wrong if the Kafka write then fails?</summary>
 
 The key is already set, so if the system relied on the client retrying, that retry would look like a duplicate and the click would be lost. The page avoids this by having the click service itself write to a local WAL and retry the Kafka publish, so the retry does not go back through the dedup check. An alternative is to delete the key when the publish fails. A crash between the two steps can still strand the key, so some designs publish first and treat Redis only as a fast filter, with the exact dedup done downstream by impression ID. The rule is that the dedup marker must never outlive a failed durable write.
 

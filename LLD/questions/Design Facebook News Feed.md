@@ -802,7 +802,7 @@ Fan-out on read: O(1) writes, O(followees) scatter-gather reads, always fresh. F
 </details>
 
 <details>
-<summary><strong>Q8 · Staff</strong> · Why shard the fan-out workers by `authorId` and not `followerId`?</summary>
+<summary><strong>Q8 · Staff</strong> · Why shard the fan-out workers by <code>authorId</code> and not <code>followerId</code>?</summary>
 
 If sharded by `followerId`, a celebrity's 100M follower updates would be spread across every shard at once, which spreads the load but makes queue depth unpredictable. Sharding by `authorId` contains one author's fan-out to a specific shard, so it is predictable and isolatable and does not interfere with others posting at the same time. Also note that queue depth alone is a misleading health signal, since one message can mean 1K or 100M writes.
 

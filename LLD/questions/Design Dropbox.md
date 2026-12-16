@@ -702,7 +702,7 @@ The client chunks the file and hashes each chunk and the whole file. S3 requires
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Why does the server call `ListParts` when the client already reports the ETag?</summary>
+<summary><strong>Q5 · Senior</strong> · Why does the server call <code>ListParts</code> when the client already reports the ETag?</summary>
 
 The client report is only a hint. The server compares the ETag S3 reports for that part with the one the client claimed. A client faking a chunk-complete cannot produce a valid ETag without uploading the bytes, and it gives an authoritative, server-verified progress count. It does not catch corruption in transit, because the ETag describes the bytes S3 received. For that, the client sends a `Content-MD5` or checksum header with each part, which S3 verifies on receipt.
 

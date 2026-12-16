@@ -489,7 +489,7 @@ The URL stays in the queue until the HTML is confirmed stored in blob storage. W
 ### 🤝 Politeness
 
 <details>
-<summary><strong>Q8 · Senior</strong> · How do you enforce `robots.txt` and crawl delay across many crawlers?</summary>
+<summary><strong>Q8 · Senior</strong> · How do you enforce <code>robots.txt</code> and crawl delay across many crawlers?</summary>
 
 Fetch and store each domain's `robots.txt` in the Metadata DB. When a URL is pulled, check `Disallow` and, if disallowed, ack the message and move on. For `Crawl-delay`, a Domain table holds the last crawl time, and if the delay has not passed, the crawler extends the message's visibility with `ChangeMessageVisibility`. Two crawlers could read a stale last-crawl time, so take an atomic per-domain lock first, for example Redis `SET` with `NX` and a TTL matching the delay. Note that `Crawl-delay` is non-standard and Googlebot ignores it, but honoring it is good etiquette.
 

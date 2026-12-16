@@ -1458,7 +1458,7 @@ It needs **high cardinality**, even distribution of both data and traffic, and a
 </details>
 
 <details>
-<summary><strong>Q4 · Mid</strong> · Why is `created_at` a bad shard key for a growing table?</summary>
+<summary><strong>Q4 · Mid</strong> · Why is <code>created_at</code> a bad shard key for a growing table?</summary>
 
 With range-style sharding by time, all new writes go to the latest shard, so that shard becomes a hot spot while older shards sit nearly idle. Write throughput is then that of one machine, which defeats the purpose of sharding. The page suggests hashing or a compound key instead. The trade-off is that time-range scans then touch several shards.
 
@@ -1486,7 +1486,7 @@ Look at the dominant access pattern: loading feeds, posts and followers, all sco
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · Why is `hash(key) % N` a problem when you add a shard, and how do you fix it?</summary>
+<summary><strong>Q8 · Senior</strong> · Why is <code>hash(key) % N</code> a problem when you add a shard, and how do you fix it?</summary>
 
 Changing N changes the result for most keys, so a large share of data must move (the page cites about 90%). **Consistent hashing** moves only about 1/N of the data. In practice many systems **over-shard**: create many more logical shards than machines (for example 256 logical shards on 4 machines) and add a machine by reassigning some logical shards. The routing table changes, though the data of the reassigned shards still has to be copied.
 
@@ -1502,7 +1502,7 @@ First **isolate** the hot key: route VIP users to dedicated shards so they stop 
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · Discord shards messages by `channel_id`. Why, and what breaks?</summary>
+<summary><strong>Q10 · Senior</strong> · Discord shards messages by <code>channel_id</code>. Why, and what breaks?</summary>
 
 Messages are partitioned by `channel_id` with a time-ordered `message_id` as the clustering key, so the common query, the last 50 messages in a channel, hits one partition already sorted by time. In Discord's real schema the partition key is `channel_id` plus a **time bucket** (about 10 days), so a busy channel's partition cannot grow forever. The weakness is huge channels, such as ones with 50K+ members, which create hot partitions. The page lists an in-process cache on gateway servers and dedicated Cassandra nodes for the largest guilds as the mitigations.
 
@@ -1553,7 +1553,7 @@ Best is to **avoid cross-shard transactions** by keeping related data on one sha
 </details>
 
 <details>
-<summary><strong>Q17 · Staff</strong> · Orders are sharded by `user_id`, but support needs to look up an order by `order_id`. What do you do?</summary>
+<summary><strong>Q17 · Staff</strong> · Orders are sharded by <code>user_id</code>, but support needs to look up an order by <code>order_id</code>. What do you do?</summary>
 
 Without the user, you would have to query every shard. Options: embed the shard in the ID so it can be decoded, as Instagram does. Or keep a **lookup table** from order to shard, accepting the directory's extra hop and availability concerns. Or denormalize an index onto a smaller, separately sharded table. Choosing the order key up front is best, since cross-shard foreign keys also lose referential integrity and must be enforced in the application.
 

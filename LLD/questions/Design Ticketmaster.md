@@ -601,7 +601,7 @@ Generate one **idempotency key** client-side when checkout begins and send it wi
 ### 🔒 Preventing Double-Booking
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Why is `SELECT FOR UPDATE` the wrong answer for a hot on-sale?</summary>
+<summary><strong>Q4 · Senior</strong> · Why is <code>SELECT FOR UPDATE</code> the wrong answer for a hot on-sale?</summary>
 
 It holds a pessimistic row lock for the whole 2 to 10 minute human payment window. At 500K concurrent checkouts the Postgres connection pool exhausts within seconds, and head-of-line blocking spreads to unrelated rows on the same page. It is correct for 100 users and fails at scale. Hold seats in Redis and write Postgres only on confirmed payment.
 

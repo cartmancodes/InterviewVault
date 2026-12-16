@@ -588,7 +588,7 @@ Price fanout under about 200 ms at p95, strong consistency on balances and posit
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · A mobile client retries `POST /orders` after a timeout. How do you make sure the order is not placed twice?</summary>
+<summary><strong>Q3 · Mid</strong> · A mobile client retries <code>POST /orders</code> after a timeout. How do you make sure the order is not placed twice?</summary>
 
 The client generates a UUID `clientOrderId` and sends it on every retry (also as the `Idempotency-Key` header). The Order Service stores it under a unique constraint in Postgres, so a retry's insert hits the constraint and the service returns the order that already exists instead of creating a second one. The trade-off is that the client must persist the ID across retries, otherwise a fresh ID defeats the protection.
 
@@ -611,7 +611,7 @@ Use the **outbox pattern**. In the same Postgres transaction, write the order ro
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · A user cancels an order that is in `PendingNew`. What do you do?</summary>
+<summary><strong>Q6 · Senior</strong> · A user cancels an order that is in <code>PendingNew</code>. What do you do?</summary>
 
 `PendingNew` means the FIX `NewOrderSingle` has been sent but the exchange has not acknowledged it, so the exchange does not know the order exists. Sending an `OrderCancelRequest` now would target an unknown order. Queue the cancel locally and flush it as soon as the ack moves the order to `Accepted`. If the exchange rejects the order instead, the cancel becomes moot. This is why the internal state machine must track every exchange state, not just "pending" and "done".
 

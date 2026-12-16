@@ -903,7 +903,7 @@ Start with PostgreSQL alone. **GIN** indexes give full-text search (`tsvector`) 
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · The profile page runs `WHERE user_id = ? ORDER BY created_at DESC` and selects only title and created_at. How would you make it fast?</summary>
+<summary><strong>Q3 · Senior</strong> · The profile page runs <code>WHERE user_id = ? ORDER BY created_at DESC</code> and selects only title and created_at. How would you make it fast?</summary>
 
 Add an index that serves both the filter and the ordering, for example on `(user_id, created_at)`, so rows come back already sorted. To skip the table fetch, make it a **covering index** by adding `INCLUDE (title)`, so the whole query is answered from the index. The trade-off is a bigger index and slightly slower writes.
 

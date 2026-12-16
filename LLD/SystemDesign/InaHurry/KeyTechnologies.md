@@ -357,7 +357,7 @@ In **blob storage** such as S3, with metadata in a core database. Storing large 
 </details>
 
 <details>
-<summary><strong>Q4 · Mid</strong> · Why is `LIKE '%term%'` a bad way to do full-text search, and what do you use instead?</summary>
+<summary><strong>Q4 · Mid</strong> · Why is <code>LIKE '%term%'</code> a bad way to do full-text search, and what do you use instead?</summary>
 
 It forces a **full table scan**, testing every record against the predicate with no index. A search-optimized database such as **Elasticsearch** builds an **inverted index** mapping words to the documents containing them, plus tokenization, stemming, and optional fuzzy search. A lighter option is the full-text support in your existing database, such as Postgres GIN indexes, which reduces the footprint of your design. It scales like other databases, by adding nodes and sharding.
 

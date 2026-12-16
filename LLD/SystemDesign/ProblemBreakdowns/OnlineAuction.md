@@ -571,7 +571,7 @@ Answer the question below to find your gaps.
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Why keep a bids table instead of just a `maxBidPrice` field on the auction?</summary>
+<summary><strong>Q2 · Mid</strong> · Why keep a bids table instead of just a <code>maxBidPrice</code> field on the auction?</summary>
 
 Overwriting the max destroys history. You cannot audit the bidding, investigate a dispute when a user claims their bid was not recorded, or analyze behavior. The auction row can still hold the current max for fast checks, as long as every bid is also stored.
 
@@ -594,7 +594,7 @@ With a max of $10, User A bids $100 and User B bids $20. If B reads the stale $1
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Why is `SELECT ... FOR UPDATE` on the bids rows a poor solution?</summary>
+<summary><strong>Q5 · Senior</strong> · Why is <code>SELECT ... FOR UPDATE</code> on the bids rows a poor solution?</summary>
 
 It locks existing rows but does not block other transactions from inserting new bids for the same auction, so the race remains unless you add something like an advisory lock. It also locks more rows as bids accumulate, and serializes bid processing, causing latency and timeouts. Lock as few rows for as short a time as possible.
 
@@ -631,7 +631,7 @@ Put bids in a durable queue, Kafka, as early as possible. Once Kafka acknowledge
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · Why partition the Kafka topic by `auctionId`?</summary>
+<summary><strong>Q10 · Senior</strong> · Why partition the Kafka topic by <code>auctionId</code>?</summary>
 
 Kafka orders messages within a partition, so all bids for one auction are processed in the order received, which matters when two users bid the same amount (the first wins). Different auctions still process in parallel across partitions and consumers.
 

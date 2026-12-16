@@ -616,7 +616,7 @@ Add an enforcement step in the ingestion service before the Kafka publish. A **p
 </details>
 
 <details>
-<summary><strong>Q14 · Senior</strong> · How would you size the cardinality risk of a metric like `http_requests{host, region, endpoint, status_code, method}`?</summary>
+<summary><strong>Q14 · Senior</strong> · How would you size the cardinality risk of a metric like <code>http_requests{host, region, endpoint, status_code, method}</code>?</summary>
 
 Multiply the label value counts: 1,000 hosts times 5 regions, 200 endpoints, 10 status codes and 5 methods is up to 50 million series in theory. In practice fewer exist, but it grows fast and unpredictably, hurting write performance and memory and making large aggregations slow. That is why you allowlist labels and cap series per metric.
 

@@ -339,7 +339,7 @@ Functionally: query item availability deliverable within 1 hour by location (the
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Why separate `Item` from `Inventory`?</summary>
+<summary><strong>Q2 · Mid</strong> · Why separate <code>Item</code> from <code>Inventory</code>?</summary>
 
 `Item` is the catalog type customers see (Cheetos). `Inventory` is a physical instance at a specific DC. Think class versus instance. Availability sums `Inventory` for an `Item` across the DCs near the user, and an order reserves actual `Inventory` rows.
 

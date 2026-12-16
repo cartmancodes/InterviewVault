@@ -484,7 +484,7 @@ Operations are `SET`, `GET` and `DELETE`, with per-key TTL and LRU eviction. The
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Why not shard with `hash(key) % N`?</summary>
+<summary><strong>Q2 · Mid</strong> · Why not shard with <code>hash(key) % N</code>?</summary>
 
 When `N` changes, nearly every key maps to a different node. At 1 TB that means hours of rewarming and a thundering herd on the origin. **Consistent hashing** places nodes and keys on a ring, and a key belongs to the nearest node clockwise. Adding or removing a node moves only about `1/N` of the keys.
 

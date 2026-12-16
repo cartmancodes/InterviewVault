@@ -602,7 +602,7 @@ First it picks the partitions overlapping the time range. Then it looks up `regi
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · An engineer adds `user_id` as a tag with 10 million users. What happens and what do you do?</summary>
+<summary><strong>Q12 · Staff</strong> · An engineer adds <code>user_id</code> as a tag with 10 million users. What happens and what do you do?</summary>
 
 **Cardinality** explodes. A series exists for every unique tag combination, so 1,000 hosts and 50 metrics is 50,000 series, but adding 10 million users makes up to about 500 billion potential series. The engine keeps an in-memory index of all series, so memory runs out and queries slow down. Store user_id as a field instead, which means you can write it but not filter by it cheaply, or keep per-user analysis in a different system better suited to it.
 

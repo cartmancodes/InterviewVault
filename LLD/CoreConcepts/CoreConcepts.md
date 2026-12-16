@@ -1259,7 +1259,7 @@ Start from the most common query. **user_id**: fast user-scoped queries but slow
 </details>
 
 <details>
-<summary><strong>Q12 · Senior</strong> · Why use consistent hashing for a cache cluster instead of `hash % N`?</summary>
+<summary><strong>Q12 · Senior</strong> · Why use consistent hashing for a cache cluster instead of <code>hash % N</code>?</summary>
 
 With `% N`, adding or removing one server changes the mapping of almost every key, about 90% when going from 10 servers, so the cache effectively goes cold and the database takes the load. With a **hash ring** (0 to 2^32, keys go clockwise to the next server), only about 10% of keys move. **Virtual nodes** (about 100 per server) keep the load even. In an interview a one-line mention is usually enough unless the interviewer asks how it works.
 

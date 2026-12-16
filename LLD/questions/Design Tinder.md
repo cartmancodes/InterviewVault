@@ -637,7 +637,7 @@ With 20M DAU at about 100 swipes per user per day, that is roughly 2B swipes per
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Why does `GET /feed` read the distance filter from the profile and not from the query string?</summary>
+<summary><strong>Q3 · Mid</strong> · Why does <code>GET /feed</code> read the distance filter from the profile and not from the query string?</summary>
 
 The client must not be able to override the filter radius except through the profile update endpoint. The server also takes the `user_id` from the signed JWT and never trusts a user ID in the request body. This keeps preferences consistent with what the deck builder and cache invalidation use.
 

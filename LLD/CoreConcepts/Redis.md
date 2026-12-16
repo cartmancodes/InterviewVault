@@ -948,7 +948,7 @@ Data lives in **memory**, so reads and writes run at RAM speed, and command exec
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Why is `KEYS *` dangerous in production, and what do you use instead?</summary>
+<summary><strong>Q2 · Mid</strong> · Why is <code>KEYS *</code> dangerous in production, and what do you use instead?</summary>
 
 `KEYS` is O(N) over the whole keyspace and blocks the single thread, so on a 10M-key database it can freeze every client for seconds. Use **`SCAN`** (and `SSCAN`, `HSCAN`, `ZSCAN`), which iterate with a cursor in small steps. The same applies to `SMEMBERS` and `HGETALL` on huge collections and `LRANGE key 0 -1` on a giant list.
 
@@ -1036,7 +1036,7 @@ Use a **token bucket** stored in a hash holding the token count and last-update 
 </details>
 
 <details>
-<summary><strong>Q14 · Mid</strong> · When Redis hits `maxmemory`, what happens, and which eviction policy would you choose for a cache?</summary>
+<summary><strong>Q14 · Mid</strong> · When Redis hits <code>maxmemory</code>, what happens, and which eviction policy would you choose for a cache?</summary>
 
 Redis must evict or refuse writes, depending on `maxmemory-policy`. For a general cache use **`allkeys-lru`**, or **`allkeys-lfu`** when access is skewed with a long tail. Use `volatile-lru` for mixed data where only some keys have TTLs, and `noeviction` for critical data, which rejects writes with an OOM error. LRU is approximate: Redis samples 5 keys by default and evicts the worst, and more samples gives better accuracy at more CPU.
 

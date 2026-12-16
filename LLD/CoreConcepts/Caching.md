@@ -1602,28 +1602,28 @@ Find the bottleneck first, then justify the cache with numbers. Good triggers ar
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Walk me through **cache-aside** for reads and writes.</summary>
+<summary><strong>Q3 · Mid</strong> · Walk me through <strong>cache-aside</strong> for reads and writes.</summary>
 
 On a **read**, the app checks the cache. On a hit it returns the value (about 1ms). On a miss it queries the database (about 50ms), stores the result with a TTL and returns it. On a **write**, the app updates the database, then deletes the cache key, so the next read fetches fresh data. It is the default because it is simple and caches only what is requested. The trade-offs are extra latency on a miss, possible stale data, and a thundering herd on popular keys.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Why is cache-aside the default over **read-through**?</summary>
+<summary><strong>Q4 · Senior</strong> · Why is cache-aside the default over <strong>read-through</strong>?</summary>
 
 Both give the same read behavior. The difference is who talks to the database. In cache-aside the **application** does it and the cache is a plain store. In read-through the cache is a smart layer that fetches from the database itself, so the app only knows the cache. Read-through centralizes the logic but needs a specialized cache service and gives the app less control. That is why it shows up mostly in CDNs, and why you name cache-aside for application-level data.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · When would you choose **write-through** over cache-aside, and what does it cost?</summary>
+<summary><strong>Q5 · Senior</strong> · When would you choose <strong>write-through</strong> over cache-aside, and what does it cost?</summary>
 
 Choose it when reads must always return fresh data and you can tolerate slower writes. The cache layer writes to the cache and the database synchronously before acknowledging, so a read after a successful write normally sees the new value. The costs are slower writes (they wait for the database), a cache polluted with data nobody reads, and specialized infrastructure. It still has dual-write consistency issues, because two stores are updated and one write can fail. Cache-aside instead deletes the key and lets the next read refill it.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · What is **write-behind**, and where would you refuse to use it?</summary>
+<summary><strong>Q6 · Senior</strong> · What is <strong>write-behind</strong>, and where would you refuse to use it?</summary>
 
 The cache acknowledges the write immediately and flushes to the database in the background, often in batches. That gives very fast writes and less database write load. The risk is **data loss** if the cache crashes before the flush, plus eventual consistency and awkward error handling. Use it for analytics, metrics and log pipelines. Refuse it for critical data such as payments or orders, where an acknowledged write must not disappear.
 
@@ -1676,7 +1676,7 @@ It is a **cache stampede** (thundering herd). Options: **request coalescing** (s
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · How does Facebook's **lease token** differ from an in-process single-flight lock?</summary>
+<summary><strong>Q13 · Staff</strong> · How does Facebook's <strong>lease token</strong> differ from an in-process single-flight lock?</summary>
 
 With a lease, the **cache itself** hands one client a lease token on a miss, meaning "you may fetch from the database". Other clients that miss the same key are told to wait and retry, then read the cached value. Because the cache coordinates, it works across all app servers. An in-process single-flight (Go's `singleflight`, Guava's `LoadingCache`) only collapses duplicates inside one process. With 50 app servers you can still send 50 database queries for one key. The lease costs extra cache logic and a wait path for clients.
 

@@ -697,7 +697,7 @@ High security, durability and auditability (no transaction data lost), transacti
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Why does the merchant poll `GET /payment-intents/{id}` and what is the better alternative?</summary>
+<summary><strong>Q3 · Mid</strong> · Why does the merchant poll <code>GET /payment-intents/{id}</code> and what is the better alternative?</summary>
 
 Polling is simple but wasteful and slow. **Webhooks** push status changes to the merchant's callback URL, which is how Stripe-style systems work. Webhooks are server-to-server, not WebSockets or SSE. Deliveries are signed, retried with exponential backoff (for example 5s, 25s, 125s up to about 1 hour), and merchants return 2xx to acknowledge.
 

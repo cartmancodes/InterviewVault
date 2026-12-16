@@ -539,7 +539,7 @@ If Alice sends 50 requests to Gateway A and 50 to Gateway B, each thinks she is 
 </details>
 
 <details>
-<summary><strong>Q6 · Staff</strong> · The Redis flow does `HMGET`, computes, then a `MULTI/EXEC` write. Where is the race, and how do you fix it?</summary>
+<summary><strong>Q6 · Staff</strong> · The Redis flow does <code>HMGET</code>, computes, then a <code>MULTI/EXEC</code> write. Where is the race, and how do you fix it?</summary>
 
 The read happens outside the transaction, so two gateways can both read the same token count, both decide to allow, and both write, letting 2 requests through on 1 token. `MULTI/EXEC` alone cannot read then conditionally write. The fix is a **Lua script** that reads state, refills by elapsed time, decides and updates atomically in one step. It is the same contention lesson: widen the atomic boundary to the whole read-modify-write.
 

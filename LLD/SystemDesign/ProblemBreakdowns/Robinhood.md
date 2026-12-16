@@ -425,7 +425,7 @@ We are not matching orders. We **proxy** an external exchange that places and ca
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What is the difference between a market order and a limit order, and why does the API send `priceInCents`?</summary>
+<summary><strong>Q2 · Mid</strong> · What is the difference between a market order and a limit order, and why does the API send <code>priceInCents</code>?</summary>
 
 A **market order** buys or sells immediately at the current price and only specifies a number of shares. A **limit order** specifies a target price and can sit on the exchange until it fills or the user cancels it. The API uses integer cents, not a decimal price, to avoid floating point errors, which matter most in a financial system.
 
@@ -478,7 +478,7 @@ A queue does protect the dispatcher and gives a metric to autoscale on. But duri
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · The order database is partitioned by `userId`. How does the trade processor find the order a trade belongs to?</summary>
+<summary><strong>Q9 · Senior</strong> · The order database is partitioned by <code>userId</code>. How does the trade processor find the order a trade belongs to?</summary>
 
 Partitioning by `userId` makes a user's reads and writes hit one node, but a trade only carries the exchange's `externalOrderId`. So a separate key-value store (for example RocksDB) maps `externalOrderId` to `(orderId, userId)`. The order service fills it after the synchronous exchange submission. The trade processor looks up the key, goes to the right shard, and updates the order. A miss means the trade is not ours.
 

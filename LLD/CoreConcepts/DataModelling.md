@@ -1341,14 +1341,14 @@ Foreign keys enforce referential integrity and prevent orphans, such as a post p
 </details>
 
 <details>
-<summary><strong>Q12 · Senior</strong> · Which indexes does `GET /users/{id}/posts?sort=recent` need?</summary>
+<summary><strong>Q12 · Senior</strong> · Which indexes does <code>GET /users/{id}/posts?sort=recent</code> need?</summary>
 
 A composite index on `posts(user_id, created_at)`. `user_id` filters to one user's posts and `created_at` provides the sort. A single index on `user_id` alone would find the rows but force a sort. Link each index to an endpoint, and avoid indexing columns no query uses.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Senior</strong> · You shard posts by `user_id`. What breaks, and how do you handle the home feed?</summary>
+<summary><strong>Q13 · Senior</strong> · You shard posts by <code>user_id</code>. What breaks, and how do you handle the home feed?</summary>
 
 A user's own content lives on one shard, but a feed merges posts from many followed users on different shards. That means several network calls and a merge and sort in the router, which is expensive. Avoid cross-shard queries on hot paths, for example by precomputing feeds into a cache (the CQRS read side). Say that the trade-off is more complexity and slightly stale feeds.
 
@@ -1385,7 +1385,7 @@ Use the **expand and contract** pattern. First add the column as nullable, which
 </details>
 
 <details>
-<summary><strong>Q18 · Staff</strong> · How do you keep a `like_count` column accurate and fast under heavy traffic?</summary>
+<summary><strong>Q18 · Staff</strong> · How do you keep a <code>like_count</code> column accurate and fast under heavy traffic?</summary>
 
 Counting rows on every page load is slow, so store the count on the post. Write the like to the `likes` table first as the source of truth, then increment the counter asynchronously, for example in Redis. A background job periodically syncs the counts to the database. Because the likes table is authoritative, a lost counter can be recomputed. The trade-off is that the count is eventually consistent, which the feed use case tolerates.
 

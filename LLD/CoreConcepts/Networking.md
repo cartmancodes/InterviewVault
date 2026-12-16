@@ -1446,7 +1446,7 @@ The page's default is **Layer 4**: WebSockets are long-lived TCP connections, th
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · You must send `/api/*`, `/web/*` and `/admin/*` to different server pools and terminate TLS at the edge. What do you use?</summary>
+<summary><strong>Q10 · Senior</strong> · You must send <code>/api/*</code>, <code>/web/*</code> and <code>/admin/*</code> to different server pools and terminate TLS at the edge. What do you use?</summary>
 
 Use a **Layer 7** load balancer. Path-based routing needs the balancer to decrypt and read each HTTP request, which an L4 balancer never does: it sees only IPs and ports (some L4 balancers can terminate TLS, but none can route by URL path). L7 also gives header and host routing, cookie affinity and richer health checks. The cost is that it inspects every request, so it is slower than L4.
 

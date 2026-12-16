@@ -474,14 +474,14 @@ Return the top K videos (K up to 1,000) for fixed tumbling windows of 1 hour, 1 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Why is `GROUP BY video_id ORDER BY count DESC LIMIT K` not an answer here?</summary>
+<summary><strong>Q2 · Mid</strong> · Why is <code>GROUP BY video_id ORDER BY count DESC LIMIT K</code> not an answer here?</summary>
 
 It scans and aggregates every event at read time, which cannot give tens of milliseconds over this write volume. The mature design is a streaming pipeline: client beacons into Kafka partitioned by `video_id`, a Flink job maintaining per-window counters, a materialized rollup store, and a Redis or CDN cache in front of reads. Work moves to write time so reads become a cheap lookup.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Why is `window` an enum in the API, and why cap K at 1,000?</summary>
+<summary><strong>Q3 · Mid</strong> · Why is <code>window</code> an enum in the API, and why cap K at 1,000?</summary>
 
 A fixed set of windows is what makes streaming pre-aggregation feasible, because the system knows in advance which counters to maintain. Arbitrary ranges would need raw-event scans. Capping K at 1,000 means no pagination is needed and the response is small enough for one payload. `generated_at` lets clients show "updated N seconds ago" and lets caches reason about staleness.
 

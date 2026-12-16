@@ -500,7 +500,7 @@ Add a **global secondary index** on `Executions` with `user_id` as partition key
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · Why is `time_bucket` the partition key of `Executions`, and what goes wrong with it?</summary>
+<summary><strong>Q3 · Senior</strong> · Why is <code>time_bucket</code> the partition key of <code>Executions</code>, and what goes wrong with it?</summary>
 
 An hourly bucket means the scheduler only queries 1-2 partitions to find upcoming work. The downside is that all writes for the current hour land on one partition, a **hot partition** under heavy load. The fix is **write sharding**: append a random suffix such as `time_bucket#shard_3`, and have workers query all shards of the bucket in parallel.
 
