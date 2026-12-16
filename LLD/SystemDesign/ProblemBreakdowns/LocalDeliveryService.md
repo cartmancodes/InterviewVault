@@ -387,21 +387,21 @@ No, it is the designed trade-off. Availability reads use a cache with a ~1 minut
 <details>
 <summary><strong>Q8 · Senior</strong> · How do you prevent two customers from buying the last item?</summary>
 
-Put orders and inventory in the same Postgres database and run check stock, mark inventory "ordered" and insert the order and order items in one transaction at `SERIALIZABLE` isolation on the leader. If an item is out of stock, or a concurrent transaction conflicts, the transaction fails to commit and one customer is rejected.
+Put orders and inventory in the same Postgres database and run check stock, mark inventory "ordered" and insert the order and order items in one transaction at `SERIALIZABLE` isolation on the leader. If two transactions race for the same item, Postgres aborts one with a serialization failure. The service retries it, the retry sees the item gone, and that customer is rejected. A common alternative is `SELECT ... FOR UPDATE` on the inventory rows at the default isolation, locking rows in a fixed order (for example by ID) so two orders cannot deadlock.
 
 </details>
 
 <details>
 <summary><strong>Q9 · Senior</strong> · Why not keep inventory in a key-value store and orders in a relational database with locks?</summary>
 
-You get the best store per workload, but the failure modes are nasty. A crash after creating the order but before decrementing inventory lets the next user buy what was promised, so you need sweeping to reverse it. Two orders needing A and B can **deadlock** if each holds one lock. Cross-store transactions are possible, but their complexity is what the page avoids.
+You get the best store per workload, but the failure modes are nasty. A crash after creating the order but before decrementing inventory lets the next user buy what was promised, so you need sweeping to reverse it. Two orders needing A and B can **deadlock** if each holds one lock. Cross-store transactions are possible, but their complexity is not worth it when one database can hold both.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · What are the downsides of one Postgres database for inventory and orders?</summary>
+<summary><strong>Q10 · Staff</strong> · One Postgres database holds both inventory and orders. When does that stop working, and how would you evolve it?</summary>
 
-It couples scaling of inventory and orders and forgoes the best data store per use case. Atomicity and simplicity are the payoff. Partitioning by region and sending reads to replicas keeps the leader focused on order transactions.
+Do the math first: 10m orders a day is about 100 order transactions per second, comfortable for one leader, while the heavy traffic is reads, which replicas and the cache absorb. The real costs are that inventory and orders scale together and you cannot pick the best store for each, which atomicity and simplicity pay for. If writes ever outgrow one leader, shard inventory and orders together by region, since an order only touches DCs near the customer, so most transactions stay on one shard. An order that spans DCs in two regions then needs a cross-shard transaction or a rule to fulfil it from one region.
 
 </details>
 
@@ -413,9 +413,9 @@ The whole transaction fails and the order is rejected. This is preferable to a p
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · Why does the page keep the catalog in the same database, and what would you change in production?</summary>
+<summary><strong>Q12 · Staff</strong> · Every availability request depends on the external travel-time service. What happens when it is slow or down?</summary>
 
-It is a simplification for the interview: it lets the inventory query join `Item` for name and description. In production you would separate the catalog (different consumers and workload) and add a search index such as Elasticsearch, and tell the interviewer so.
+Without a plan, a slow dependency breaks the 100ms target and an outage breaks availability entirely. Put a tight timeout and a circuit breaker on the call. Cache travel times per small area and DC, since DCs never move and traffic changes slowly, so most requests skip the call. When the service is unavailable, fall back to the radius estimate with a tighter, conservative radius, so you show slightly fewer DCs rather than promise deliveries you cannot make. The order path should re-check reachability, so a stale estimate never becomes a broken promise.
 
 </details>
 

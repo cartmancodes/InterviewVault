@@ -603,19 +603,19 @@ It locks existing rows but does not block other transactions from inserting new 
 <details>
 <summary><strong>Q6 · Senior</strong> · What are the trade-offs of keeping the max bid in Redis?</summary>
 
-A Lua script makes compare-and-set atomic (`MULTI/EXEC` alone cannot read then conditionally write). But you now have a consistency problem between Redis and the database, with no cross-system transaction. Options: treat Redis as the source of truth and write asynchronously, update the cache first and roll back on a DB failure, or write the DB first and invalidate the cache if the update fails. The page's advice is to restructure so everything stays in one system.
+A Lua script makes compare-and-set atomic (`MULTI/EXEC` alone cannot read then conditionally write). But you now have a consistency problem between Redis and the database, with no cross-system transaction. Options: treat Redis as the source of truth and write asynchronously, update the cache first and roll back on a DB failure, or write the DB first and invalidate the cache if the update fails. The cleaner fix is to keep the max bid on the `Auction` row so everything stays in one database.
 
 </details>
 
 <details>
 <summary><strong>Q7 · Senior</strong> · How does optimistic concurrency control work for bids, and why does it fit?</summary>
 
-Read the auction's max bid, check the new bid is higher, then run `UPDATE auctions SET max_bid = :new WHERE id = :id AND max_bid = :original`. If the update succeeds, write the bid record, otherwise retry from the start. It fits because conflicts on the same auction are relatively rare, and it avoids locks at the cost of occasional retries.
+Read the auction's max bid, check the new bid is higher, then run `UPDATE auctions SET max_bid = :new WHERE id = :id AND max_bid = :original`. If it updates a row, insert the bid record in the same transaction so the max and the bid history cannot disagree after a crash. If it updates nothing, someone else bid first, so retry from the start. It fits because most bids do not collide on the same auction, and it avoids locks at the cost of occasional retries, which rise in the final seconds of a hot auction.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Staff</strong> · A staff candidate says strong consistency is unnecessary because the highest bid wins anyway. How do you respond?</summary>
+<summary><strong>Q8 · Staff</strong> · Do you really need strong consistency for bids, given the highest bid wins in the end anyway?</summary>
 
 The argument has merit: accepting both bids and later telling User B they were outbid ends with the same winner. But it requires careful client rendering and delaying final notifications until eventual consistency settles, and it dodges the core problem. Most interviewers will still ask for strong consistency, so design for it and mention the alternative.
 
@@ -626,7 +626,7 @@ The argument has merit: accepting both bids and later telling User B they were o
 <details>
 <summary><strong>Q9 · Senior</strong> · How do you guarantee no bid is lost?</summary>
 
-Put bids in a durable queue, Kafka, as early as possible. Once Kafka acknowledges, tell the user the bid was received. The Bid Service consumes at its own pace, and if it fails the bid stays in Kafka to be retried. This also buffers spikes in the final minutes. The cost is a few milliseconds of latency (typically 2-10ms) and an asynchronous result.
+Put bids in a durable queue, Kafka, as early as possible. Once Kafka acknowledges with `acks=all` (replicated, not just on the leader), tell the user the bid was received, and tell them later whether it was accepted. The Bid Service consumes at its own pace, and if it fails the bid stays in Kafka to be retried. This also buffers spikes in the final minutes. The cost is a few milliseconds of latency (typically 2-10ms) and an asynchronous result.
 
 </details>
 
@@ -654,7 +654,7 @@ Use **pub/sub** (Redis Pub/Sub, Kafka or custom). A server that accepts a bid pu
 <details>
 <summary><strong>Q13 · Staff</strong> · Estimate the bid throughput and storage for 10M concurrent auctions.</summary>
 
-With about 100 bids per auction over a week, `10M * 100 / 7 days` is about 140M bids per day, roughly 1,400 per second, and the page designs for 10x that, about **15K bids per second** at peak. Storage: 520M auctions per year at 1KB plus 100 bids at 500 bytes each is about 25TB per year. Storage is manageable, but 15K writes per second is past one Postgres instance, so shard by auction ID. Since every read and write for an auction lands on one shard, there are no scatter-gather queries.
+With about 100 bids per auction over a week, `10M * 100 / 7 days` is about 140M bids per day, roughly 1,400 per second, and the page designs for 10x that, about **15K bids per second** at peak. Storage: 520M auctions per year at 1KB plus 100 bids at 500 bytes each is about 25TB per year. Storage is manageable, but 15K writes per second, each a conditional update plus an insert, is past what one Postgres primary handles comfortably, so shard by auction ID. Since every read and write for an auction lands on one shard, there are no scatter-gather queries.
 
 </details>
 

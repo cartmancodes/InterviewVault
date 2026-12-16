@@ -531,7 +531,7 @@ Its 1 million users become a distributed data collection network: the extension 
 <details>
 <summary><strong>Q6 · Senior</strong> · A user reports the latest iPhone for $0.01. How do you stop false alerts?</summary>
 
-Two options. **Validation by committee**: hold reports as pending until N independent users report the same price (for example 3, or 5 for big drops on popular items, weighted by reputation). It resists lone bad actors but delays legitimate changes on niche products and can still be gamed by colluding accounts. **Trust but verify** (the page's preference): accept immediately, but queue a high-priority verification crawl within 1-5 minutes when the change looks suspicious (huge drop, low-trust user, popular product, conflicting reports). If wrong, send corrections and lower that user's trust. The cost is extra crawler load on Amazon and complexity.
+Two options. **Validation by committee**: hold reports as pending until N independent users report the same price (for example 3, or 5 for big drops on popular items, weighted by reputation). It resists lone bad actors but delays legitimate changes on niche products and can still be gamed by colluding accounts. **Trust but verify** (the better fit for fast alerts): accept immediately, but queue a high-priority verification crawl within 1-5 minutes when the change looks suspicious (huge drop, low-trust user, popular product, conflicting reports). If wrong, send corrections and lower that user's trust. The cost is extra crawler load on Amazon and complexity.
 
 </details>
 
@@ -547,14 +547,14 @@ It can delay alerts up to 2 hours, missing the 1-hour requirement, and repeatedl
 <details>
 <summary><strong>Q8 · Senior</strong> · CDC or dual writes for publishing price-change events?</summary>
 
-**CDC** publishes events from the database automatically, so application code cannot forget to publish. **Dual writes** let the collection services write to the database and Kafka together, which allows filtering tiny fluctuations or batching rapid changes and avoids trigger overhead. The cost of dual writes is that the two writes can diverge. Either way, consumers behave the same.
+**CDC** publishes every committed change from the database automatically (log-based CDC reads the write-ahead log), so application code cannot forget to publish. **Dual writes** let the collection services write to the database and publish to Kafka themselves, which makes it easy to filter tiny fluctuations or batch rapid changes before publishing. The cost is that the two writes can diverge if the service crashes between them, so you need retries or a transactional outbox. With CDC you can still filter, just in a consumer. Either way, the notification consumers behave the same.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Mid</strong> · How do you avoid sending duplicate notifications?</summary>
+<summary><strong>Q9 · Mid</strong> · How do you avoid duplicate or noisy notifications?</summary>
 
-In the first design, the batch job marks notifications as sent. In general, record which subscription has been notified for which price change, so a retry or reprocessed event does not resend.
+Kafka delivers at least once, so a consumer can see the same price-change event twice. Record each send keyed by subscription and price-change event (a unique constraint), so a retry or reprocessed event does not resend. Also notify only when the price **crosses** the threshold, from above it to at or below it, so a price bouncing around one level does not email the user every time.
 
 </details>
 
@@ -563,23 +563,23 @@ In the first design, the batch job marks notifications as sent. In general, reco
 <details>
 <summary><strong>Q10 · Senior</strong> · How do you serve a 2-year chart under 500ms?</summary>
 
-Raw aggregation over thousands of rows per popular product is too slow. Option one is nightly **pre-aggregation** into a table (daily, weekly, monthly averages, min, max, open, close) indexed on `(product_id, granularity, date)`, which returns dozens of rows in milliseconds but is up to 24 hours stale. Option two, preferred, is **TimescaleDB**, a Postgres extension using automatic partitioning and compression, so you can run `time_bucket` aggregations on demand without batch jobs. ClickHouse is faster still but splits the stack.
+Raw aggregation over thousands of rows per popular product is too slow. Option one is nightly **pre-aggregation** into a table (daily, weekly, monthly averages, min, max, open, close) indexed on `(product_id, granularity, date)`, which returns dozens of rows in milliseconds but is up to 24 hours stale. Option two, preferred, is **TimescaleDB**, a Postgres extension using automatic partitioning and compression, so you can run `time_bucket` aggregations on demand without batch jobs, and its continuous aggregates can keep rollups current for the longest ranges. ClickHouse is faster still but splits the stack.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Mid</strong> · Why is `product_id` in the URL path and what does `granularity` do?</summary>
+<summary><strong>Q11 · Mid</strong> · A price-change event arrives. How does the consumer find the users to notify quickly?</summary>
 
-The path form is better for caching and REST conventions. The `granularity` parameter returns daily averages for long periods or hourly data for recent ones, so charts fetch only as many points as they need.
+Query subscriptions for that product whose threshold is at or above the new price. A composite index on `(product_id, threshold)` makes that one index range scan instead of a table scan. A popular product can have thousands of subscribers, so page through the matches in batches and hand each batch to the notification service rather than sending all the emails inline.
 
 </details>
 
 ### 🏗️ Trade-offs
 
 <details>
-<summary><strong>Q12 · Staff</strong> · What would you flag proactively at a staff level?</summary>
+<summary><strong>Q12 · Staff</strong> · Amazon changes its page layout and the extension and crawlers start reporting wrong prices. How do you detect and contain it?</summary>
 
-Anti-scraping measures and IP blocking (verification crawls add load), user privacy of extension data, and what happens when Amazon changes page structure and breaks the DOM parsing. Also data validation affects user trust and retention, not only correctness, and the system should start simple and evolve toward the scale it needs.
+Both sources rely on DOM parsing, so a layout change breaks them at once. Detect it by tracking parse failures and the rate of suspicious price changes per parser version, and alert on a sudden jump. Contain it by holding notifications based on the affected parser until it is fixed (the verification crawl parses the same pages, so it cannot vouch for them), because a burst of wrong alerts costs user trust, not just data quality. Ship parsing rules as server-side config the extension downloads, because pushing a new extension version through the store is slow. Wider staff concerns in the same vein are Amazon's anti-scraping measures and the privacy of extension users' data.
 
 </details>
 

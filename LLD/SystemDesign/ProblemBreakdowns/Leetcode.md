@@ -493,7 +493,7 @@ Answer the question below to find your gaps.
 <details>
 <summary><strong>Q1 · Mid</strong> · The system has only a few hundred thousand users and about 4,000 problems. How does that change your design?</summary>
 
-It argues for simplicity. A plain client-server design, even a monolith, is enough, and the page warns against over-engineering into microservices. The scale also shapes the database choice: a NoSQL store such as DynamoDB works because there are no complex queries and the test cases nest inside the `Problem` document. The one genuinely hard part is running untrusted code, not raw volume.
+It argues for simplicity. A plain client-server design, even a monolith, is enough, so resist over-engineering into microservices. The scale also shapes the database choice: a NoSQL store such as DynamoDB works because there are no complex queries and the test cases nest inside the `Problem` document. The one genuinely hard part is running untrusted code, not raw volume.
 
 </details>
 
@@ -516,7 +516,7 @@ Three reasons. **Security**: malicious code could delete or exfiltrate data, or 
 <details>
 <summary><strong>Q4 · Senior</strong> · Compare VMs, containers and serverless functions for running submissions. Which do you choose?</summary>
 
-VMs give the strongest isolation but carry a full OS, start slowly and cost more to manage. Containers share the host kernel, so isolation is weaker, but they are lightweight and start fast, and you can reuse one per language runtime. Serverless scales automatically but has cold starts and resource limits. The page picks **containers** because submission volume does not vary wildly and it avoids cold-start latency.
+VMs give the strongest isolation but carry a full OS, start slowly and cost more to manage. Containers share the host kernel, so isolation is weaker, but they are lightweight and start fast, and you can reuse one per language runtime. Serverless scales automatically but has cold starts and resource limits. Pick **containers** here, because submission volume does not vary wildly and you avoid cold-start latency.
 
 </details>
 
@@ -539,7 +539,7 @@ Write one set of test cases per problem with a standard serialization of inputs 
 <details>
 <summary><strong>Q7 · Senior</strong> · Walk through how you would make the live leaderboard efficient for a 100k-user competition.</summary>
 
-The naive way queries all passing submissions for the competition, groups by user, and sorts on every poll, which overloads the database. A Redis cache refreshed every ~30s cuts load but is not real-time. The page's choice is a **Redis sorted set** updated with `ZADD` when a submission is processed (in addition to the database write), with clients polling every 5 seconds and the server returning the top N via `ZRANGE ... REV`. It needs no expensive database query.
+The naive way queries all passing submissions for the competition, groups by user, and sorts on every poll, which overloads the database. A Redis cache refreshed every ~30s cuts load but is not real-time. The better design is a **Redis sorted set** updated with `ZADD` when a submission is processed (in addition to the database write), with clients polling every 5 seconds and the server returning the top N via `ZRANGE ... REV`. It needs no expensive database query.
 
 </details>
 
@@ -551,9 +551,9 @@ You could, but it is overkill. With this scale and an acceptable 5-second delay,
 </details>
 
 <details>
-<summary><strong>Q9 · Mid</strong> · How is a competition score defined, and how do you rank ties?</summary>
+<summary><strong>Q9 · Mid</strong> · A user submits three passing solutions to the same problem. How do you keep the leaderboard score right, and how do you break ties?</summary>
 
-A competition is 90 minutes with 10 problems and up to 100k users. Score is the number of distinct problems solved, since a user may submit several passing solutions for the same problem. Ties break on the time taken, measured from the competition start, so the earlier solve wins.
+Score is the number of **distinct** problems solved, so only the first accepted submission per problem counts, and later ones must not raise the score. Ties break on time measured from the competition start, so whoever finished earlier ranks higher. A sorted set orders by one number, so fold both into the score, for example problems solved times a large constant minus the seconds taken. Then one `ZRANGE ... REV` returns the correct order.
 
 </details>
 
@@ -567,16 +567,16 @@ Assume 100 test cases per submission and a conservative 100ms per test case (mos
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · Would you put a queue between the API server and the containers?</summary>
+<summary><strong>Q11 · Staff</strong> · Would you put a queue between the API server and the containers?</summary>
 
-At this scale it is arguably overengineering, since registration for contests would let you scale up ahead of time. The page still picks a queue (SQS) because it enables **retries** when a container crashes and buffers spikes without losing submissions. The cost is that the flow becomes asynchronous: the client polls `GET /check/:id` about every second, and the submission moves Queued, Processing, Completed, going back to Queued on a container failure.
+At this scale it is arguably overengineering, since contest registration lets you scale up ahead of time. A queue (SQS) still earns its place because it enables **retries** when a container crashes and buffers spikes without losing submissions. The cost is that the flow becomes asynchronous: the client polls `GET /check/:id` about every second, and the submission moves Queued, Processing, Completed, going back to Queued on a container failure.
 
 </details>
 
 <details>
 <summary><strong>Q12 · Staff</strong> · The results must return within 5 seconds, yet a submission can take up to 10 seconds in the worst-case math. How do you reconcile that?</summary>
 
-The 10s figure assumes a pessimistic 100ms per test case. Typical test cases take 10-50ms, so typical submissions land under the 5s target. The enforcement is the explicit **timeout** wrapped around user code (say 5 seconds), which also kills infinite loops. You can state this tension openly in an interview, and add queue-depth based scaling so waiting time stays low during spikes.
+The 10s figure assumes a pessimistic 100ms per test case. Typical test cases take 10-50ms, so 100 of them take 1-5s and most submissions meet the target. The explicit **timeout** (say 5 seconds) bounds the worst case and kills infinite loops, but on its own it would fail slow but correct code, so pair it with fixes that cut real latency: stop at the first failing test, and split the test cases across cores or containers in parallel. Queue wait also counts against the 5s, so scale containers ahead of contests or on queue depth. State the tension openly in an interview.
 
 </details>
 

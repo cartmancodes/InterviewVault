@@ -511,7 +511,7 @@ A server-side, request-level limiter for a social media API. It identifies clien
 <details>
 <summary><strong>Q2 · Senior</strong> · Where do you place the rate limiter: in-process, a dedicated service, or the API gateway?</summary>
 
-**In-process** is fast but each server sees only its own traffic, so limits are off by up to the server count. A **dedicated service** gives global state and rich context (tier, business rules) but adds a network round trip to every request, another point of failure, and operational cost. The **API gateway** (the page's choice) is the most common: blocked requests never reach app servers, like a bouncer at the door. Its limit is that it only sees the HTTP request (headers, URL, IP), so rules like premium tiers need that info in a JWT.
+**In-process** is fast but each server sees only its own traffic, so limits are off by up to the server count. A **dedicated service** gives global state and rich context (tier, business rules) but adds a network round trip to every request, another point of failure, and operational cost. The **API gateway** is the usual choice: blocked requests never reach app servers, like a bouncer at the door. Its limit is that it only sees the HTTP request (headers, URL, IP), so rules like premium tiers need that info in a JWT.
 
 </details>
 
@@ -527,7 +527,7 @@ User ID (from the JWT), IP address (from `X-Forwarded-For`, but beware NATs and 
 <details>
 <summary><strong>Q4 · Senior</strong> · Compare the four algorithms and pick one.</summary>
 
-**Fixed window** is simplest but allows boundary bursts (100 requests at 12:00:59 and 100 more at 12:01:00). **Sliding window log** is exact but stores every timestamp, so memory is heavy. **Sliding window counter** approximates with two counters but assumes even traffic within windows. **Token bucket** tracks `(tokens, last_refill)`, handling both sustained rate and bursts with small memory, and is what the page picks (Stripe uses it). The hard parts are tuning bucket size and refill rate and cold starts with full buckets.
+**Fixed window** is simplest but allows boundary bursts (100 requests at 12:00:59 and 100 more at 12:01:00). **Sliding window log** is exact but stores every timestamp, so memory is heavy. **Sliding window counter** approximates with two counters but assumes even traffic within windows. **Token bucket** tracks `(tokens, last_refill)`, handling both sustained rate and bursts with small memory, and is the usual pick (Stripe uses it). The hard parts are tuning bucket size and refill rate and cold starts with full buckets.
 
 </details>
 
@@ -550,28 +550,28 @@ The read happens outside the transaction, so two gateways can both read the same
 <details>
 <summary><strong>Q7 · Senior</strong> · How do you scale from one Redis to 1M requests per second?</summary>
 
-One instance handles about 100,000-200,000 operations per second, and each check needs at least two (`HMGET` and `HSET`), so roughly 50,000-100,000 checks per second. Shard across about 10 Redis nodes at ~100k ops each, using **consistent hashing** on the client key (user ID, IP or API key) so one client always maps to one shard. In production, Redis Cluster does this with 16,384 hash slots.
+One instance handles about 100,000-200,000 operations per second, and each check needs at least two (`HMGET` and `HSET`), so roughly 50,000-100,000 checks per second. 1M checks per second is about 2M operations per second, so shard across roughly 10-20 Redis nodes (10 at the optimistic 200k each, 20 at 100k), plus headroom, using **consistent hashing** on the client key (user ID, IP or API key) so one client always maps to one shard. In production, Redis Cluster does this with 16,384 hash slots.
 
 </details>
 
 <details>
 <summary><strong>Q8 · Staff</strong> · Redis is unreachable. Fail open or fail closed?</summary>
 
-Both are defensible. **Fail closed** rejects everything, effectively taking the API offline and provoking aggressive retries, but suits payments and high-security systems. **Fail open** keeps the API up but loses protection, and if Redis failed under heavy load, all traffic floods downstream and can cause a cascade. The page picks **fail closed** for the social platform because failures coincide with viral spikes, where a flood could take down the databases. Reduce the likelihood with master-replica failover (Redis Cluster promotes a replica) and monitor alerts, including when entering fail-open mode.
+Both are defensible. **Fail closed** rejects everything, effectively taking the API offline and provoking aggressive retries, but suits payments and high-security systems. **Fail open** keeps the API up but loses protection, and if Redis failed under heavy load, all traffic floods downstream and can cause a cascade. For a social platform, **fail closed** is defensible because limiter outages tend to coincide with viral spikes, where a flood could take down the databases. A middle path many teams use is to fall back to an approximate in-memory limit in each gateway (the global limit divided by the gateway count) until Redis returns. Reduce the likelihood with master-replica failover (Redis Cluster promotes a replica) and alert as soon as the limiter is running degraded.
 
 </details>
 
 <details>
 <summary><strong>Q9 · Senior</strong> · How do you cut the latency each check adds?</summary>
 
-Connection pooling (avoids 20-50ms TCP handshakes), and geographic distribution of gateways and Redis, accepting eventual consistency across regions. Pipelining or Lua scripts can reduce round trips, and local caching of state is risky because stale data causes wrong decisions. The page treats the others as usually unnecessary if pooling and regional placement are done.
+Connection pooling, so a check never pays a new TCP (and TLS) handshake, which costs extra round trips and can reach tens of milliseconds across long distances. Geographic distribution of gateways and Redis, accepting eventual consistency across regions. The atomic Lua script also makes each check a single round trip. Local caching of state is risky because stale data causes wrong decisions, and further tricks are usually unnecessary once pooling and regional placement are done.
 
 </details>
 
 <details>
 <summary><strong>Q10 · Staff</strong> · One IP or user generates tens of thousands of requests per second and heats a Redis shard. What do you do?</summary>
 
-Separate legitimate from abusive. For legitimate heavy clients: encourage **client-side rate limiting** (SDKs that respect headers), batching, and premium tiers with dedicated infrastructure. For abuse: automatic blocking after repeated limit hits (say 10 in a minute) using a blocklist kept in one Redis shard and checked on cache misses, plus DDoS protection such as Cloudflare or AWS Shield. Set IP-based limits generously because of shared NATs and public WiFi.
+Separate legitimate from abusive. For legitimate heavy clients: encourage **client-side rate limiting** (SDKs that respect headers), batching, and premium tiers with dedicated infrastructure. For abuse: automatic blocking after repeated limit hits (say 10 in a minute) using a blocklist kept in Redis and cached in each gateway, so most checks never leave the gateway, plus DDoS protection such as Cloudflare or AWS Shield. Set IP-based limits generously because of shared NATs and public WiFi.
 
 </details>
 
@@ -592,7 +592,7 @@ Either **polling**: gateways read rules from a database or config service every 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · How does the sliding window counter compute its estimate?</summary>
+<summary><strong>Q13 · Mid</strong> · How does the sliding window counter compute its estimate?</summary>
 
 It keeps counters for the current and previous windows. If you are 30% through the current minute, it counts 70% of the previous minute's requests plus 100% of the current minute's. It is close to a true sliding window with just two counters per client, but assumes evenly distributed traffic in the previous window.
 

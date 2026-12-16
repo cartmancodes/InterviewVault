@@ -494,12 +494,12 @@ Gameplay is a continuous two-way exchange (`sendMove`, `opponentMove`, `moveAck`
 <details>
 <summary><strong>Q3 · Senior</strong> · Should game servers be stateless with state in Redis, or hold the game in memory?</summary>
 
-The page chooses **in-memory**. A game is a few hundred bytes and lasts a couple of minutes, so it is cheap to hold, and validating against an in-memory board stays inside the 200ms budget. A shared store would add a network round trip to read and write on every move. The price is that both players must route to the same server and a crash loses live state, which are handled by consistent hashing and replaying the move log.
+Hold it **in memory**. A game is a few hundred bytes and lasts a couple of minutes, so it is cheap to hold, and validating against an in-memory board stays inside the 200ms budget. A shared store would add a network round trip to read and write on every move. The price is that both players must route to the same server and a crash loses live state, which are handled by consistent hashing and replaying the move log.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Walk through what happens on one move, and why the durable append happens before the broadcast.</summary>
+<summary><strong>Q4 · Mid</strong> · Walk through what happens on one move, and why the durable append happens before the broadcast.</summary>
 
 The server validates the move against the in-memory board and checks it is that player's turn, updates the board, stops the mover's clock and starts the opponent's, appends the move to the durable log, then sends `opponentMove` and `moveAck` with authoritative clocks. If it acked first and then crashed, recovery would miss a move both players already saw, which is the corrupted state we said we would rather pause than allow. A few milliseconds of write fit easily in 200ms.
 
@@ -538,7 +538,7 @@ Run Redis replicated with failover (Sentinel or a managed cluster). Pending requ
 ### 🖥️ Game Servers and Fairness
 
 <details>
-<summary><strong>Q9 · Senior</strong> · How do both players of a game land on the same server, and what happens when it adds or removes servers?</summary>
+<summary><strong>Q9 · Staff</strong> · How do both players of a game land on the same server, and what happens when it adds or removes servers?</summary>
 
 A stateless session router maps the game ID to a server with **consistent hashing**, using a registry (ZooKeeper, etcd, Consul) where servers hold ephemeral nodes that expire when they stop heartbeating. Adding or removing a server remaps only a small slice of games. A wart: scaling up still moves some healthy games to the new node, which costs a brief reconnect. Frameworks with a coordinator-owned directory (Akka Cluster Sharding, Orleans) avoid that.
 
@@ -554,7 +554,7 @@ Its registry node expires, the router rebuilds the ring, clients reconnect to th
 <details>
 <summary><strong>Q11 · Senior</strong> · Player B is 200ms from the server and Player A is 30ms away. How do you keep the clock fair?</summary>
 
-The client must not own the clock (a modified client lies). A pure server clock charges B about 170ms extra per move, nearly 7 seconds over 40 blitz moves. Instead, keep the server authoritative but measure each player's RTT with WebSocket ping/pong (rolling median) and credit back `median_rtt / 2` before charging think time. It is an estimate, and a client could inflate its RTT by delaying pongs, so cap the credit per move (around 100ms).
+The client must not own the clock (a modified client lies). A pure server clock charges each player the network transit of every move, so B pays about 170ms more than A per move, nearly 7 seconds over 40 blitz moves. Instead, keep the server authoritative but measure each player's RTT with WebSocket ping/pong (rolling median) and credit back `median_rtt / 2` before charging think time. It is an estimate, and a client could inflate its RTT by delaying pongs, so cap the credit per move (around 100ms).
 
 </details>
 
@@ -577,7 +577,7 @@ The game result written to the Game row is the single commit point, and each gam
 <details>
 <summary><strong>Q14 · Mid</strong> · What is ELO and what is a time control?</summary>
 
-ELO is a single rating number that rises on a win and falls on a loss, by more when you beat a stronger player. A **time control** is how much time each side gets (for example 3 minutes plus 2 seconds per move), and players are only matched against someone who picked the same one. The page notes you will not be expected to know chess specifics.
+ELO is a single rating number that rises on a win and falls on a loss, by more when you beat a stronger player. A **time control** is how much time each side gets (for example 3 minutes plus 2 seconds per move), and players are only matched against someone who picked the same one. Interviewers do not expect you to know chess rules beyond this.
 
 </details>
 

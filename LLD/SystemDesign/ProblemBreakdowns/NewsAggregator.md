@@ -596,7 +596,7 @@ A **timestamp cursor** (`published_at < cursor`) fixes drift but misses articles
 <details>
 <summary><strong>Q6 · Senior</strong> · Estimate load and explain how you reach 200ms.</summary>
 
-100M DAU each refreshing 5-10 times a day is 500 million to 1 billion feed requests daily, with relatively few writes. Querying the database per request is too slow. Cache regional feeds in Redis sorted sets (`feed:US`) keyed by region, scored by timestamp, falling back to the database on a miss (cache-aside with a 30 minute TTL on the whole feed).
+100M DAU each refreshing 5-10 times a day is 500 million to 1 billion feed requests daily, an average of roughly 6k-12k per second with far higher peaks, and relatively few writes. Querying the database per request is too slow. Cache regional feeds in Redis sorted sets (`feed:US`) keyed by region, scored by timestamp, falling back to the database on a miss (cache-aside with a 30 minute TTL on the whole feed).
 
 </details>
 
@@ -626,28 +626,28 @@ With 10,000+ publishers and fast polling of the high-priority ones you reach 100
 <details>
 <summary><strong>Q10 · Staff</strong> · Breaking news pushes 10M concurrent users into a region. How do you scale each layer?</summary>
 
-News is regional, so build regional deployments. The stateless Feed Service scales horizontally behind load balancers with auto scaling (one server handles 10,000-100,000 connections). Reads go to the cache, offloading the database. One Redis instance serves about 100k requests per second, so 10M users need about 100 instances, realized as read replicas of the regional master, with Sentinel for failover and typical replication lag under 200ms. The data is only about 2,000 articles per region, so sharding is not needed. The page admits this is an overestimate and regions can scale independently.
+News is regional, so build regional deployments that scale independently. The stateless Feed Service scales horizontally behind load balancers with auto scaling (one server handles 10,000-100,000 connections), and reads go to the cache, not the database. One Redis instance serves about 100k requests per second, so if each of 10M users makes about one request per second you need about 100 instances, as read replicas of the regional master with Sentinel for failover. The data is only about 2,000 articles per region, so the problem is read throughput, not size, and sharding is not needed. Since every user in a region gets the same first page, caching that response for a few seconds in the Feed Service or at the CDN removes most of those Redis reads.
 
 </details>
 
 <details>
 <summary><strong>Q11 · Senior</strong> · How do you add category feeds (Sports, Politics, ...)?</summary>
 
-Three options. Filter in the database by `(region, category, published_at)`, which hits the database at every request and gets expensive. Pre-compute a sorted set per category and region such as `feed:sports:US` (250+ sets for 25 categories and 10 regions), which is fast but costs memory and complicates cache cleanup. The page prefers storing category in each cached article JSON in `feed:US`, reading the latest 1,000 and filtering in memory (about 10ms read plus 1-2ms filter), which duplicates nothing.
+Three options. Filter in the database by `(region, category, published_at)`, which hits the database at every request and gets expensive. Pre-compute a sorted set per category and region such as `feed:sports:US` (250+ sets for 25 categories and 10 regions), which is fast but costs memory and complicates cache cleanup. The best fit stores the category in each cached article JSON in `feed:US`, reading the latest 1,000 and filtering in memory (about 10ms read plus 1-2ms filter), which duplicates nothing.
 
 </details>
 
 <details>
 <summary><strong>Q12 · Staff</strong> · How would you personalize the feed without breaking the latency target?</summary>
 
-Scoring articles per request against 100M profiles is too slow, and a cache per user is enormous (1,000 articles for 50M active users means 50 billion entries). The page's design stores a lightweight preference vector (kilobytes) per user and assembles the feed on demand by mixing category feeds, such as 60% technology, 30% business and 10% trending. It boosts trending during breaking news. The cost is shallower personalization than a full recommender, plus tuning for diversity.
+Scoring articles per request against 100M profiles is too slow, and a cache per user is enormous (1,000 articles for 50M active users means 50 billion entries). A better design stores a lightweight preference vector (kilobytes) per user and assembles the feed on demand by mixing category feeds, such as 60% technology, 30% business and 10% trending. It boosts trending during breaking news. The cost is shallower personalization than a full recommender, plus tuning for diversity.
 
 </details>
 
 <details>
 <summary><strong>Q13 · Mid</strong> · How does the click flow work, and how would you track clicks?</summary>
 
-No API is needed: the browser follows the article `url` to the publisher. To track analytics, link to a tracking endpoint such as `GET /article/{article_id}` that logs the click and returns a 302 redirect to the publisher. The page treats this as out of scope.
+No API is needed: the browser follows the article `url` to the publisher. To track analytics, link to a tracking endpoint such as `GET /article/{article_id}` that logs the click and returns a 302 redirect to the publisher. Click tracking is usually out of scope for this problem.
 
 </details>
 

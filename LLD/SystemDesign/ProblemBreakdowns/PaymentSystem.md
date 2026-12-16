@@ -731,7 +731,7 @@ In-place updates destroy history, so a bad deploy silently corrupts data, and th
 <details>
 <summary><strong>Q7 · Staff</strong> · Isn't CDC a single point of failure?</summary>
 
-Yes, if it stops, events stop flowing even though writes continue. Mitigations from the page: multiple independent CDC instances reading the same database into different Kafka clusters, alerting within seconds on CDC lag, recovery procedures that replay missed events from database logs, and possibly application-level fallbacks that write directly to Kafka when CDC has not confirmed an event in time.
+Yes, if it stops, events stop flowing even though writes continue. Mitigations: multiple independent CDC instances reading the same database into different Kafka clusters, alerting within seconds on CDC lag, recovery procedures that replay missed events from database logs, and possibly application-level fallbacks that write directly to Kafka when CDC has not confirmed an event in time.
 
 </details>
 
@@ -766,9 +766,9 @@ It treats reconciliation as an exception bolted on to a synchronous design. Fina
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · What is the two-phase event model used in production systems like Stripe?</summary>
+<summary><strong>Q12 · Staff</strong> · The service writes the payment to the database and also publishes to Kafka. What goes wrong, and how do you keep the two consistent?</summary>
 
-A "transaction created" event is emitted before the database write completes, and a "transaction completed" event after it succeeds. If an emit fails, the transaction goes into a locked/failed state that blocks further updates until it is resolved. On retry the system compares the created event with actual database state, so if the write already happened it only re-emits the completion event instead of redoing the transaction.
+That is a **dual write**: if the process crashes between the two, the database and the event stream disagree, so a payment exists with no event or an event describes a payment that never committed. Avoid it by publishing only from the database: CDC tails the write-ahead log, so an event exists exactly when the commit happened (a transactional outbox table gives the same guarantee). Delivery is still at-least-once, since CDC and consumers can replay after a failure. So every consumer (ledger, webhooks, reconciliation) must be idempotent, for example by tracking the last processed event ID or state version per `payment_intent_id`.
 
 </details>
 
@@ -777,14 +777,14 @@ A "transaction created" event is emitted before the database write completes, an
 <details>
 <summary><strong>Q13 · Senior</strong> · How do you size and partition Kafka for 10k TPS?</summary>
 
-A single partition typically handles about 5,000-10,000 messages per second, so use multiple partitions, likely 3-5, with replication factor 3. Partition by `payment_intent_id` so one intent's transitions stay ordered while different intents run in parallel. Services run as consumer groups. Note that consumer groups scale consumption but do not by themselves give exactly-once semantics.
+A single partition typically handles about 5,000-10,000 messages per second, so use multiple partitions, likely 3-5, with replication factor 3. Partition by `payment_intent_id` so one intent's transitions stay ordered while different intents run in parallel. Services run as consumer groups, and a group can run at most one consumer per partition, so many teams provision extra partitions for consumer parallelism. Note that consumer groups scale consumption but do not by themselves give exactly-once semantics.
 
 </details>
 
 <details>
 <summary><strong>Q14 · Senior</strong> · Estimate the database write load and storage, and say how you would scale it.</summary>
 
-About 10k TPS means about 10k writes per second, right on the edge of a well-optimized Postgres. At roughly 500 bytes per row that is 5MB per second, about 500GB per day and about 180TB per year. Shard by `merchant_id`, add read replicas and a Redis or Memcached layer for recent statuses, and move transactions older than 3-6 months to cold storage such as S3, kept available for audits.
+About 10k TPS means about 10k writes per second, right on the edge of a well-optimized Postgres. At roughly 500 bytes per row that is 5MB per second, about 500GB per day and about 180TB per year. Shard by `merchant_id` (a very large merchant can become a hot shard and may need its own), add read replicas and a Redis or Memcached layer for recent statuses, and move transactions older than 3-6 months to cold storage such as S3, kept available for audits.
 
 </details>
 

@@ -551,7 +551,7 @@ Adding instances behind a load balancer moves the bottleneck, since 50 instances
 <details>
 <summary><strong>Q5 · Senior</strong> · Why run an agent on every server?</summary>
 
-The agent collects locally at high frequency, buffers and batches, and flushes periodically. Instead of 5M requests per second hitting ingestion, it sees about 50k. Agents can also aggregate locally, such as computing percentiles. The cost is deployment complexity: managing versions, configs and failures across 500k servers. Datadog and Prometheus-style systems use the same pattern.
+The agent collects locally at high frequency, buffers and batches, and flushes periodically. Instead of 5M requests per second hitting ingestion, it sees about 50k. Agents can also aggregate locally, such as computing percentiles. The cost is deployment complexity: managing versions, configs and failures across 500k servers. The Datadog Agent and OpenTelemetry collectors work this way. Prometheus instead pulls (scrapes) metrics from exporters on each host, and push versus pull is a trade-off interviewers like to probe.
 
 </details>
 

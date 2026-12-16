@@ -509,7 +509,7 @@ An hourly bucket means the scheduler only queries 1-2 partitions to find upcomin
 <details>
 <summary><strong>Q4 · Mid</strong> · Which database would you pick, and does it matter?</summary>
 
-The page picks a key-value store such as DynamoDB (or Cassandra if open source is preferred) because the data has few relationships and needs no strong consistency, and it makes scaling easier. It also says Postgres or MySQL would work, you would just pay closer attention to scaling. The honest answer is that access patterns (by time bucket, by user) matter more than the brand.
+A key-value store such as DynamoDB (or Cassandra where open source is preferred) fits, because the data has few relationships, needs no strong consistency, and scales out easily. Postgres or MySQL would also work, you would just pay closer attention to scaling later. The honest answer is that access patterns (by time bucket, by user) matter more than the brand.
 
 </details>
 
@@ -518,14 +518,14 @@ The page picks a key-value store such as DynamoDB (or Cassandra if open source i
 <details>
 <summary><strong>Q5 · Senior</strong> · Why not simply run the database query every 2 seconds to meet the 2s precision requirement?</summary>
 
-At 10k jobs per second, each query would fetch around 20k jobs. Even indexed, that could take several hundred milliseconds, and with network and serialization it might cost 500ms before any work starts. It also loads the database heavily. The page's fix is a **two-layered scheduler**: a cron queries the DB every ~5 minutes for durability, then pushes jobs to a delayed queue that provides the precision.
+At 10k jobs per second, each query would fetch around 20k jobs. Even indexed, that could take several hundred milliseconds, and with network and serialization it might cost 500ms before any work starts. It also loads the database heavily. The fix is a **two-layered scheduler**: a cron queries the DB every ~5 minutes for durability, then pushes jobs to a delayed queue that provides the precision.
 
 </details>
 
 <details>
 <summary><strong>Q6 · Senior</strong> · Why not put scheduled jobs into Kafka?</summary>
 
-Kafka orders messages within a partition, so a newly created job that should run sooner lands behind everything already queued. It cannot be made visible at its scheduled time, which breaks the 2s requirement. You need a queue with **delayed delivery**, such as SQS `DelaySeconds`, a RabbitMQ TTL plus dead-letter exchange, or a Redis sorted set scored by execution timestamp.
+Kafka orders messages within a partition, so a newly created job that should run sooner lands behind everything already queued. It cannot be made visible at its scheduled time, which breaks the 2s requirement. You need a queue with **delayed delivery**, such as SQS `DelaySeconds`, a RabbitMQ TTL plus dead-letter exchange, or a Redis sorted set scored by execution timestamp. Beware the RabbitMQ trick: messages expire only from the head of a queue, so mixed delays in one queue block each other, which is why people use one queue per delay or the delayed-message plugin.
 
 </details>
 
@@ -546,7 +546,7 @@ Each 5-minute window holds about 3 million jobs (`10k * 300 s`). At roughly 200 
 <details>
 <summary><strong>Q9 · Staff</strong> · Containers or Lambda for workers, and what would make you change your mind?</summary>
 
-The page picks containers (ECS with auto-scaling) because the load is steady at 10k per second and needs 2s precision. Lambda has cold starts that threaten that precision and costs more at steady high volume. Lambda fits short jobs under 15 minutes with spiky load. Containers can also use spot instances, queue-depth scaling and a pre-warmed pool. Long-running jobs also favor containers.
+Pick containers (ECS with auto-scaling) because the load is steady at 10k per second and needs 2s precision. Lambda has cold starts that threaten that precision and costs more at steady high volume. Lambda fits short jobs under 15 minutes with spiky load. Containers can also use spot instances, queue-depth scaling and a pre-warmed pool. Long-running jobs also favor containers.
 
 </details>
 
@@ -555,14 +555,14 @@ The page picks containers (ECS with auto-scaling) because the load is steady at 
 <details>
 <summary><strong>Q10 · Mid</strong> · How do you retry a job that fails visibly?</summary>
 
-Wrap the task in try/catch, set the execution to `RETRYING` with the attempt count, and re-enqueue it with an increasing delay, for example 5s, 25s, then 125s. After 3 failed retries mark it `FAILED`, and a dead-letter queue catches messages over the limit. The backoff stops a broken task from hammering its dependencies.
+Wrap the task in try/catch, set the execution to `RETRYING` with the attempt count, and re-enqueue it with an increasing delay, for example 5s, 25s, then 125s. A re-enqueued message is a new SQS message whose receive count starts again, so carry the attempt count in the message or the `Executions` row. After 3 failed retries mark it `FAILED`. The backoff stops a broken task from hammering its dependencies.
 
 </details>
 
 <details>
 <summary><strong>Q11 · Senior</strong> · A worker crashes mid-job. How does the system notice and recover?</summary>
 
-Compare the options. **Health checks** do not scale to thousands of workers and cause false positives on network blips. **Job leasing** works but needs frequent renewals (around 50k lease updates per second at 5s intervals), clock sync, and can double-execute after a partition. The page prefers **SQS visibility timeouts**. A short timeout (30s) plus a periodic `ChangeMessageVisibility` heartbeat (every 15s for a long job) means a crashed worker's message reappears within 30 seconds, with no extra infrastructure.
+Compare the options. **Health checks** do not scale to thousands of workers and cause false positives on network blips. **Job leasing** works but needs frequent renewals (around 50k lease updates per second at 5s intervals), clock sync, and can double-execute after a partition. The better fit is **SQS visibility timeouts**. A short timeout (30s) plus a periodic `ChangeMessageVisibility` heartbeat (every 15s for a long job) means a crashed worker's message reappears within 30 seconds, with no extra infrastructure.
 
 </details>
 
