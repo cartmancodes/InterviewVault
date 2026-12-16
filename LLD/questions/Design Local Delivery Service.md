@@ -69,22 +69,20 @@ The problem sits at the intersection of two system-design patterns. The first is
 
 ## 🧒 Layman's Explanation
 
-Imagine a **pizza shop's old-school dispatch board**. The manager has a magnetic whiteboard tracking every in-flight order. When a new ticket comes in, they pin it to the board, glance at which delivery driver is closest and free, and assign it. That magnetic board is exactly what an order dispatcher does — except instead of one pizza shop, DoorDash is running thousands of these boards simultaneously across every city.
+Imagine a neighbourhood with many tiny **corner shops** (the **distribution centers**), each with its own **shelf of stock** (the **inventory**). Each shop's delivery area is **drawn on a map** (the **delivery zone polygon**), and the app shows you only what the shops covering your doorstep have on their shelves. Browsing is like glancing at a **chalkboard in the window** that may be a few seconds old (the **cache**). Buying is different: the shopkeeper checks the real shelf and takes the item off it, so two people cannot both get the last bag of chips (the **atomic inventory decrement**).
 
-Now picture a **taxi cab dispatcher with a CB radio**. A rider yells "I need a ride from 5th and Main." The dispatcher looks at the map of cabs roaming the city, picks the closest one, and radios them. The cab driver gets a few seconds to accept — if they don't, the dispatcher tries the next driver. Local delivery works the same way: when an order pops, the system pings the nearest driver, waits for an acceptance, and falls through to the next candidate if they ignore it.
+```mermaid
+flowchart LR
+    A["You at your door<br/>(lat, lng)"] --> B["Map of shop areas<br/>(delivery polygons)"]
+    B --> C["Window chalkboard<br/>(Redis cache and replicas)"]
+    A -->|"buy"| D["Shopkeeper checks the real shelf<br/>(primary Postgres)"]
+    D -->|"last item gone"| E["Sorry, sold out<br/>(409 Conflict)"]
 
-Finally, think of a **relay race**. Each leg has a different runner — the restaurant prepares the food, the driver picks it up, the customer receives it. If any leg drops the baton — say, the food isn't ready when the driver arrives — the whole relay slows down and everyone waits.
-
-The hard parts:
-
-- **Three sides of the marketplace**: customers, restaurants, and drivers all need different real-time updates. The customer sees "your driver is 5 min away." The driver sees "drive to McDonald's, 2.3 mi." The restaurant sees "order #4521 incoming." One event, three different views.
-- **Geospatial matching**: you don't want to dispatch a driver across town when there's one across the street. That's why systems use geo-indexes like H3 hex grids — a city map carved into chess squares so the dispatcher can ask "who's in this square?" instantly.
-- **Surge pricing**: when 1,000 people in one neighborhood all order at once (rainstorm, sports game ending), drivers are scarce. Prices rise to attract more drivers onto the road. Like the pizza shop charging double on Super Bowl night.
-- **ETAs**: predicting when food arrives is a math puzzle — cooking time + driver pickup + driving time + parking time + walking up the stairs. Each step has its own variance.
-
-### When the analogy breaks down
-
-A real pizza dispatcher couldn't optimize routes for batched deliveries (one driver carrying three orders that all happen to point in the same direction), nor could they run ML models that predict which driver is most likely to accept a given offer based on their recent behavior. Real DoorDash ingests live weather and traffic feeds, rebalances three-sided incentives (driver pay, restaurant fees, customer prices) to keep the marketplace liquid, and does this across millions of orders per day at latencies no human dispatcher could match. The whiteboard works for one shop on one night — it doesn't survive contact with a city-scale, multi-tenant marketplace under unpredictable demand shocks.
+    style B fill:#EAF5FD
+    style C fill:#FFF6C9
+    style D fill:#DDF3EC
+    style E fill:#FCE5EA
+```
 
 ---
 
@@ -476,6 +474,118 @@ A user standing exactly at the boundary between two geohash cells may be equidis
 | **Mid-level** | ~80% breadth, 20% depth | A clear, working design end-to-end. | Correct API shapes, sensible entities, a single Postgres with optimistic locking for orders, an in-memory DC list for the Nearby step. Candidate should recognize availability is read-heavy but may not drive the cache design without prompting. |
 | **Senior** | ~60% breadth, 40% depth | Proactive identification of bottlenecks and justified trade-offs. | Candidate brings up read/write asymmetry unprompted, proposes Redis (browse tier) + replica reads for availability, explains why optimistic locking beats distributed locks at the inventory decrement step, and handles the Nearby-with-travel-time deep dive cleanly. Should discuss regional sharding at least at a conceptual level. Bonus: mentions delivery zones as polygons rather than radii. |
 | **Staff+** | ~40% breadth, 60% depth | Novel insights, failure-mode anticipation, deep ownership of 2-3 areas. | Candidate anticipates hotspot DCs, discusses CQRS with CDC for extreme read scale, reasons about geospatial index choice (PostGIS polygon containment vs H3 vs Elasticsearch geo_shape) with trade-offs, and addresses cross-region consistency, the soft-reserve / hard-commit pattern, and blast-radius containment. Unprompted: the two inventory consistency tiers (browse vs checkout), the geohash neighbor-expansion requirement, capacity-weighted DC selection, and separation of catalog from inventory as distinct data domains. Should also talk about operational concerns: invalidation correctness, monitoring for overselling as a business-critical alert, and graceful degradation when the travel-time provider is unavailable. |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 📐 Requirements and Data Model
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is the core of a GoPuff-style design, and what scale numbers do you work with?</summary>
+
+Two patterns meet: **geospatial** (which DCs can reach this user within about an hour) and **inventory** (never sell the same physical unit twice). In scope are availability queries for a location and atomic order placement. Targets are 10,000 DCs, 100,000 SKUs, about 10M orders a day (roughly 115 per second on average, several times that at peak) and about 20,000 availability queries per second, with p99 under 100 ms on reads. Availability results may be seconds stale, but order commits must reflect the truth.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What are the entities, and which one is contended?</summary>
+
+`Item` is the global SKU, `DistributionCenter` has a location, delivery zone polygon and hours, `Inventory` is the quantity of an item at a DC keyed by `(itemId, dcId)`, and `Order` is the purchase. `DistributionCenter` rarely changes and drives the hot read path. `Inventory` rows take the write contention, one decrement per order line. Catalog and inventory are kept as separate data domains because catalog changes over days while inventory changes per second.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Why does <code>POST /orders</code> take a location, and why doesn't the client choose the DC?</summary>
+
+The server re-validates that the resolved DC still covers the location and has stock at commit time, since the browse results may be stale. The client sees only aggregate `quantity` across eligible DCs, so the server owns DC selection. A failed check returns `409 Conflict`, and the order either succeeds atomically or fails cleanly.
+
+</details>
+
+### 🗺️ Geospatial Search
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Why is a plain Haversine radius query wrong for finding nearby DCs?</summary>
+
+Straight-line distance ignores roads and barriers. A DC across a river with no nearby bridge can be 0.5 miles away yet 15 minutes by road, and traffic changes drive time a lot in dense cities. Calling a travel-time API for all 10K DCs per request would be far too costly and slow. The page's answer is staged filtering: `ST_Contains` on hand-drawn delivery polygons (which encode road reachability), a coarse Haversine bounding-box prefilter to limit polygon tests, then a travel-time API call on the small shortlist only for a true ETA.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Compare PostGIS, geohash, H3 and Elasticsearch for the geospatial index.</summary>
+
+**PostGIS with a GIST index** is the default here since inventory already lives in Postgres, it handles polygon containment in O(log n), and it needs one line of DDL. **Geohash** is cheap and cache-friendly, but you must query the user's cell plus the 8 neighbours, or a user near a cell boundary misses a DC. **H3** hexagons are more uniform, which suits "within N minutes" shapes, and give a natural shard key. **Elasticsearch `geo_shape`** supports polygon containment and can combine with catalog search, at higher operational cost. Start with PostGIS and move only if the geo layer becomes a bottleneck or search is folded in.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · A user stands exactly on the border between two geohash cells. What goes wrong?</summary>
+
+Two DCs can be equally close but fall in different cells, so querying only the user's own cell misses one entirely. Always query the user's cell plus its **8 neighbours**. Neighbour lookup is O(1) via a library, so it is a standard pattern and not a performance concern. Delivery polygons and H3 reduce this edge-case distortion.
+
+</details>
+
+### 🔒 Inventory Consistency
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Why keep orders and inventory in the same database instead of Redis for inventory?</summary>
+
+Splitting them creates a distributed transaction: a crash between "write order" and "decrement inventory" leaves them out of sync. Fixing that needs compensating logic and distributed locks, and overlapping items can deadlock. Putting `Inventory` and `Order` in one relational store gives a single ACID transaction that checks stock, decrements and writes the order, committing together or not at all. That is the simplest route to strong consistency without distributed locking.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Two users buy the last unit at the same moment. Walk through what happens.</summary>
+
+Use an optimistic conditional decrement: `UPDATE inventory SET available = available - 1 WHERE ... AND available > 0`. Exactly one statement matches, so one user gets `1 row affected` and a `201`, and the other sees `0 rows affected` and gets a `409`. No lock is held across the check, and the conflict path is explicit and deterministic. For hot items this is preferable to `SERIALIZABLE` isolation, which produces serialization failures that need retry logic.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · How does the soft reserve and hard commit pattern work, and what does it buy you?</summary>
+
+At checkout initiation the service soft-reserves by incrementing a `reserved` counter on a row with a TTL (10 minutes in the page), without touching `available`. On payment success it hard-commits: decrement `available`, increment `sold`, delete the reservation. On failure, timeout or TTL expiry the reservation is released by a background job. This avoids holding a DB lock during a slow external payment call while still preventing double-sells, and abandoned carts return stock automatically. Note the page treats payment itself as out of scope.
+
+</details>
+
+### ⚡ Read Scaling and Sharding
+
+<details>
+<summary><strong>Q10 · Senior</strong> · How do you serve 20K availability queries per second?</summary>
+
+Two layers, deliberately on a weaker consistency tier. First, a **Redis cache** keyed by something coarse like `(h3_cell, itemId_batch)` with a 30 to 60 second TTL, which collapses most of the load into a few origin fetches per window. Second, **Postgres read replicas** serve cache misses, where a few seconds of lag is fine. Writes always go to the primary. The browse count commits to nothing, so staleness is acceptable.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · The cache says 5 left but the item is sold out. How do you keep the system honest?</summary>
+
+Browse and checkout are **two consistency tiers over one inventory number**. A stale browse count only sets expectations. `POST /orders` never reads cache or replicas and uses the primary's conditional write, so an oversold item is rejected with a `409` at write time. To limit staleness, the Orders Service publishes invalidations for affected cache keys on commit, so the cache never serves oversold state longer than the TTL even in the worst case. The UX cost is an occasional "sorry, gone" at checkout.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · The single Postgres primary becomes the write bottleneck. How do you shard?</summary>
+
+Shard by **geography**, for example by H3 resolution-4 cell or the first three digits of the zip code, giving dozens to hundreds of shards. A user in Los Angeles never orders from a DC in Boston, so there is no cross-shard transaction in the common case. Catalog stays globally replicated since it is small and read-heavy, while inventory and orders follow the shard key. Route order writes by resolving the DC's region first. For the rare order that spans regions near a boundary, reject multi-DC fulfillment (or use two-phase commit), and the page's recommendation is to design away from cross-shard orders instead of building 2PC for a fraction of a percent of traffic.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · A user sits between two DCs. How do you pick which one fulfils the order?</summary>
+
+Not simply nearest-first. If DC-A is 2 km away but 90 percent full and DC-B is 3 km away at 20 percent full, DC-B may fulfil and dispatch faster. Use a **capacity-weighted score** combining a distance penalty with the current fill ratio, and evaluate item availability at each candidate DC in the same query. This lowers the chance that the nearest DC is sold out at peak. The trade-off is a more complex selection query and a score that needs tuning.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · What are the failure modes and how does the design degrade gracefully?</summary>
+
+Read paths survive partial failure because they rest on cache and replicas, and the in-memory polygon cache (refreshed about every five minutes) means only the travel-time lookup depends on an external call. If that provider is slow, fall back to polygon-only eligibility. If the cache is cold or down, replicas serve reads at higher latency. Orders are the strict path: they need the primary, and a failed or conflicting decrement returns a clean `409` instead of a partial order because everything is in one transaction. Early on, with no polygons, fall back to a configurable radius and document the shortcoming.
+
+</details>
 
 ---
 

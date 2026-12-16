@@ -56,21 +56,23 @@ Instagram is a photo- and video-sharing social network. A user uploads rich medi
 
 ## 🧒 Layman's Explanation
 
-Imagine a **yearbook of your friends' photos that updates every minute** as everyone keeps adding new pictures. Instead of waiting until June for the printed copy, every time you flip it open, the latest snapshots from the people you care about have already been pasted in. That is what your Instagram feed is — a living yearbook, assembled fresh each time you pull down to refresh.
+Picture a **mailroom** serving a huge neighbourhood. When an ordinary friend posts a photo, the mailroom (the **fan-out worker**) drops a copy into each follower's **mailbox** (a precomputed **feed list in Redis**), so opening the app just means reading your own mailbox. A famous person has far too many followers to stuff that many mailboxes, so their photos stay on a **public notice board** (pulled at read time) and get merged in when you look. The photos themselves sit in a big **warehouse** (object storage) and are handed out in the right print size from a **local pickup shop** (the CDN).
 
-Or picture a **magic refrigerator door** that auto-organizes photos by who took them and when. You stick a photo on it, and tiny invisible hands sort it onto the right shelves for everyone you've shared it with, newest at the top. You never have to file anything yourself.
+```mermaid
+flowchart LR
+    A["Friend posts<br/>(new post)"] --> B["Mailroom<br/>(fan-out worker)"]
+    B -->|"normal account"| C["Follower mailboxes<br/>(Redis feed lists)"]
+    A -->|"celebrity"| D["Notice board<br/>(pulled on read)"]
+    C --> E["You open the app<br/>(Feed Service)"]
+    D --> E
+    E --> F["Pickup shop<br/>(CDN)"]
 
-Or think of a **photo album shop with infinite albums on infinite shelves**. There is a conveyor belt running through the shop, arranged in chronological order, that grabs only the albums belonging to people you follow and shows them to you in the order they were posted.
-
-Behind the scenes, four little machines do the work. The first is the **photo upload pipeline** — when you tap "share," your photo flies straight into a giant warehouse called S3, then a workshop resizes it into thumbnail, medium, and large copies and stamps them onto a worldwide delivery network (the CDN) so anyone, anywhere, gets the right size fast. The second is the **feed assembler**, which gathers recent posts from everyone you follow.
-
-There are two ways the assembler can work. For most people, the system uses **push** — the moment you post, it stuffs a copy of your post into each follower's mailbox so opening the app is just "read my mailbox." But pushing to a celebrity's 100 million followers would melt the mailroom, so for famous accounts the system uses **pull** — your feed grabs their posts on the fly when you open the app, mixing them with your already-stuffed mailbox. Normal users get push, celebrities get pull.
-
-A third machine handles **stories**, the 24-hour ephemeral posts whose readers all show up in the first few hours like a flash mob, then vanish. And the fourth trick is **cursor pagination** — instead of saying "give me page 2," your phone holds a bookmark pointing to the exact post you last saw, so even as new posts pile up at the top, your scroll position stays glued in place and you never see duplicates or skips.
-
-### When the analogy breaks down
-
-The yearbook metaphor falls apart fast at real scale. Instagram has roughly **500 million daily active users** posting around 100M times a day — no actual yearbook, magic fridge, or album shop comes close. The feed isn't really chronological anymore: an **ML ranking model** reorders posts by predicted engagement, so the "conveyor belt" is actually a smart recommender that demotes posts you'll skip and promotes ones you'll linger on. The platform isn't just photos either — **Reels** (short-form video competing with TikTok), **live streaming**, in-app **shopping** with checkout, and **end-to-end encrypted DMs** all share the same app but have radically different storage, latency, and trust models. And the "delivery network" is a globe-spanning system of regional data centers, edge POPs, ML inference clusters, and integrity systems for spam, copyright, and safety — none of which fit on a fridge door.
+    style B fill:#FFF6C9
+    style C fill:#EAF5FD
+    style D fill:#FCE5EA
+    style E fill:#DDF3EC
+    style F fill:#EDE8FA
+```
 
 ---
 
@@ -471,6 +473,118 @@ A simple SHA-256 of the media bytes will not catch a re-upload of the same photo
 | **Stories** | Mentions TTL. | Separate storage path, per-user active-stories sorted set, S3 lifecycle for physical deletion. | Distinguishes story access pattern from feed, justifies why stories are *not* fanned out, reasons about the bursty read curve. |
 | **Scaling** | Handwaves "we'd shard it." | Picks shard keys (authorId for posts, followerId for follows), sizes Redis. | Describes a realistic 0 → hyperscale evolution with explicit triggers, trade-offs, and what is deliberately deferred at each stage. |
 | **Operations** | — | Mentions metrics, p99 latency. | Capacity planning, regional failover, chaos testing, cost model, on-call ergonomics. |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 📐 Requirements and Estimates
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What do you clarify before designing Instagram, and what do you leave out of scope?</summary>
+
+In scope are three things: create a post with photos or videos and a caption, follow users, and view a **chronological feed** of followed accounts. Likes, comments, search, stories, Reels, live streaming, DMs and ranking are out of scope (stories come back as a deep dive). The non-functional targets are about 500M DAU, about 100M posts a day, a read-heavy workload, a feed under 500ms, photos up to about 8MB and videos up to about 4GB. Availability wins over strong consistency, so a freshly posted photo may reach followers a few seconds late. Media must never be silently lost.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Senior</strong> · Do a quick back-of-envelope on write rate and media storage from the page's numbers.</summary>
+
+100M posts a day is roughly 100M / 86,400, about **1,200 posts per second** on average, with peaks well above that. Storage is bounded by the media limits: if every post carried an 8MB photo, that would be a ceiling of about 800TB of originals a day, before the extra resized variants. Reads dominate, because every post is viewed by many followers. The conclusion is that the post write rate is modest, while **media bytes** and **feed reads** are the real scaling axes. That is why media goes to object storage plus a CDN and feeds are precomputed.
+
+</details>
+
+### 🔌 Upload, Data Model and API
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Why does upload use a presigned URL in two steps instead of posting the file to your API?</summary>
+
+The client asks `POST /media/upload-url` for a short-lived presigned `PUT` URL and then uploads the bytes **directly to S3**. After that it calls `POST /posts` with the returned `mediaId`. The app tier never sees the file body, which keeps 8MB+ requests from tying up app servers. The trade-off is a two-phase flow with a media record that can exist before any post uses it. That is why the `media` row and the `post` row have separate lifecycles.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Why must the original upload never be served to end users?</summary>
+
+The original carries unstripped **EXIF** data such as GPS coordinates, device serial numbers and shooting timestamps. Serving it would leak things the uploader never meant to share. It is also 8 to 20 MB, which is too heavy for mobile clients. The encoding worker strips EXIF and re-encodes derived variants (150, 320, 640 and 1080px for photos, HLS 480p, 720p and 1080p for video). All traffic goes to those variants through the CDN. The original stays in cold storage for DRM and DMCA workflows.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · Why use cursor pagination for the feed, and what does the cursor contain?</summary>
+
+With `LIMIT/OFFSET`, new posts arriving at the top shift every item down, so a scrolling user sees duplicates or skips posts. A **cursor** points at content instead of a position. It encodes the composite `(createdAt, postId)` of the oldest item on the page. The server then returns items strictly older than that pair. `postId` is needed as a tiebreaker because two posts can share the same millisecond timestamp. New posts at the top never disturb pages already served.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · A client calls <code>POST /posts</code> before the media has finished processing. What happens, and how do you make video feel fast?</summary>
+
+The media row moves through `uploading`, `processing` and `ready`. The Post Service either refuses media that is not `ready`, or accepts the post and keeps it hidden until it is. For video, the worker encodes the **first 10 seconds** at the lowest bitrate synchronously (about 1 to 2 seconds) and sets `partial_ready`, so playback can begin. The full bitrate ladder continues asynchronously and the status moves to `ready`. The trade-off is extra pipeline complexity in exchange for removing the long "processing" wait on video posts.
+
+</details>
+
+### 📰 Feed Generation
+
+<details>
+<summary><strong>Q7 · Mid</strong> · Compare fan-out on read and fan-out on write for the feed.</summary>
+
+**Pull (fan-out on read)** queries the recent posts of everyone you follow and merges them. Writes are cheap, but a user following 500 accounts triggers a scatter-gather over many shards on every load, which blows the 500ms budget. **Push (fan-out on write)** prepends `(postId, createdAt)` to each follower's Redis list at post time, so a read is a single `LRANGE`. Reads are fast, but one post by an account with 100M followers means 100M writes. Neither works alone, which leads to the hybrid.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Walk me through the hybrid feed read and write paths.</summary>
+
+On write, a router checks a `high_fanout` flag. Normal accounts are fanned out into each follower's Redis list. Celebrities are **not** fanned out. On read, the Feed Service reads the precomputed list, separately queries recent posts from the user's celebrity followees (a small set, typically dozens), merges and sorts in memory by `(createdAt, postId)`, and returns a page. This caps write amplification by the threshold and read amplification by how many celebrities one user follows. The Redis list is bounded (for example the latest 1000 entries) and backed by durable storage for rebuilds.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Is the celebrity threshold a constant? What happens when an account blows past it?</summary>
+
+No. It should be computed per account from measured **write amplification** and fan-out queue depth. An account can grow from 5K to 500K followers within hours during a viral event, so the routing flag has to flip automatically without manual ops. If fan-out workers are overloaded, you can shift more accounts to pull so fewer posts are fanned out, and you monitor that feedback loop continuously. Migrating an account across the threshold is done at a quiet time with its routing flag updated.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · A user unfollows someone. How do you handle the entries already in their feed list?</summary>
+
+Do **not** remove them synchronously. Scanning a 1,000-entry list for every post by that `authorId` is O(N) and adds latency to an action users expect to be instant. Instead, filter at read time: for each entry, check that its `authorId` is still in the follow set and silently skip it if not. A periodic background reconciliation job rebuilds feed lists to clear accumulated dead entries. The trade-off is slightly more work per read and a little stale data in Redis. A new follow works the other way, by backfilling the followee's recent posts into the follower's list.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · While a user scrolls, a celebrity they follow posts. How do you stop it from corrupting the page order?</summary>
+
+If the celebrity query re-ran on every paginated request, new celebrity posts would inject into the middle of the feed mid-scroll. So on page 0 you record the **upper-bound timestamp** of the celebrity query and encode it in the opaque cursor (the page gives `ts`, `postId` and `celeb_before`). Later pages pass it as a `before=` constraint, so the celebrity window stays frozen for the whole scroll session. New posts show up on the next refresh. The cursor stays opaque to the client, so the format can change.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · An inactive user returns after months and their Redis feed list is gone. What happens, and how do you avoid a DB spike?</summary>
+
+The first request triggers a cold rebuild: query recent posts for every followee, merge-sort and repopulate Redis. For a user following 2,000 accounts that can mean 2,000 queries, enough to spike database latency. The production pattern is to detect the stale list during the request, return the freshly built feed, and **repopulate Redis asynchronously** before the user reaches page two. This works because the Posts DB is the source of truth and the feed list is a derived, eventually consistent view. Read-your-writes on a user's own profile also goes to the Posts DB, not the feed cache.
+
+</details>
+
+### 🌍 Stories and Scale
+
+<details>
+<summary><strong>Q13 · Staff</strong> · How do you store 24-hour stories, and why not fan them out like posts?</summary>
+
+Story media uses the same S3, encoding and CDN pipeline. An S3 **lifecycle policy** physically deletes objects after 25 or more hours, so the app issues no per-expiry deletes. Metadata sits in a `stories` table with a TTL. The active-stories index is a per-user Redis sorted set scored by `createdAt`, read with `ZRANGEBYSCORE` from `now - 86400`. Entries are filtered lazily on read, plus a background sweeper for items older than 25h, because eager deletion would create unpredictable write spikes. Stories are not fanned out because the live set is tiny and per-followee lookups are cheap, while fan-out would repeat the celebrity write-amplification problem for content that dies in a day.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · How does the design change to survive the loss of a whole region at 10M+ users?</summary>
+
+Metadata (Posts DB and follow graph) goes **multi-region active-active** with region-local writes and asynchronous cross-region replication. Each region has its own Redis feed cluster, filled by region-local fan-out. Object storage is geo-partitioned: media lives primarily in the region it was uploaded to, with lazy cross-region replication, and the CDN routes origin pulls to the nearest origin. Old media moves to cheaper tiers (S3 IA or Glacier) behind long CDN TTLs. The costs are replication lag during network events and conflict handling, so at this scale the failure modes are mostly operational: hot-key storms, origin shield failures and capacity planning.
+
+</details>
 
 ---
 

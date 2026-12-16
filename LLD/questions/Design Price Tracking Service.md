@@ -62,21 +62,22 @@ A price tracking service (in the spirit of CamelCamelCamel) lets users look up t
 
 ## 🧒 Layman's Explanation
 
-Imagine you have a friend who watches the grocery store flyer for you every single week. The moment your favorite cereal hits $2.99, they text you: "buy now!" You no longer have to manually walk past 50 different stores checking shelf prices. That friend, scaled up to the entire internet, is a **price tracking service**. CamelCamelCamel and Honey are the most famous examples — they watch product pages on Amazon (and other retailers) and tell you when something on your wishlist drops below the price you're willing to pay.
+Imagine a friend who **checks grocery store flyers** for you. They visit the shops you care about more often than the ones you ignore (**tiered scrape scheduling**), politely and in disguise so the shops do not throw them out (**proxies and rate limits**). They write a price in their **notebook** only when it changes (**time-series history**). When a price drops to your target and stays there long enough to be real, not a typo, they text you once (**alert matching with deduplication**).
 
-Another way to think about it: there are services like Yahoo Finance that show you the historical chart of a stock's price. A price tracker is the same idea, but for consumer goods. You can pull up a chart and see whether Amazon's "Big Sale!" banner is genuine or whether the listed price is actually higher than it was last month — a notorious trick retailers play. It's also a bit like a weather alert system, except the storm front you're watching is "Sony headphones dropped below $250."
+```mermaid
+flowchart LR
+    A["Shop flyers<br/>(marketplace pages)"] --> B["Polite checker<br/>(scraper workers and proxies)"]
+    B --> C["Cleaning desk<br/>(sample processor, dedup)"]
+    C --> D["Price notebook<br/>(time-series DB)"]
+    C -->|"price changed"| E["Wish list lookup<br/>(Redis watcher index)"]
+    E --> F["One text message<br/>(notification worker)"]
 
-Under the hood, several things have to work together:
-- **Web scraping:** the service visits Amazon and Walmart product pages on a schedule and pulls the price out of the HTML. It has to look like a real browser and respect rate limits so the retailer doesn't slam the door shut.
-- **Smart scheduling:** popular items get checked hourly; obscure items get checked once a day. Hot products earn more attention because that's where users are watching.
-- **Storage:** millions of products multiplied by years of history is a tidal wave of data points, so the service uses a time-series database optimized for that shape.
-- **Alerts:** when the price crosses your target, an email or push notification fires.
-- **Anti-bot detection:** Amazon does not love being scraped. CAPTCHAs, rate limits, and IP rotation become a daily battle.
-- **Browser extension:** install a plugin and the historical price chart appears inline on the product page itself, so you can decide right there whether to buy.
-
-### When the analogy breaks down
-
-A flyer-watching friend is purely passive — they read the prices, you decide. Real services like Honey do far more: they integrate directly with the checkout page to auto-apply coupon codes, recommend cashback offers, and even detect dynamic pricing where Amazon shows *you* a different price than it shows your neighbor. That kind of personalized-pricing detection requires comparing prices across many users in real time, which is a significantly harder problem than simply watching a single product page on a schedule.
+    style B fill:#EDE8FA
+    style C fill:#DDF3EC
+    style D fill:#EAF5FD
+    style E fill:#FFF6C9
+    style F fill:#FCE5EA
+```
 
 ---
 
@@ -551,3 +552,117 @@ A tracked product's price in USD should not be displayed as-is to a user in Euro
 | **Alerting** | In-line alert check after each sample. | Separate alert matcher using a Redis watcher index, idempotency keys, cooldowns. | Two-stage coalesced pipeline, per-user windowing, delivery-tier SLAs, ML-based significance filter. |
 | **Scaling** | Adds a cache and more workers. | Moves to Kafka + stateless services, shards the scraper frontier. | Multi-region active-active, tiered watcher index, change-detection model, and a path to cross-marketplace. |
 | **Failure modes** | Notes retries. | Reasons about scraper bans, TSDB write pressure, and alert storms. | Discusses how each stage's bottleneck forces the next stage's architecture, and what telemetry (parse success, cycle completion, alert latency) drives the transitions. |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 📐 Requirements and Scale
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is hard about a price tracking service, and what scale numbers matter?</summary>
+
+The UI and alert logic are easy. The hard part is the **data pipeline**: re-scraping hundreds of millions of products politely, deduplicating noisy samples, and fanning alerts out quickly. Scale: about 500M products in the marketplace (you track only those someone watches plus a popular long tail), about 1M active extension users, and tens of millions of cumulative watchers. Targets are a notification within about 1 hour of a price change, chart reads under 500 ms p99, and availability over consistency (charts can lag by minutes). Scrapers must respect `robots.txt` and rate limits.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What are the entities, and how is a price sample modelled?</summary>
+
+`Product` (canonical marketplace ID, slow-changing metadata), `PriceSample`, `Watcher` (user, product, optional `target_price_cents`), `Alert` (write-once log of what was sent) and `User`. A `PriceSample` is an **immutable time-series row** keyed by `(product_id, observed_at)` with price in cents, currency, availability, source (scraper or extension) and variant. A bad sample is flagged and excluded from charts, never updated, so the table stays insert-only, which suits time-series engines.
+
+</details>
+
+### 🕷️ Scraping
+
+<details>
+<summary><strong>Q3 · Senior</strong> · How do you scrape a marketplace at scale without getting banned?</summary>
+
+Treat the scraper fleet as first-class infrastructure. Workers pop due jobs from a **URL frontier** (a Redis sorted set by `next_scrape_at`), check a shared per-`(hostname, egress_ip)` **token bucket** (Redis plus Lua, for example about 2 requests per second per IP), and use a rotating proxy pool with health tracking, so IPs that see a CAPTCHA, 429 or 403 go into cooldown (for example 2 to 6 hours). Vary headers and fingerprints, because a static User-Agent is blocked within hours, and cache and honor `robots.txt`. A single process enforcing limits is a point of failure, so politeness is distributed through the shared bucket.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · A site changes its HTML and your parser starts returning nothing. How do you detect and handle it?</summary>
+
+Version the parsers, stamp each sample with `parser_version`, and run a **canary job** that continuously scrapes a golden set of about 1,000 products and alerts on-call when parse success falls below a threshold. Multiple parser versions can run during a rollout. Use a headless browser (Playwright) only when a static parse fails to find a price, since about 90 percent of pages parse from static HTML and the browser farm is expensive. CAPTCHA hits mark the product for delayed retry rather than blocking a worker.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · You cannot scrape 500M products uniformly. How do you schedule?</summary>
+
+Tier by demand: tier A (at least one active watcher) about every 15 minutes, tier B (popular, unwatched) about 6 hours, tier C (long tail) about 24 hours, re-evaluated hourly. Add **adaptive frequency**: a product unchanged for 30 days stretches its interval up to a per-tier cap (for example 4x), and a detected change resets it. That can cut load 10 to 100x for stable items. Extension `change_hint` events promote a product to an urgent re-scrape, and creating a watcher promotes it immediately. Shard the frontier by `hash(product_id) % N`, and under backlog skip tier C before any tier A job slips. Track cycle time for tier A as an SLO (alert above 30 minutes).
+
+</details>
+
+### 🧹 Sample Quality
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Samples come from retried scrapers and many extension users. How do you deduplicate?</summary>
+
+In layers: a content hash of `(product_id, variant_id, price_cents, minute_bucket)` used as the Kafka key, a short-window Redis `SETNX` key (15-minute TTL) to drop in-flight exact duplicates, and **no-op dedup**: if the price and availability equal the last stored value, only update `last_seen_at` and skip the insert. The no-op rule keeps the series sparse and can cut row volume by 95 percent or more for stable products. Variants are deduplicated and stored per `(product_id, variant_id)`. Without dedup the TSDB balloons, charts show false volatility and alerts flap.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · A sample says a $300 item costs $1. What stops a million false alerts?</summary>
+
+Quarantine and corroboration. A sample more than 80 percent below the 30-day minimum is routed to a quarantine partition and re-examined after 30 minutes. It is promoted only if a scheduled scrape confirms it, otherwise discarded. Alert matching adds guards: the price must stay below target continuously for at least 30 minutes and be plausible versus the 90-day minimum (for example not below 20 percent of it), else the alert is deferred. The trade-off is slower alerts in exchange for trust in them.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Staff</strong> · Extension users report prices. How do you trust them?</summary>
+
+Treat them as untrusted. Use short-lived JWTs and per-user and per-product rate limits (for example 60 per user per hour and 5 per product per user per hour), with throttled requests silently dropped via 202. Validate server-side that the price is within plus or minus 80 percent of the last known price, sending outliers to quarantine. Extension samples start as `tentative` and are promoted to `confirmed` when two independent users agree within 10 minutes or the next scrape agrees, and only confirmed samples can trigger alerts. Add per-user trust scores, and use disagreements of more than 5 percent as `change_hint` signals to the scheduler.
+
+</details>
+
+### 🔔 Alerts
+
+<details>
+<summary><strong>Q9 · Senior</strong> · A price changes on a popular product. How do you find affected watchers quickly?</summary>
+
+Keep a Redis sorted set `watchers:{product_id}` with score `target_price_cents` and member `watcher_id`, so a score range query returns exactly the watchers whose target is reached by the new price in O(log N + K), with no per-event database scan. Only after finding triggered watchers do you touch Postgres for delivery preferences. Index updates on watcher create and delete are O(log N). Note the range direction: a drop alerts watchers whose target is at or above the new price, so the query should span from the new price upward (see the concern about the page's `0..new_price` range).
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · How do you avoid duplicate or spammy notifications?</summary>
+
+Write the alert row and an **outbox** row in one Postgres transaction. A delivery worker reads the outbox, sends, and marks delivered, so a crash after sending only causes a retry that the notification service deduplicates on `(alert_id, delivery_channel)`. **Coalesce** per `(user_id, product_id)` over a 5-minute window so a flash sale with many variant updates sends one notification with the lowest price. Add a 24-hour **cooldown** per watcher (or until the price rises above target and drops again), and deliver by tier: push immediately, email in 5-minute digests, SMS only on opt-in and under quotas, so slow channels never block fast ones.
+
+</details>
+
+### 🗄️ Storage and Charts
+
+<details>
+<summary><strong>Q11 · Senior</strong> · Why not plain Postgres for price history, and what do you use?</summary>
+
+At 500M products with daily samples you reach billions of rows a year, and a B-tree on `(product_id, observed_at)` degrades past a few hundred million rows. **TimescaleDB** is the default: SQL ergonomics, hypertables with weekly time chunks plus hash space partitioning by `product_id`, chunk pruning on range queries, continuous aggregates and native compression. ClickHouse is the alternative for heavier analytics such as finding products at a new 90-day low. Storing only changes cuts write volume 10 to 50x.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · How do you serve a multi-year price chart in under 500 ms?</summary>
+
+Route by range. Short ranges (for example the last 7 days) read raw samples, ranges beyond about 90 days read precomputed **daily min, max and avg** continuous aggregates, and the History Service picks the table from the requested range and granularity. The current price and last 7 days of raw samples for the top-N popular products sit in a Redis sorted set checked before the TSDB. Retention tiers: raw for 90 days hot, daily aggregates kept indefinitely, monthly aggregates exported to Parquet on S3. Chunks older than 7 days are compressed, and prices compress about 10 to 20x.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Mid</strong> · How do you handle currency in stored prices and charts?</summary>
+
+Store prices in cents in the retailer's native currency and never convert on write. The History Service converts for display at query time using a daily exchange-rate table, and charts label the native currency. Retrospective conversion would distort the chart as exchange rates shift.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · Walk through the end-to-end flow from a scrape to a user notification, and where it can fail.</summary>
+
+The scheduler pops a due job, a worker passes the token bucket and a healthy proxy, fetches and parses the page, and publishes to the Kafka `raw_samples` topic. The Sample Processor dedups, validates, quarantines suspicious values, writes to the TSDB and emits `price_change` only when the price differs from the last known one. The Alert Matcher queries the Redis watcher index, applies the sustained-low and plausibility checks, writes alert plus outbox, and delivery workers send. Failure points: blocked proxies (mark dirty, delay retry), parse breakage (canary alert), false lows (quarantine), duplicate sends (outbox plus receiver dedup), and cycle time drifting past 30 minutes (add proxy capacity or degrade tier B).
+
+</details>
