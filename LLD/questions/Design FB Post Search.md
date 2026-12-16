@@ -62,19 +62,22 @@ The interesting constraints sit at the intersection of write volume (posts and l
 
 ## 🧒 Layman's Explanation
 
-Imagine you walk into a massive library and ask for a book about "World War II naval battles." You don't grab a flashlight and start reading every book on every shelf — you'd be there for years. Instead, you go to the **card catalog**, look up the topic, and walk away with a tidy list of call numbers. A search engine builds that catalog for you. The technical name is an **inverted index**, but it's really just a topic-to-locations map. Open any cookbook and flip to the back — that alphabetical list ("chicken... 12, 47, 89") is exactly the same idea: each ingredient maps to the pages it appears on.
+Imagine a giant library where you want every book that mentions "purple bicycle". Reading every book is hopeless. Instead you use the **index at the back of a cookbook**: each word lists the pages it appears on. Facebook keeps that kind of directory for billions of posts (an **inverted index**). Every word points to a list of posts containing it, and the list is kept pre-sorted two ways, newest first and most-liked first. A search is then a quick lookup of the word's list instead of a scan of every post.
 
-Now scale that up. Facebook is a giant game of "Where's Waldo" with 10 billion posts. You're hunting for the one post that mentioned "purple bicycle." Reading every post is impossible — even at a million posts per second, it takes hours. So Facebook keeps a directory: "purple bicycle → posts 14, 392, 7821." Every word in every post becomes a key, and each key points to the list of posts containing it. Searching becomes "intersect the word lists" instead of "scan everything."
-
-Three things make this hard at Facebook scale:
-
-- **It doesn't fit on one machine.** Trillions of posts means the index is **sharded** across thousands of machines — usually split by word, so all entries for "bicycle" live together.
-- **Ranking.** Search "wedding" and you get billions of hits. Which 20 do you show? The system ranks by recency, by your social graph (your friends' posts first), and by engagement — like a thoughtful librarian who knows you and recommends accordingly.
-- **Real-time updates.** You post something now and expect to find it 30 seconds later. The index has to update *fast*, usually via a **Kafka pipeline** that streams new posts straight into the indexers.
-
-### When the analogy breaks down
-
-A real Facebook search has to handle **typos** ("becycle" should still find "bicycle"), **synonyms** ("vehicle" should find "car"), **multilingual** queries, **privacy filtering** (you can't search posts from people who blocked you), and **ranking models** trained on billions of clicks. The cookbook index is a gentle introduction — the production system is closer to a librarian who speaks every language, reads minds, and quietly hides books from people who shouldn't see them.
+```mermaid
+flowchart LR
+    A["New post written<br/>(Post DB)"] --> B["Librarian reads it<br/>(indexing worker)"]
+    B --> C["Word to pages lists<br/>(inverted index in Redis)"]
+    D["Reader asks for a word<br/>(search query)"] --> C
+    C --> E["Top 20 pages already sorted<br/>(newest or most liked)"]
+    E --> F["Fetch the full posts<br/>(hydrate from Post service)"]
+    style A fill:#EAF5FD
+    style B fill:#FFF6C9
+    style C fill:#EAF5FD
+    style D fill:#DDF3EC
+    style E fill:#DDF3EC
+    style F fill:#EAF5FD
+```
 
 ---
 
@@ -530,6 +533,120 @@ The practical implication: aggressive result caching with Redis provides a large
 | Mid | ~80% breadth, ~20% depth | Clear APIs, correct data model, both write and read paths present, basic awareness of caching and TTLs. Accept interviewer nudges toward optimizations without being thrown off. | Get to a working end-to-end design. One deep dive (usually the inverted index itself) is enough. |
 | Senior | ~60% breadth, ~40% depth | Move through the initial design quickly, then focus the conversation on the critical path: the inverted index structure, how writes fan out, how reads stay under 500ms. Name trade-offs explicitly (memory vs latency, freshness vs write amplification). Articulate why LIKE '%query%' fails and why Elasticsearch uses document sharding rather than term sharding. | Proactively surface the hot-key problem, the like-update volume, the need for sharding, and the CDC pipeline as the correct write-decoupling pattern before being asked. |
 | Staff+ | ~40% breadth, ~60% depth | Multiple deep dives with concrete configuration choices (Redis sorted set vs list, shard count, milestone thresholds, CDC vs app-level events, ES refresh interval tuning, ILM policy configuration). Draw on real operational experience: segment merges, hot shard mitigation, regional consistency, privacy enforcement at query time vs index time. Articulate why social signals dominate text relevance in production. | Identify non-obvious issues before the interviewer (duplicate event delivery, index drift after a replay, sort-order skew from milestone approximation, long-tail query cache hit rate assumptions, typeahead as a distinct system) and propose concrete mitigations with novel angles. |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 📐 Requirements and Data Model
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the requirements and the hardest constraints for post search?</summary>
+
+Users create posts, like them and search by keyword, sorted by **recency or like count**. The targets are **p50 search latency under 500 ms**, index freshness within **one minute**, and every post retrievable even if older posts surface more slowly. Availability on the read path matters more than strong consistency, so like counts can be eventually consistent. The hard parts are write volume (posts and likes both touch the index), read latency, and skewed keywords where one token maps to tens of millions of posts.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why does the search endpoint use a cursor and not page numbers?</summary>
+
+The index shifts underneath the user: new posts appear and like counts change. A cursor encodes the last seen timestamp for recency, or the last seen `(likeCount, postId)` tuple for likes, so pages stay stable against concurrent writes. Page numbers would repeat or skip results.
+
+</details>
+
+### 🗂️ The Inverted Index
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Explain an inverted index and how a post gets into it.</summary>
+
+It flips "post contains words" into "word appears in posts": each token maps to a posting list of post IDs. When a post arrives, lowercase it, strip punctuation, split on whitespace and optionally drop stopwords. "The cat sat on the mat" becomes `{cat, sat, mat}`, and the post ID is added to each token's list. A search looks up the lists instead of scanning posts.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Why keep two structures per token, and what are they?</summary>
+
+One posting list cannot cheaply serve both sort orders. `idx:recency:<token>` is a Redis list with `LPUSH` on insert and `LTRIM` to cap it, so the head is the newest. `idx:likes:<token>` is a Redis sorted set scored by like count, so `ZREVRANGE` returns the top-N in O(log N + page size). Without precomputed order, a popular keyword would need millions of IDs pulled, hydrated and sorted inside the 500 ms budget.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · How do you handle multi-word queries like "cat mat"?</summary>
+
+You must intersect the posting lists. Naive intersection of two huge sorted sets is expensive, so pull a bounded window (for example top 1k) from each and intersect in memory, which works because lists are capped. For hot phrases, precompute **bigram or shingle indexes** keyed on the ordered pair so it is a single read. With Elasticsearch, a boolean `must` clause does the intersection natively. The two token lookups hit different shards in parallel, so latency is the slower of the two, not the sum.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · The Redis index is lost. What is your recovery story?</summary>
+
+Redis RDB/AOF gives crash recovery, but the **source of truth is Postgres**. Rebuild by replaying the Kafka topics, or by running a backfill that reads all posts from Postgres and re-indexes them. This is why the index is treated as a derived, rebuildable view.
+
+</details>
+
+### 🔀 Sharding and Hot Keys
+
+<details>
+<summary><strong>Q7 · Senior</strong> · How do you shard the index, and what is the downside of that key?</summary>
+
+Shard by **token**: hash the token to a Redis shard (Redis Cluster uses consistent hashing). A single-keyword search needs only one shard round-trip. The downside is hot tokens such as `bts` or `ukraine`, which can saturate one shard. Mitigate with read replicas for hot shards and, as a last resort, **key splitting** into `idx:likes:ukraine#0..N`, with reads fanning out and merging. Splitting adds code complexity, so it is only for extreme cases.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · A keyword matches 10M posts. How do you stop memory per token from exploding?</summary>
+
+Cap each `idx:recency:*` and `idx:likes:*` at about 1k-10k entries. The cap must be high enough that the top-N for either sort order is fully inside the hot index. Overflow lives in cold storage (Elasticsearch warm and cold nodes, or S3-backed segments) and is read only when someone pages past the cap. Tokens not searched for weeks are demoted, then warmed on first query, at higher latency for that request.
+
+</details>
+
+### ❤️ Likes and Freshness
+
+<details>
+<summary><strong>Q9 · Staff</strong> · A viral post gets 50k likes/sec. Why can you not update the index on every like?</summary>
+
+Each like would update `idx:likes:<token>` for every token in the post. A post with 20 tokens at 1,000 likes/sec is 20,000 Redis writes/sec, and 50k likes/sec is about **1M writes/sec** at the same token shards. Instead, update the index only at **milestones**: powers of 2 at the low end and powers of 10 at the high end, which collapses a million likes into roughly 20 writes per token. The authoritative counter stays in Postgres, and the index score is an approximation good enough for ordering.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · If index scores are approximate, how do users still see correct like counts?</summary>
+
+The sort order comes from the approximate indexed score, but the Search service does **query-time reconciliation**: after pulling the top-N IDs, it reads the authoritative like count from the Like service or Post DB for display. Milestone jumps preserve relative order among top posts, so ordering stays approximately right. The consumer emitting milestones is stateful, so it checkpoints the last indexed milestone.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · How does a new post reach the index within a minute without a dual-write problem?</summary>
+
+The Post service writes only to Postgres. **Debezium CDC** reads the WAL and publishes `post-created` to the `post-events` Kafka topic, so there is no case where the DB write succeeds but a separate publish fails. Indexing workers tokenize and issue `LPUSH` and `ZADD` using Redis pipelining. End to end this is roughly 1-5 seconds, inside the one-minute SLA. Watch Kafka consumer lag and autoscale consumers on it.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · Kafka delivers at least once. What breaks in the indexer, and how do you handle it?</summary>
+
+`LPUSH` of an already-indexed post ID creates a duplicate in the recency list. Either check existence before pushing or accept duplicates and dedupe the hydrated results page at read time. `ZADD` with the same milestone score is naturally idempotent, so a replay just sets the same score again. If a worker crashes, the consumer group hands its partition to another worker from the last committed offset.
+
+</details>
+
+### 🏎️ Ranking and Query Performance
+
+<details>
+<summary><strong>Q13 · Senior</strong> · Why not sort at query time, and what would real ranking add?</summary>
+
+Query-time sorting means materializing a posting list that may have 10M IDs, fetching like counts and doing an N log N sort. A precomputed `ZREVRANGE` of the top 20 replaces that with an O(log N + page size) lookup. The problem allows only two sort orders. In production, BM25 alone is wrong for social search, because a close friend's lower-scoring post beats a stranger's high-scoring one. Real ranking adds social-graph distance, engagement, author authority and freshness decay.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · Where does caching help in search, and where does it not?</summary>
+
+Cache the first page of results per `(keyword, sort_by)` with a TTL under the freshness SLA, about 30-60 seconds. The long tail dominates: roughly 90% of queries are unique and cannot be cached, so only the 10% of trending or common queries benefit, and heavy investment gives diminishing returns. For logged-out, unpersonalized results, `Cache-Control: public, s-maxage=30` lets CDN edges absorb trending queries. Deep pagination falls through to Elasticsearch scatter-gather, whose cost scales with shard count.
+
+</details>
 
 ---
 

@@ -67,21 +67,21 @@ The availability-over-consistency choice is load-bearing: it is what lets us lea
 
 ## 🧒 Layman's Explanation
 
-Imagine a magic shared closet. You have a closet in your house that's somehow connected to identical closets in your friends' houses. Hang a coat in yours, and within seconds the same coat appears in all of theirs. Take it down, and it disappears from all of them too. That's file sync — the closet (folder) feels local and personal, but it's actually mirrored across every device that's invited in. Dropbox is that closet, scaled to billions of items and millions of people.
+Imagine a **magic shared closet** wired to matching closets in your other homes. Hang a coat in one and it appears in all of them. Dropbox is that closet. To keep it fast, an elf never re-copies a whole 1000-page book when you fix one page. The book is split into pages (**chunks**), and the elf copies only the pages that changed. The elf also keeps one master copy in a warehouse (**blob store**) and sends each closet a short note (**change event**) saying what to fetch. If two people change the same page at once, the elf keeps both versions rather than throwing one away.
 
-Or picture a photocopier with autopilot. Every time you put a paper in your tray, an invisible elf instantly photocopies it to your office, your coworker's office, and your home office. Now here's the clever part: if you update one page in a 1000-page book, the elf doesn't re-photocopy the entire book — it only photocopies the page that changed. That's chunking. Files are split into small pieces, and only the pieces that actually changed are sent over the wire. It's the difference between mailing a single revised page versus shipping the whole encyclopedia every time.
-
-Or think of a shared family fridge magnet board. Anyone can add a note, anyone can remove one, and everyone sees the latest state without having to ask "what's on the board right now?"
-
-**Sync conflicts.** What if you and your friend both grab the same coat at the same instant? Someone has to resolve who keeps it. Dropbox doesn't pick a winner and silently throw the other coat away — it keeps both, and renames the loser's copy to something like "coat (conflicted copy from your friend)." Nothing gets lost; you just have to decide which one to actually wear.
-
-**Large files.** You don't re-photocopy a 1000-page book every time someone underlines one sentence. Only the changed page gets sent. This is why a 5 GB video edit doesn't take all night to sync.
-
-**Bandwidth.** If you and your kid are both syncing photos at the same time, the home WiFi is trying to push everything to "the cloud" at once and slows to a crawl. Smart sync clients prioritize — small metadata changes go first, big bulk uploads happen in the background, and important folders get queue priority.
-
-### When the analogy breaks down
-
-Real Dropbox is far stranger than a magic closet. It encrypts every chunk so even Dropbox employees can't read your files, manages literally trillions of file chunks across global data centers, and uses *content-defined chunking* — a clever rolling-hash trick that catches edits anywhere inside a file (not just at fixed boundaries), so inserting one byte at the start of a 10 GB file still only re-uploads one chunk. And conflict resolution at scale isn't just "name the loser's copy weirdly" — it's a careful dance of revision numbers, version vectors, and three-way merges, all running across millions of devices that drop offline and reappear constantly.
+```mermaid
+flowchart LR
+    A["Your closet<br/>(device A)"] -->|"only changed pages"| B["Warehouse<br/>(blob store S3)"]
+    A -->|"page list"| C["Catalog card<br/>(metadata DB)"]
+    C -->|"note: what changed"| D["Messenger elf<br/>(notification service)"]
+    D --> E["Friend's closet<br/>(device B)"]
+    E -->|"fetch changed pages"| B
+    style A fill:#EAF5FD
+    style B fill:#EAF5FD
+    style C fill:#FFF6C9
+    style D fill:#EDE8FA
+    style E fill:#EAF5FD
+```
 
 ---
 
@@ -662,6 +662,118 @@ The correct implementation stores sync state in a local SQLite database. The DB 
 | Storage tiering | Not expected | Mention hot/cold awareness | Drive tiering + dedup + GC discussion |
 | Proactivity | Interviewer drives | Shared driving | Candidate drives; interviewer only redirects |
 | Trade-off articulation | Identify one side | Identify both sides with a reason | Nuanced, often from production experience |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 📐 Requirements and Core Design
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the requirements, and which non-functional trade-off drives the design?</summary>
+
+Users upload, download and share files, and files sync across their devices. Files can be **up to 50 GB**, and once an upload is acknowledged the bytes must not be lost. The load-bearing choice is **availability over strict consistency**. A few seconds of sync delay is fine, which is what permits asynchronous sync, change feeds and CDN caching without coordinating global writes.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why keep file bytes out of your application servers?</summary>
+
+A single PUT cannot survive 50 GB: API Gateway caps payloads at 10 MB, proxies time out on idle connections and buffering large files in memory would need hundreds of GB of RAM. So clients upload **directly to S3 via presigned URLs**. Presigning is a local cryptographic operation with no S3 call, so the app tier handles only small JSON and can orchestrate thousands of concurrent transfers. This is a control plane versus data plane split.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What entities and tables do you need?</summary>
+
+**User**, **File** (raw bytes in the blob store, not in a relational DB) and **FileMetadata** (`fileId`, `ownerId`, `name`, `size`, `fingerprint`, `chunks[]`, status). A separate **SharedFiles** table maps `(userId, fileId, permission)`. It is separate so granting access never rewrites the file record, and it answers "which files can this user see?"
+
+</details>
+
+### 📤 Uploads and Deduplication
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Walk me through uploading a 50 GB file.</summary>
+
+The client chunks the file (5-10 MB, since S3 requires parts of at least 5 MB except the last) and hashes each chunk and the whole file. The file service calls `CreateMultipartUpload` and returns one presigned URL per part. The client PUTs parts in parallel (4-8 streams) straight to S3 and PATCHes `(chunkId, ETag)` to the server. The server verifies with `ListParts`, then calls `CompleteMultipartUpload` with the ordered `(partNumber, ETag)` list. S3 assembles the object atomically, and no partial object is visible before that.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Why does the server call `ListParts` when the client already reports the ETag?</summary>
+
+The client report is only a hint. The server compares the ETag S3 reports for that part with the one the client claimed. A client faking a chunk-complete cannot produce a valid ETag without uploading the bytes, and the check also catches corruption in transit. It also gives an authoritative, server-verified progress count.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · How do resumable uploads and deduplication work together?</summary>
+
+The client sends the whole-file SHA-256 **fingerprint** before uploading. If a blob with that fingerprint is already `uploaded`, the server creates a new `FileMetadata` row pointing at the existing object and returns `alreadyExists`. Zero bytes move, even across users. Otherwise, if a multipart upload with that fingerprint is in progress, the server returns a per-chunk status map such as `[uploaded, uploaded, missing, ...]`, and the client requests URLs only for missing chunks. Blob keys are content-addressed (derived from the hash), so they are immutable.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · A user edits one sentence in a 1 GB document. How do you avoid re-uploading it all?</summary>
+
+Fixed-size chunking fails because inserting one byte at offset 0 shifts every later boundary, so every chunk hash changes. Use **content-defined chunking** with a Rabin rolling hash: a boundary is declared when the hash of a 48-byte window matches a pattern, so boundaries follow content and re-synchronize shortly after the edit. Only the chunk spanning the edit changes. Set min and max chunk sizes (for example 512 KB and 8 MB) to bound variance. The client keeps chunk hash lists in local SQLite and diffs them. The cost is O(file size) client CPU per edit, which is cheaper than uploading gigabytes.
+
+</details>
+
+### 🔄 Sync and Conflicts
+
+<details>
+<summary><strong>Q8 · Senior</strong> · How does a change on device A reach device B within seconds, reliably?</summary>
+
+It is a **push plus pull hybrid**. On upload completion, the file service writes a change event to Kafka partitioned by `ownerId`. The notification service consumes it and pushes a metadata-only frame over each device's WebSocket. The device fetches metadata and downloads only changed chunks. As the safety net, every 3-5 minutes each device calls `GET /files/changes?since={cursor}` with a monotonic cursor. This catches anything missed when sockets drop, with at-least-once delivery, so the client must apply events idempotently.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Why not just poll, or just push?</summary>
+
+Pure polling at 100M devices every 10 seconds is 10M requests/sec, nearly all returning nothing. Pure push is unreliable: sockets drop and mobile networks switch, and missed events cause permanent desync with no recovery path. Hybrid gives low latency in the common case and a correctness guarantee from the cursor. Clients never sync peer-to-peer. The server is the source of truth and devices are caches.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · Two devices edit the same file offline and then reconnect. What happens?</summary>
+
+Last-write-wins would silently destroy someone's work. Instead, use a server-assigned monotonic `revision`. The client sends `expectedRevision: R` when finalizing. If the server is already at `R+1`, it returns **409 Conflict** and stores the incoming version as a conflicted copy, such as `filename (Conflicted Copy - DeviceName - date).ext`, while the existing file keeps its name. Both sync everywhere. Text files can try a **three-way merge** against the revision `R` ancestor, and binary files always fork. Do not use client timestamps, because clock skew can make an older edit look newer.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · Why not use CRDTs or operational transform?</summary>
+
+They need the application to be the editor, which is Google Docs and not Dropbox. Dropbox treats files as opaque blobs owned by other applications such as Word or Photoshop, so the sync layer cannot decompose their internals. Fork-on-conflict is the right level of ambition for that.
+
+</details>
+
+### 🚀 Downloads, Security and Efficiency
+
+<details>
+<summary><strong>Q12 · Senior</strong> · How do you make downloads fast worldwide, and why is it safe to cache chunks?</summary>
+
+Put a **CDN** in front of S3. S3 in us-east-1 is about 200 ms from Singapore, and edge hits are under 20 ms. Chunk keys are content-addressed, so a key always maps to the same bytes, and `Cache-Control: max-age=31536000, immutable` is safe. The client uses HTTP `Range` requests to download chunks in parallel and to resume. Never cache metadata: `/files/*` goes to the origin, since a stale response after an update or a revoked share would be a correctness and security bug.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · A presigned URL leaks, or a share is revoked after a URL is issued. What is your exposure?</summary>
+
+Presigned URLs are bearer tokens. Authorization happens at signing time, when the file service checks `SharedFiles`. Expiry is 5-10 minutes, so the worst-case exposure after revocation is about 10 minutes. Upload URLs are scoped to one key path owned by the upload session, so guessing another user's key does not help. IP binding is possible but disabled for mobile clients that change IPs. Add SSE-KMS at rest and TLS everywhere.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · Do you compress before or after encrypting, and for which files?</summary>
+
+**Compress, then encrypt.** Ciphertext is high-entropy, so a compressor finds no redundancy and wastes CPU. Skip already-compressed formats (JPEG, MP4, ZIP and similar), and probe the first 64 KB, skipping when `compressedSize >= originalSize * 0.95`. Zstd at level 3 is the default, about 500 MB/s on a laptop, so roughly 2 seconds per GB. Doing both client-side means savings apply to the network legs and the server never sees plaintext for E2E-encrypted files.
+
+</details>
 
 ---
 

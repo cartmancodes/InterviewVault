@@ -63,19 +63,21 @@ Bitly converts long URLs into compact short codes that redirect back to the orig
 
 ## 🧒 Layman's Explanation
 
-Imagine you pull up to a fancy restaurant with a long, complicated car. You hand the keys to the valet and they hand you back a tiny ticket: `#A47`. That ticket means absolutely nothing on its own — it's not your car, it's not even a description of your car. It's just a lookup key. When you come back later and present `#A47`, the valet walks into the lot and brings out your exact car. That, in a nutshell, is what a URL shortener does. The long URL is your car. The short code (`bit.ly/abc123`) is the ticket. Bitly's job is to remember which ticket points to which car, and to fetch the right one when you come back.
+Think of a valet stand. You hand over a long, complicated car (the **long URL**) and get back a tiny ticket like `#A47` (the **short code**). The ticket means nothing by itself. It is only a lookup key. When you return and show it, the valet fetches your exact car (a **redirect**). Because nearly everyone is picking up cars and almost no one is dropping them off, the valet keeps the most-requested cars parked near the door (a **cache**).
 
-Another way to think about it: a library call number. The actual book is a 600-page novel sitting on a shelf in aisle 47. The call number ("FIC-MEL-2010") is short, easy to write on a card catalog, and unambiguously points to the right book. Or a coat check at a restaurant — you don't carry your coat to the table; you get a numbered tag, and the staff hangs your coat on a hook with the matching number.
-
-The interesting engineering challenges are the kind a careful coat-check attendant would worry about:
-
-- **Generating short codes:** how do you pick `abc123` for the next URL without two URLs accidentally getting the same ticket? Like making sure no two coats get tag `#47`. The system needs a reliable way to mint new tickets that nobody else has used.
-- **Custom vanity URLs:** sometimes a customer says "I want spot #42, please" — they want a specific ticket like `bit.ly/my-team`. You have to check whether spot #42 is free, and if it isn't, politely refuse.
-- **Click tracking:** every time someone hands in a ticket, you note who came and when. That's how Bitly tells link owners "your link got 12,000 clicks today, mostly from Brazil at 3pm."
-
-### When the analogy breaks down
-
-Real Bitly serves billions of clicks per day, must survive bots, scrapers, and malicious URLs that point to phishing pages, and the "valet" is actually a globally distributed cluster of servers, caches, and CDN edge nodes — not one person at a podium with a clipboard. The ticket also has to be retrievable in under 100ms from anywhere on Earth, which no human valet could ever match.
+```mermaid
+flowchart LR
+    A["Driver with ticket<br/>(visitor with short code)"] --> B["Front-door spots<br/>(CDN and Redis cache)"]
+    B -->|"car is there"| D["Car handed back<br/>(302 redirect)"]
+    B -->|"not there"| C["Parking lot ledger<br/>(Postgres lookup table)"]
+    C --> D
+    E["Ticket booth<br/>(write service)"] -->|"mints a new ticket"| C
+    style A fill:#EAF5FD
+    style B fill:#EDE8FA
+    style C fill:#EAF5FD
+    style D fill:#DDF3EC
+    style E fill:#FFF6C9
+```
 
 ---
 
@@ -481,6 +483,118 @@ Deduplication by using the destination URL as a primary key — so that two requ
 | **Geo / CDN** | Not expected. | Mentions CDN for static; recognizes edge as an option. | Designs active-active regions with partitioned counter ranges and edge-executed redirects; discusses replication lag window. |
 | **Failure modes** | Names "DB down." | Walks through cache miss storms, Redis failover, write retries. | Chaos-tests the plan: region loss, counter-range exhaustion, cache stampedes, replication lag. |
 | **Product thinking** | Handles custom alias as a field. | Designs alias collision path and expiration enforcement. | Treats abuse, cold storage tiering, eventually-consistent analytics, and cost-per-click as first-class concerns. |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 📐 Requirements and Estimates
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Walk through the capacity estimate for a URL shortener.</summary>
+
+The page assumes 100M daily active users and about 500M redirects/day, which is **~5.8k RPS average and ~600k RPS at a 100x peak**. Writes are ~100k new URLs/day, about 1 write/sec, so the read:write ratio is roughly **1000:1**. Storage is ~500 bytes/row x 1B rows, about **500 GB**, small enough for a single node. The conclusion is that this is a read-latency and availability problem, not a storage problem.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why return a 302 rather than a 301?</summary>
+
+A 301 is cached by browsers indefinitely, so later clicks skip your server. You lose analytics, cannot change the target and cannot revoke the link. A **302** is not cached, so each click passes through you and stays trackable, changeable and revocable. Use 301 only when you deliberately retire a link and accept losing analytics for lower origin load.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What does an expired link return, and how is expiry enforced without slowing writes?</summary>
+
+It returns **410 Gone**. Expiry is checked lazily at read time (`expires_at < now()`), which is a cheap timestamp comparison, and the cache entry is evicted. Nothing is deleted on the write path. A background job hard-deletes rows after a grace period such as 7 days, so edge caches can drain first.
+
+</details>
+
+### 🔑 Short Code Generation
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Compare hashing and a counter for generating short codes. Which do you pick?</summary>
+
+Hash + Base62 (SHA-256, first 8 characters) is deterministic, so the same URL gets the same code and you get free dedup. But truncation brings back birthday collisions, so you still need a `UNIQUE` constraint and retry-with-salt. A **Redis counter + Base62** gives unique codes by construction, in 6-7 characters. The page prefers the counter. Its costs are guessable sequential codes and no automatic dedup.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Sequential counter codes let a crawler enumerate every link. How do you stop that?</summary>
+
+XOR the counter value with a 64-bit secret before Base62 encoding. XOR is bijective, so uniqueness is preserved while adjacent counters look random. It only defeats casual enumeration. For truly private links you still need access controls, not obscurity.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · How many characters do you need, and why is 8 not required with a counter?</summary>
+
+`62^6 ≈ 56B` and `62^7 ≈ 3.5T`. With 1B stored URLs, a counter code is only 6 characters, and 7 gives four orders of magnitude of headroom. Counter codes grow as `log_62(n)`. Hashing needs 8 characters (`62^8 ≈ 218T`) to keep collision odds small, about 0.00046% per new URL at 1B rows.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Two writes generate the same code. How do you handle it, and what should you avoid?</summary>
+
+Make the DB `UNIQUE` constraint on `short_code` the source of truth. Insert optimistically. On a violation, append a nonce, re-hash and retry, and surface a failure after 3-5 attempts. Avoid **read-before-write**: it adds a round trip to every write and opens a time-of-check/time-of-use race. The counter is a performance optimization and the constraint is the correctness guarantee.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Staff</strong> · Redis counter failover hands two pods overlapping ID ranges. What happens, and how do you reduce Redis load?</summary>
+
+The `UNIQUE` constraint rejects the duplicate insert, so correctness holds even if Sentinel or Cluster promotes a replica with stale state. To cut Redis traffic, each pod reserves a batch with `INCRBY 1000` and allocates locally. If a pod crashes mid-batch, the unused IDs become gaps, not collisions. A Snowflake-style 64-bit ID avoids coordination entirely, but it embeds a timestamp unless you XOR-obfuscate it.
+
+</details>
+
+### ⚡ Scaling Reads
+
+<details>
+<summary><strong>Q9 · Senior</strong> · How do you serve 600k RPS when one database does 50-100k IOPS?</summary>
+
+Layer the read path: **CDN/edge, then Redis, then Postgres read replicas**. Link access is Zipfian, with the top 1% of links drawing ~80% of clicks. A hot-set cache of a few million entries reaches 95%+ hit rates, dropping DB traffic from 600k to ~30k QPS across the replicas. Memory access is about 1,000x faster than an SSD read. The primary only takes writes.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · A viral link's cache entry expires. What happens, and how do you prevent it?</summary>
+
+Thousands of concurrent requests miss at once and all hit the DB, which is a **cache stampede**. Use a lock-on-miss pattern so one request fetches while the others wait, or probabilistic early refresh before the TTL ends. Related correctness rule: set the cache TTL to `min(default_ttl, expiration_date - now)`. A fixed 24-hour TTL would serve expired links from cache.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · When is edge redirect logic worth it, and what does it break?</summary>
+
+A Singapore user hitting a US-east origin pays about 180ms of network latency, which alone misses the <100ms target. Edge workers cache `short_code -> long_url` and return the 302 without touching the origin. It breaks two things. Origin-side click counts undercount, so the edge must emit a fire-and-forget analytics event. Deletes and expiries need purge calls plus short edge TTLs (30-300 seconds). It is worth it for a global product and over-engineering for regional traffic.
+
+</details>
+
+### 🌍 Availability and Multi-Region
+
+<details>
+<summary><strong>Q12 · Staff</strong> · How do you go multi-region without a global write bottleneck?</summary>
+
+Partition the counter space by region (for example `us-east: [0,1B)`, `eu-west: [1B,2B)`), so regions never coordinate on writes. Each region has its own Redis counter and Postgres primary, and replication stitches the mapping table together asynchronously, typically under 1 second. Reads hit the nearest cache and replica. A single global counter would add 100-200ms per cross-region write.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · A user creates a link in us-east and a friend in eu-west gets a 404. Why, and what do you do?</summary>
+
+Replication lag means the code is not yet in eu-west's replica. The model is eventually consistent for new codes and strongly consistent from the origin region. Either accept the window, since links are usually shared minutes after creation, or fall back to a cross-region read of the code's origin region on a cache or replica miss. In an interview, state the trade-off explicitly.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Mid</strong> · How do custom aliases fit in without a second table or a new failure mode?</summary>
+
+They share the same `url_mapping` table and `UNIQUE` constraint, with an `is_custom` flag. If the alias is taken, return **409 Conflict** and never silently remap. Enforce a minimum length or pattern at the API layer. Rate-limit and authenticate alias creation separately, since it is a prime target for namespace squatting.
+
+</details>
 
 ---
 

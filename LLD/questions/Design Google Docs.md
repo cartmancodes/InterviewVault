@@ -74,23 +74,22 @@ For an interview, scope should be pulled down to a plain-text editor. The collab
 
 ## 🧒 Layman's Explanation
 
-Imagine a giant chalkboard in a classroom and twenty people are scribbling on it at the same time. Alice is writing a sentence at the left edge. Bob is erasing a word in the middle. Carol is drawing a diagram at the bottom. For everyone to walk away seeing the same chalkboard, somebody has to figure out the order of these scribbles and how each scribble shifts the meaning of the next one. That somebody is the Google Docs server.
+Picture a classroom chalkboard where twenty people scribble at once. Alice writes at the left, Bob erases a word in the middle, and everyone must still walk away seeing the same board. So there is one **referee** at the board (the **single-writer coordinator**). Each scribble goes to the referee, who numbers it (**revision**) and adjusts it for whatever was just changed. If Alice adds two letters before Bob's spot, Bob's edit moves two places right (**operational transformation**). The referee then tells everyone else, and keeps a written log of every scribble (**operation log**).
 
-Or picture a band jamming together. The drummer doesn't ask permission before hitting a beat — everyone plays simultaneously. The reason it doesn't sound like noise is that they share a rhythm. In Google Docs, the "rhythm" is the document's revision number: every edit is stamped with one, and that's how everybody stays on the same beat.
-
-Or think of a shared notebook where every keystroke is recorded by an arbiter sitting in the middle of the room. If two people cross out the same word at the same instant, the arbiter looks at who got there first and decides which crossing-out actually happened.
-
-The clever trick the arbiter uses is called **Operational Transformation (OT)**. If Alice inserts two characters at position 5, and Bob's edit was meant for position 5 too, the arbiter says "Bob, your edit actually happens at position 7 now, because Alice's insert pushed everything to the right." That rewriting is what keeps the chalkboard consistent.
-
-A few other things the system handles:
-
-- **Single-writer coordinator**: every document has one server in charge of its edit history, so there's never any confusion about what order things happened in.
-- **Cursors and presence**: you can see the colored cursors of everyone else editing, but those cursor blips aren't saved forever — they're ephemeral, like the band's hand gestures during a jam, not the recorded song.
-- **Offline editing**: if your wifi drops, you keep typing into a local buffer. When you reconnect, the server "rebases" your edits on top of whatever changes happened while you were gone — same idea as `git pull --rebase`.
-
-### When the analogy breaks down
-
-Real Google Docs is far more than a chalkboard. It handles rich text formatting (bold, headings, fonts), embedded comments and suggestions, full version history (so you can roll back to last Tuesday), exports to PDF and Word, granular sharing permissions, and tens of millions of concurrent documents across the planet. The chalkboard analogy gets the *concurrency* right, but it hides the mountain of features built on top.
+```mermaid
+flowchart LR
+    A["Alice scribbles<br/>(client op)"] --> C["Referee at the board<br/>(single-writer coordinator)"]
+    B["Bob scribbles<br/>(client op)"] --> C
+    C -->|"numbers and adjusts"| D["Logbook of scribbles<br/>(operation log)"]
+    C -->|"tells everyone"| E["Everyone's copy of the board<br/>(all clients converge)"]
+    D -.->|"photo every so often"| F["Snapshot photos<br/>(blob storage)"]
+    style A fill:#EAF5FD
+    style B fill:#EAF5FD
+    style C fill:#DDF3EC
+    style D fill:#EAF5FD
+    style E fill:#EAF5FD
+    style F fill:#FFF6C9
+```
 
 ---
 
@@ -525,6 +524,118 @@ TCP's flow control will eventually back-pressure a slow client, but by that time
 | Offline | Mentions local buffer | Rebase on reconnect against server log | Bounds replay window with snapshots, explains CRDT-style fallback when log is truncated |
 | Scaling | Adds replicas and a cache | Sharding by `doc_id`, consistent hashing, stateless edge | Multi-region coordination, metadata plane scaling, QoS for hot docs |
 | Storage | One table of documents | Operation log + periodic snapshots | Log retention, cold tiering, compaction, implications for version history |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 📐 Requirements and Core Design
+
+<details>
+<summary><strong>Q1 · Mid</strong> · How do you scope Google Docs for an interview, and what are the core requirements?</summary>
+
+Pull it down to a **plain-text collaborative editor**. Core: create and share a doc, concurrent edits visible to everyone in near real time, presence and cursors, and offline typing that merges on reconnect. Non-functionals: remote edits within about 100-200 ms, **strong eventual consistency**, no acknowledged keystroke lost, and high availability on the editing path. Formatting, permissions, version history and export are below the line.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Walk through what happens when a user types a character.</summary>
+
+The editor creates a local operation, applies it optimistically to the DOM, tags it with its `base_revision` and sends it over the WebSocket. The coordinator transforms it against any ops committed since that revision, assigns the next revision, persists it to the log with fsync, then acks the sender and broadcasts the transformed op. Peers apply it and advance their `last_acked_revision`. On open, a client loads a snapshot plus the ops after it, then opens the WebSocket.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is durable and what is ephemeral?</summary>
+
+`DOCUMENT`, `OPERATION` and `SNAPSHOT` are the durable state of record. `SESSION` and **presence** (cursor, selection, color, heartbeat) are in-memory and vanish on disconnect. Presence is never written to the operation log, since logging every cursor move would explode the log and pollute version history.
+
+</details>
+
+### ⚖️ OT versus CRDT
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Walk through concurrent edits on "hello" and show how OT converges.</summary>
+
+At revision 10, A does `insert(5, " world")` and B does `delete(3, 2)`. B arrives first, so the server makes revision 11 and the document becomes "hel". A's op is behind by one, so the server transforms it against the delete: index 5 shifts left by 2 to 3, giving `insert(3, " world")` as revision 12 and "hel world". A gets the ack plus B's op, B gets A's transformed op, and both converge. Last-write-wins would have mangled A's insert.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · OT or CRDT for Google Docs, and why?</summary>
+
+**OT** wins here. The product already has a central server for auth and sharing, latency is dominated by the network round trip and not by conflict resolution, and OT produces a clean linear revision history that powers version history and suggestions. CRDTs (RGA, Yjs, Automerge) give each character a globally orderable ID, so ops commute and they suit offline-first and P2P. The cost is per-character metadata: 5-10x text size in older implementations, about 1.5-2x with Yjs run-length encoding.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Staff</strong> · What are TP1 and TP2, and why does a central server matter for OT?</summary>
+
+**TP1** is basic convergence for two concurrent ops: `transform(O1, O2)` applied after O2 gives the same result as `transform(O2, O1)` after O1. Most implementations satisfy it. **TP2** is needed in peer-to-peer topologies with more than two sites, and says the order you compose transforms must not matter. It is extremely hard to get right, and many algorithms diverge under three-site concurrency. Jupiter sidesteps TP2 by routing everything through one server, so the problem reduces to a series of two-site transforms.
+
+</details>
+
+### 🔒 Coordinator, Scaling and Failure
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Why must there be a single writer per document, and what scales horizontally?</summary>
+
+If two coordinators transformed and committed ops for one doc independently, its revision sequence would fork into two incompatible histories. The single writer is for **correctness**, not performance. Everything else scales out: stateless WebSocket terminators doing TLS, auth and frame parsing, snapshots and presence fan-out. Each doc is assigned to one coordinator by **consistent hashing on `doc_id`**, found through a placement service such as ZooKeeper or a routing cache.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Staff</strong> · A coordinator dies. How do you fail over without forking history?</summary>
+
+The placement service elects a new coordinator, which rebuilds state by replaying the op log from the latest snapshot while clients stall and reconnect. The hard part is making sure the old one has really stopped: a coordinator paused by GC or a partition can race its successor. Use a **fencing token**, a monotonically increasing epoch written to a shared store, and reject any write carrying a stale epoch. Election speed is secondary to stopping the old writer.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · One slow client is stalling a doc's broadcasts. What do you do?</summary>
+
+TCP back-pressure only kicks in after hundreds of frames pile up in the kernel socket buffer, and a blocked socket write can delay broadcasts to every other session. Give each session an application-level send queue with a max depth (a few hundred frames). If it fills, switch that session to **catch-up mode**: stop enqueuing incremental ops, wait for it to drain, then send one snapshot to resync.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · How would you size the coordinator fleet?</summary>
+
+A tuned Linux box can hold roughly 500K-1M idle WebSockets, but active editing is limited much earlier by CPU for transforms and fan-out. Plan about **10-50K active sessions per coordinator process**, sharded across a fleet. Hot documents reach only low hundreds of simultaneous cursors, so the per-doc load is bounded and the doc is the unit of sharding.
+
+</details>
+
+### 💾 Durability, Offline and Presence
+
+<details>
+<summary><strong>Q11 · Senior</strong> · How do you guarantee no acknowledged keystroke is lost, and how do you keep recovery fast?</summary>
+
+Persist every committed op to a replicated log keyed by `(doc_id, revision)` and **fsync before ack**. Options include Kafka partitioned by `doc_id`, a sharded MySQL table or Bigtable with single-row commits. Take periodic snapshots to blob storage every N ops or M minutes, so a load reads the latest snapshot plus later ops. The snapshot interval is the lever for failover recovery time, and the page says production targets are about 100-500 operations for interactive docs. Collapse consecutive inserts at the same cursor into one op, which cuts log entries by 90%+ for normal prose.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · A user edits offline for two weeks and reconnects. What happens?</summary>
+
+The client sends its `last_acked_revision` and its queue of pending ops. If the gap is small, the server rebases the queued ops one by one against each intervening op, assigns new revisions and broadcasts them. If the log entries were truncated after snapshot compaction, rebase is impossible. The server sends a snapshot and the client does a **three-way merge**: local text, the pre-offline baseline and the server's snapshot, as in `git merge`, with a conflict dialog on overlap. CRDTs handle this more gracefully by shipping the local op set for a set-union merge, which is why hybrid designs are attractive: OT on the hot path and CRDT-style IDs at the edges.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Senior</strong> · How are cursors and presence handled, and why throttle them?</summary>
+
+Presence rides the same WebSocket as a separate frame type, held in an in-memory map `session_id -> {cursor, selection, last_seen}` on the coordinator. It is fanned out as a **batched message every 100-200 ms** (about 5 Hz), not per mouse move. Per-move broadcasting creates an N x M fan-out that overwhelms the coordinator's bandwidth and client rendering. Cursor positions are transformed against incoming ops so they stay anchored to the right character. A 30 s heartbeat timeout removes stale presences, and after a coordinator restart clients rebuild presence with their next frame.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Mid</strong> · Why not order operations by client timestamp?</summary>
+
+Client clocks differ by seconds or minutes, and concurrent ops from different devices can report crossed-over timestamps. The coordinator's **own monotonic revision counter** is the only ordering. Client wall-clock time is display-only, such as "last edited 3 minutes ago", and must never enter the transformation pipeline.
+
+</details>
 
 ---
 
