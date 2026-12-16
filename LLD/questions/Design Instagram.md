@@ -60,7 +60,7 @@ Picture a **mailroom** serving a huge neighbourhood. When an ordinary friend pos
 
 ```mermaid
 flowchart LR
-    A["Friend posts<br/>(new post)"] --> B["Mailroom<br/>(fan-out worker)"]
+    A["Someone posts<br/>(new post)"] --> B["Mailroom<br/>(fan-out worker)"]
     B -->|"normal account"| C["Follower mailboxes<br/>(Redis feed lists)"]
     A -->|"celebrity"| D["Notice board<br/>(pulled on read)"]
     C --> E["You open the app<br/>(Feed Service)"]

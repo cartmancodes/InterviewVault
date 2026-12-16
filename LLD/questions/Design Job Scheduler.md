@@ -571,7 +571,7 @@ Partition jobs by `hash(jobId) % N` and give each shard its own lease, so leader
 <details>
 <summary><strong>Q7 · Staff</strong> · Why does clock skew matter, and what do you do about it?</summary>
 
-A dispatcher whose clock is five seconds slow fires its whole shard five seconds late, and one that is five seconds fast fires jobs before their intended time, which some handlers treat as a correctness violation. All dispatchers run NTP or chrony with strict drift bounds, and you monitor per-host skew. A threshold of about plus or minus 500ms is a reasonable starting alert at scale. This is also why `nextRunAt` is stored in UTC and the dispatcher compares it against wall-clock time on a small number of well-disciplined hosts.
+A dispatcher whose clock is five seconds slow fires its whole shard five seconds late, and one that is five seconds fast fires jobs before their intended time, which some handlers treat as a correctness violation. All dispatchers run NTP or chrony with strict drift bounds, and you monitor per-host skew. A threshold of about plus or minus 500ms is a reasonable starting alert at scale. Skew also undermines time-based leases, since each host judges lease expiry by its own clock. That is one more reason fencing tokens, not timing alone, must stop two dispatchers firing the same jobs.
 
 </details>
 
@@ -605,7 +605,7 @@ That is a **poison job**: the queue keeps redelivering it and each delivery kill
 
 </details>
 
-### 🕰️ Time and Recovery
+### 🕰️ Time, Recovery and Scale
 
 <details>
 <summary><strong>Q12 · Senior</strong> · How do you handle time zones and DST for a job like "every day at 2:00 AM"?</summary>
@@ -620,8 +620,6 @@ On spring-forward, 2:00 AM does not exist so the job could be skipped. On fall-b
 It depends on a per-job `missedJobPolicy`. `SKIP` discards missed firings, which suits cache refreshes. `BACKFILL_ALL` enqueues one run per missed firing, for audit or billing events. `BACKFILL_ONCE` runs only the most recent missed firing, for daily reports. On recovery the dispatcher scans for `nextRunAt` in the past and applies the policy. Cap backfill depth (for example 100 runs), so a job paused for a month does not flood the workers when resumed.
 
 </details>
-
-### 🌍 Storage and Scale
 
 <details>
 <summary><strong>Q14 · Staff</strong> · Why keep job output out of the Runs table, and how does the design change from thousands to 100M+ jobs a day?</summary>

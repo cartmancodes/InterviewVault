@@ -509,7 +509,7 @@ The server re-validates that the resolved DC still covers the location and has s
 <details>
 <summary><strong>Q4 · Senior</strong> · Why is a plain Haversine radius query wrong for finding nearby DCs?</summary>
 
-Straight-line distance ignores roads and barriers. A DC across a river with no nearby bridge can be 0.5 miles away yet 15 minutes by road, and traffic changes drive time a lot in dense cities. Calling a travel-time API for all 10K DCs per request would be far too costly and slow. The page's answer is staged filtering: `ST_Contains` on hand-drawn delivery polygons (which encode road reachability), a coarse Haversine bounding-box prefilter to limit polygon tests, then a travel-time API call on the small shortlist only for a true ETA.
+Straight-line distance ignores roads and barriers. A DC across a river with no nearby bridge can be 0.5 miles away yet 15 minutes by road, and traffic changes drive time a lot in dense cities. Calling a travel-time API for all 10K DCs per request would be far too costly and slow. Filter in stages instead: a cheap bounding-box or radius prefilter (served by the spatial index) to shortlist candidate DCs, then `ST_Contains` against their hand-drawn delivery polygons (which encode road reachability), then a travel-time API call on the few survivors for a true ETA. The prefilter must run before the polygon test, because its job is to limit how many polygons get tested.
 
 </details>
 
@@ -539,14 +539,14 @@ Splitting them creates a distributed transaction: a crash between "write order" 
 <details>
 <summary><strong>Q8 · Senior</strong> · Two users buy the last unit at the same moment. Walk through what happens.</summary>
 
-Use an optimistic conditional decrement: `UPDATE inventory SET available = available - 1 WHERE ... AND available > 0`. Exactly one statement matches, so one user gets `1 row affected` and a `201`, and the other sees `0 rows affected` and gets a `409`. No lock is held across the check, and the conflict path is explicit and deterministic. For hot items this is preferable to `SERIALIZABLE` isolation, which produces serialization failures that need retry logic.
+Use an optimistic conditional decrement: `UPDATE inventory SET available = available - 1 WHERE ... AND available > 0`. Exactly one statement matches, so one user gets `1 row affected` and a `201`, and the other sees `0 rows affected` and gets a `409`. The row lock lasts only for the statement: in Postgres the second `UPDATE` waits for the first to commit, then re-checks `available > 0` against the new value and matches nothing. No lock is held across a separate read and write, and the conflict path is explicit and deterministic. For hot items this is preferable to `SERIALIZABLE` isolation, which produces serialization failures that need retry logic.
 
 </details>
 
 <details>
 <summary><strong>Q9 · Senior</strong> · How does the soft reserve and hard commit pattern work, and what does it buy you?</summary>
 
-At checkout initiation the service soft-reserves by incrementing a `reserved` counter on a row with a TTL (10 minutes in the page), without touching `available`. On payment success it hard-commits: decrement `available`, increment `sold`, delete the reservation. On failure, timeout or TTL expiry the reservation is released by a background job. This avoids holding a DB lock during a slow external payment call while still preventing double-sells, and abandoned carts return stock automatically. Note the page treats payment itself as out of scope.
+At checkout initiation the service soft-reserves by incrementing a `reserved` counter, with a TTL (10 minutes in the page), without touching `available`. The reserve must itself be a conditional update that succeeds only if `available - reserved` still covers the quantity, or reservations could exceed stock. On payment success it hard-commits: decrement `available`, increment `sold`, delete the reservation. On failure, timeout or TTL expiry the reservation is released by a background job. This avoids holding a DB lock during a slow external payment call while still preventing double-sells, and abandoned carts return stock automatically. It extends the basic single-transaction decrement for when a slow payment step sits between checkout and commit, which the page otherwise treats as out of scope.
 
 </details>
 

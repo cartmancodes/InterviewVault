@@ -548,9 +548,9 @@ The data model is tiny. The hard part is the **ordered write** of bids: for each
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What scale numbers do you design for?</summary>
+<summary><strong>Q2 · Mid</strong> · Where does the load actually concentrate in an auction system?</summary>
 
-10M registered users and 1M active auctions at any moment, about 1K bids per second across the system on average, and a single hot auction producing several hundred bids per second at its deadline. Around 1M concurrent WebSocket viewers in total, and tens or hundreds of thousands on one auction. Bid latency should be under 200 ms, price updates should reach viewers in about 1 second, and an acknowledged bid must survive a datacenter failure.
+Not in aggregate writes: about 1K bids per second across 1M active auctions is modest. It concentrates on **one row**: a hot auction takes several hundred bids per second at its deadline, all contending for the same `currentPrice`, against a 200 ms bid-latency target. And on **fanout**: around 1M concurrent WebSocket viewers in total, with tens or hundreds of thousands on one auction, who must see each new price within about a second. So the design is shaped by per-auction serialization and per-auction broadcast, plus the rule that an acknowledged bid must survive a datacenter failure.
 
 </details>
 
@@ -566,7 +566,7 @@ Client clocks can be seconds off, so a bidder with a fast clock would systematic
 <details>
 <summary><strong>Q4 · Senior</strong> · Walk through how you would evolve the bid arbitration from a simple version to a hot-auction version.</summary>
 
-Start with a Postgres transaction using `SELECT ... FOR UPDATE` on the auction row, which serializes bidders and is fine at tens of bids per second per auction. Next, **optimistic concurrency**: `UPDATE ... WHERE version = $expected AND current_price < $2` with retry on zero rows, which avoids holding the lock across a network round trip at the cost of retry logic. At higher contention move arbitration into a **Redis Lua script** that runs single-threaded per key, checking end time and price and setting the new price atomically. Then Redis holds the live price, Kafka is the log, and Postgres is the durable projection.
+Start with a Postgres transaction using `SELECT ... FOR UPDATE` on the auction row, which serializes bidders and is fine at tens of bids per second per auction. Next, **optimistic concurrency**: `UPDATE ... WHERE version = $expected AND current_price < $2` with retry on zero rows, which avoids holding the lock across a network round trip at the cost of retry logic. At higher contention move arbitration into a **Redis Lua script**, which Redis runs atomically with no other command interleaving, checking end time and price and setting the new price in one round trip. Then Redis holds the live price, Kafka is the log, and Postgres is the durable projection.
 
 </details>
 
@@ -601,14 +601,14 @@ Polling means 100,000 GETs per second for one auction. Instead, viewers hold Web
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · Why shard fanout by <code>auctionId</code> instead of <code>userId</code>?</summary>
+<summary><strong>Q9 · Senior</strong> · Why shard fanout by <code>auctionId</code> instead of <code>userId</code>?</summary>
 
 Every viewer of an auction needs the same event. Sharded by user, one accepted bid would have to reach potentially thousands of shards, which is O(viewers) publishes and catastrophic write amplification at 100,000 viewers. Sharded by auction, a single Kafka message drives a local fan-out on a small number of nodes, which is O(1) publishes per accepted bid. The cost of the sharding is that one very hot auction concentrates its connections on a few nodes (the page uses two or three for redundancy), which a modern server handles for a few hundred-byte payloads.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · A viewer's connection drops for ten seconds. How do they catch up?</summary>
+<summary><strong>Q10 · Mid</strong> · A viewer's connection drops for ten seconds. How do they catch up?</summary>
 
 The client reconnects with a `lastSeenSeq`, a monotonic per-auction sequence number. The Fanout Service reads a short Redis **ring buffer** per auction (capped at about 100 events or 60 seconds), filters to events after that number and delivers them before switching to live. That avoids a database read on every reconnect and keeps replay fast. A client with no `lastSeenSeq` falls back to the REST snapshot.
 
@@ -626,21 +626,21 @@ The server clock is authoritative, and the `end_time` check runs inside the same
 <details>
 <summary><strong>Q12 · Staff</strong> · Why not close auctions with a cron job, and what do you do instead?</summary>
 
-A single cron machine is a single point of failure: if it is down at the close time, the auction stays open indefinitely. Store active auctions in a Redis sorted set scored by `endTime`, and run several Closer instances scanning with `ZRANGEBYSCORE` for due auctions. Each takes a per-auction lease with `SET ... NX PX 30000`, and only the lease holder closes it. If it crashes, another instance takes over after the TTL, and a compare-and-set from `ACTIVE` to `CLOSED` makes repeated attempts idempotent. Then `AUCTION_CLOSED` with the winner and final price is emitted.
+A single cron machine is a single point of failure: if it is down at the close time, the auction stays open indefinitely. Store active auctions in a Redis sorted set scored by `endTime`, and run several Closer instances scanning with `ZRANGEBYSCORE` for due auctions. Each takes a per-auction lease with `SET ... NX PX 30000`, and only the lease holder closes it. If it crashes, another instance takes over after the TTL, and a compare-and-set from `ACTIVE` to `CLOSED` makes repeated attempts idempotent. Soft close adds a catch: it extends `end_time` in the auction hash, so the closer's atomic step must re-check that `end_time` has really passed (or the bid script must also update the sorted-set score), otherwise an extended auction closes early. Then `AUCTION_CLOSED` with the winner and final price is emitted.
 
 </details>
 
 <details>
 <summary><strong>Q13 · Staff</strong> · Redis accepts a bid and then fails over. Can an acknowledged bid be lost?</summary>
 
-Lua is atomic on one primary, but replication is asynchronous, so a bid accepted just before failover can be invisible to the new primary. That is why the Bid Service writes `BidAccepted` to **Kafka with `acks=all`** (replication factor 3) before acknowledging the client. The ordering is Redis Lua arbitrates, Kafka publish, then client ACK. Redis is a cache of state derived from Kafka, which is the log, and Postgres is the queryable projection. After failover, replay Kafka (or a snapshot plus a tail) to rebuild state. Redis AOF with `everysec` and a replica in another zone limits loss further, but Kafka is the real guarantee.
+Lua is atomic on one primary, but replication is asynchronous, so a bid accepted just before failover can be invisible to the new primary. That is why the Bid Service writes `BidAccepted` to **Kafka with `acks=all`** (replication factor 3) before acknowledging the client. The ordering is Redis Lua arbitrates, Kafka publish, then client ACK. Redis is a cache of state derived from Kafka, which is the log, and Postgres is the queryable projection. After failover, replay Kafka (or a snapshot plus a tail) to rebuild state. Redis AOF with `everysec` and a replica in another zone limits loss further, but Kafka is the real guarantee. Two more cases matter. If Lua accepts but the Kafka publish fails, never ACK: retry the publish with the same bid ID, or undo the Redis price with a compare-and-set that reverts only if this bid is still the highest (the page leaves this step unspecified). And after a failover, the new primary must finish replaying Kafka before it accepts bids, or it could accept a bid below one already acknowledged.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · What breaks at each growth stage, and how does the design handle a globally famous auction?</summary>
+<summary><strong>Q14 · Staff</strong> · A celebrity auction draws global bidders and outgrows one Redis shard. How do you scale it?</summary>
 
-Stage 1 is a monolith with `SELECT FOR UPDATE` and 5-second polling, and a viral auction melts the database with polling. Stage 2 adds a Redis snapshot cache and `LISTEN/NOTIFY` to a WebSocket box, which breaks at 1,000+ viewers when notifications drop and one node cannot hold the connections. Stage 3 splits services and adds Kafka partitioned by `auctionId` plus consistent-hash fanout, until the row lock caps at roughly 200 to 300 transactions per second. Stage 4 moves arbitration to Redis Lua with Kafka `acks=all`, until a regional outage or a Redis shard near 100K ops per second becomes the limit. Stage 5 pins each auction to a **home region** where its leader and primary Redis shard live, which keeps the single-writer invariant at the cost of about 100 to 150 ms for distant bidders, with geo-replicated fanout and dedicated sharding for hero auctions.
+Keep the **single-writer invariant** per auction, because it is what makes bid ordering tractable. Pin the auction to a **home region** where its Bid Service leader and primary Redis shard live, so distant bidders pay about 100 to 150 ms extra but ordering stays simple. Serve viewers regionally: regional Fanout clusters consume the auction's Kafka stream through geo-replication (MirrorMaker or equivalent) and push to local WebSockets. When bid volume exceeds one shard (the page cites about 100K ops per second), add a **two-level filter**: many Redis instances, each owning a range of bidder IDs, reject obviously low bids locally, and a single coordinator linearizes the survivors, so most low bids never contend on it. Kafka-to-Postgres reconciliation continues, with a dead-letter queue for events that fail to project.
 
 </details>
 

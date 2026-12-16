@@ -575,7 +575,7 @@ The UI and alert logic are easy. The hard part is the **data pipeline**: re-scra
 
 </details>
 
-### 🕷️ Scraping
+### 🕷️ Scraping and Sample Quality
 
 <details>
 <summary><strong>Q3 · Senior</strong> · How do you scrape a marketplace at scale without getting banned?</summary>
@@ -597,8 +597,6 @@ Version the parsers, stamp each sample with `parser_version`, and run a **canary
 Tier by demand: tier A (at least one active watcher) about every 15 minutes, tier B (popular, unwatched) about 6 hours, tier C (long tail) about 24 hours, re-evaluated hourly. Add **adaptive frequency**: a product unchanged for 30 days stretches its interval up to a per-tier cap (for example 4x), and a detected change resets it. That can cut load 10 to 100x for stable items. Extension `change_hint` events promote a product to an urgent re-scrape, and creating a watcher promotes it immediately. Shard the frontier by `hash(product_id) % N`, and under backlog skip tier C before any tier A job slips. Track cycle time for tier A as an SLO (alert above 30 minutes).
 
 </details>
-
-### 🧹 Sample Quality
 
 <details>
 <summary><strong>Q6 · Senior</strong> · Samples come from retried scrapers and many extension users. How do you deduplicate?</summary>
@@ -624,9 +622,9 @@ Treat them as untrusted. Use short-lived JWTs and per-user and per-product rate 
 ### 🔔 Alerts
 
 <details>
-<summary><strong>Q9 · Senior</strong> · A price changes on a popular product. How do you find affected watchers quickly?</summary>
+<summary><strong>Q9 · Mid</strong> · A price changes on a popular product. How do you find affected watchers quickly?</summary>
 
-Keep a Redis sorted set `watchers:{product_id}` with score `target_price_cents` and member `watcher_id`, so a score range query returns exactly the watchers whose target is reached by the new price in O(log N + K), with no per-event database scan. Only after finding triggered watchers do you touch Postgres for delivery preferences. Index updates on watcher create and delete are O(log N). Note the range direction: a drop alerts watchers whose target is at or above the new price, so the query should span from the new price upward (see the concern about the page's `0..new_price` range).
+Keep a Redis sorted set `watchers:{product_id}` with score `target_price_cents` and member `watcher_id`, so a score range query returns exactly the watchers whose target is reached by the new price in O(log N + K), with no per-event database scan. Only after finding triggered watchers do you touch Postgres for delivery preferences. Index updates on watcher create and delete are O(log N). Get the direction right: a watcher triggers when its target is at or above the new price, so the query is `ZRANGEBYSCORE watchers:{product_id} {new_price} +inf`. A `0..new_price` range would instead return the watchers whose targets have not been reached.
 
 </details>
 

@@ -56,14 +56,14 @@ A news aggregator like Google News pulls articles from thousands of publishers w
 
 ## 🧒 Layman's Explanation
 
-Imagine a **clipping service**. Robots visit thousands of newspapers on a schedule (the **crawl scheduler**) and snip out new articles. A clerk throws away word-for-word copies of the same wire story (**deduplication**). Then the clerk pins articles about the same event onto one **story card** at an **airport newsstand** (**clustering**), with the different outlets stacked underneath. Your copy of the newsstand puts the topics you usually read first (**personalization**), and a card is dropped from the front table after a day or two (**freshness**).
+Imagine a **clipping service**. Robots visit thousands of newspapers on a schedule (the **crawl scheduler**) and snip out new articles. A clerk throws away word-for-word copies of the same wire story (**deduplication**). Then the clerk pins articles about the same event onto one **story card** (**clustering**), with the different outlets stacked underneath. Your own pile of cards puts the topics you usually read first (**personalization**), and older cards sink to the bottom after a day or two (**freshness**).
 
 ```mermaid
 flowchart LR
     A["Newspapers<br/>(publisher feeds)"] --> B["Snipping robots<br/>(crawler and fetcher)"]
     B --> C["Copy remover<br/>(dedup with SimHash)"]
     C --> D["Story cards<br/>(clusters)"]
-    D --> E["Your newsstand<br/>(feed service)"]
+    D --> E["Your pile of cards<br/>(feed service)"]
 
     style B fill:#FFF6C9
     style C fill:#FCE5EA
@@ -546,9 +546,9 @@ The same article appears at multiple URLs: HTTP versus HTTPS, www versus non-www
 </details>
 
 <details>
-<summary><strong>Q6 · Mid</strong> · Why discard the article body early?</summary>
+<summary><strong>Q6 · Mid</strong> · Why not store the full article text, and what do you keep instead?</summary>
 
-The aggregator never serves full text, so it keeps only the SimHash fingerprint, summary and named entities. That makes storage scale with the number of **clusters** rather than the number of articles ingested, a large saving when 200 outlets syndicate one wire story.
+The aggregator never serves full text (it shows a headline, summary and thumbnail and redirects to the publisher), so after extraction it keeps only the **SimHash fingerprint, summary and named entities**. Each article record stays small, and syndicated copies are linked to one canonical article instead of each being indexed. Storage still grows with articles ingested, but the bulky body is never retained. The trade-off is that re-running extraction or a new model over old articles means fetching them again.
 
 </details>
 
@@ -557,7 +557,7 @@ The aggregator never serves full text, so it keeps only the SimHash fingerprint,
 <details>
 <summary><strong>Q7 · Senior</strong> · Why not just hash the article content to deduplicate?</summary>
 
-A regional outlet adding a byline or a local paragraph to an AP story changes an exact hash (MD5) completely, but the **SimHash** stays close. A 64-bit SimHash over shingles treats articles within Hamming distance 3 as near-duplicates, checked against a rolling 72-hour window. Signatures live in Redis in buckets by a 16-bit prefix so lookup is proportional to bucket size, not N. The canonical copy is the one with the highest source authority, earliest publish time breaking ties, and the others are linked rather than dropped, which keeps the multi-outlet signal.
+A regional outlet adding a byline or a local paragraph to an AP story changes an exact hash (MD5) completely, but the **SimHash** stays close. A 64-bit SimHash over shingles treats articles within Hamming distance 3 as near-duplicates, checked against a rolling 72-hour window. Signatures live in Redis buckets keyed by 16-bit chunks, so lookup is proportional to bucket size, not N. Split the 64 bits into four 16-bit blocks and index each one: two fingerprints within distance 3 must match exactly on at least one block, whereas bucketing on the leading 16 bits alone misses pairs that differ there. The canonical copy is the one with the highest source authority, earliest publish time breaking ties, and the others are linked rather than dropped, which keeps the multi-outlet signal.
 
 </details>
 

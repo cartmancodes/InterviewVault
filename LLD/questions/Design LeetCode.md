@@ -583,7 +583,7 @@ Not at high stakes. Containers share the host kernel, so a kernel exploit in use
 <details>
 <summary><strong>Q7 · Senior</strong> · How do you enforce time and memory limits, and why two mechanisms for time?</summary>
 
-Memory is enforced with cgroup limits, and exceeding them gives `MLE`. For time, a CPU-time limit alone misses a submission that sleeps or blocks, which burns no CPU but still occupies a sandbox slot. So the worker also enforces a **wall-clock** timeout externally and kills the process with `SIGKILL`. Both are needed: CPU limits catch busy loops, wall-clock limits catch idle ones, and either breach yields `TLE`.
+For time, `RLIMIT_CPU` kills busy loops but misses a submission that sleeps or blocks on I/O, which burns no CPU yet still holds a sandbox slot. So the worker also runs an external **wall-clock** watchdog that sends `SIGKILL` to the sandbox's process group. Either breach yields `TLE`. For memory, use **cgroup** limits, which track resident memory and trigger a predictable OOM kill reported as `MLE`. `RLIMIT_AS` caps virtual address space instead, so it misfires on programs that map large regions they never touch.
 
 </details>
 
@@ -622,7 +622,7 @@ Use **weighted fair queuing** across contests in the queue, per-language worker 
 <details>
 <summary><strong>Q12 · Senior</strong> · Why a Redis sorted set for the contest leaderboard, and how do you encode the score?</summary>
 
-Ranking with `SELECT COUNT(*) WHERE score > ?` is an O(N) scan per rank request, which is expensive at 10K participants and fatal at 100K. A **sorted set** per contest (`contest:{id}:leaderboard`) makes the write a single `ZADD` or `ZINCRBY` on each `ACCEPTED` result, and rank and top-N lookups are O(log N). The score packs problems solved and the penalty time, for example `(problems_solved * -1e12) + penalty_timestamp_ms`, so more solved problems sort first and an earlier finish breaks ties. The primary DB never enters the live loop. Note that read commands must match the ordering the score encoding implies.
+Ranking with `SELECT COUNT(*) WHERE score > ?` is an O(N) scan per rank request, which is expensive at 10K participants and fatal at 100K. A **sorted set** per contest (`contest:{id}:leaderboard`) makes the write a single `ZADD` on each `ACCEPTED` result in O(log N). A user's rank is `ZREVRANK` in O(log N), and the top 100 is `ZREVRANGE 0 99` in O(log N + 100). Pack both criteria into one score, `problems_solved * 1e12 - penalty_ms`, so more solved problems rank higher and a smaller penalty breaks ties. Measure the penalty from contest start, not as an epoch timestamp, so it stays far below the 1e12 multiplier. The read commands must match the encoding: this positive form needs the `ZREV*` commands, while a negated score needs `ZRANGE` and `ZRANK`. The primary DB never enters the live loop.
 
 </details>
 

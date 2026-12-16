@@ -56,7 +56,7 @@ A metrics monitoring platform collects numeric telemetry (CPU, memory, request l
 
 ## 🧒 Layman's Explanation
 
-Think of the **monitor at an ICU bedside**. Sensors on each patient (the **agents**) send heart rate and blood pressure to a **central nurses' station** (the **time-series database**), which keeps a compact log of every reading. A **chart on the wall** (the **dashboard**) shows trends, and **alarm rules** (the **alert evaluator**) ring a bell when a reading stays bad for a few minutes. Every reading carries **labels** such as the patient's ward. Add a label with a million different values, like a ticket number, and the station drowns in separate logs, which is **cardinality explosion**.
+Think of the **monitor at an ICU bedside**. Sensors on each patient (the **agents**) send heart rate and blood pressure through a **mail slot** that holds readings when staff are busy (the **Kafka buffer**) to a **central nurses' station** (the **time-series database**), which keeps a compact log of every reading. A **chart on the wall** (the **dashboard**) shows trends, and **alarm rules** (the **alert evaluator**) ring a bell when a reading stays bad for a few minutes. Every reading carries **labels** such as the patient's ward. Add a label with a million different values, like a ticket number, and the station drowns in separate logs, which is **cardinality explosion**.
 
 ```mermaid
 flowchart LR
@@ -476,7 +476,7 @@ If your monitoring infrastructure runs on the same cluster as your application, 
 <details>
 <summary><strong>Q1 · Mid</strong> · What scale and requirements do you establish for a metrics platform, and how do you size storage?</summary>
 
-The ingest target is **5M data points per second**, from about 500K hosts each emitting 100 metrics every 10 seconds. At about 100 bytes per point that is roughly 500 MB/s raw, closer to 1 GB/s on the wire with labels. Raw retention is about 15 days, which at 1 GB/s is about 1.3 PB, with downsampled rollups kept for 1 to 2 years, so compression and retention policy dominate cost. Other targets: dashboards p95 under 3 seconds, alert latency under 1 minute from emission to firing, no dropped points during failures, and tenant isolation. Writes outnumber reads about 100 to 1 by volume, and late or out-of-order points must not crash the pipeline.
+The ingest target is **5M data points per second**, from about 500K hosts each emitting 100 metrics every 10 seconds. At about 100 bytes per point that is roughly 500 MB/s raw, closer to 1 GB/s on the wire with labels. Raw retention is about 15 days, which at 1 GB/s is about 1.3 PB, with downsampled rollups kept for 1 to 2 years, so compression and retention policy dominate cost. After TSDB compression (about 1.3 bytes per point) the same 5M points per second is only about 6.5 MB/s, roughly 8.4 TB over 15 days, which is why compression is the first lever. Other targets: dashboards p95 under 3 seconds, alert latency under 1 minute from emission to firing, no dropped points during failures, and tenant isolation. Writes outnumber reads about 100 to 1 by volume, and late or out-of-order points must not crash the pipeline.
 
 </details>
 
@@ -490,11 +490,11 @@ A **series** is the ordered sequence of points sharing one unique `(metric name 
 <details>
 <summary><strong>Q3 · Mid</strong> · Push or pull for collecting metrics?</summary>
 
-Pull (Prometheus style) is easier to debug and self-healing on agent failure, since the platform scrapes `GET /metrics` at a fixed interval. Push (Datadog, CloudWatch style) scales better for serverless and ephemeral workloads that may not live long enough to be scraped. Either way, agents should **batch** (one request per interval, not one per point) and use Protobuf instead of text exposition format at this scale, because text parsing is CPU-bound at millions of requests.
+Pull (Prometheus style) is easier to debug and self-healing on agent failure, since the platform scrapes `GET /metrics` at a fixed interval. Push (Datadog, CloudWatch style) scales better for serverless and ephemeral workloads that may not live long enough to be scraped. The failure modes differ: with pull a dead target shows up as a scrape failure, because the platform knows what should exist, while with push a silent host is invisible unless you alert on missing data. Either way, agents should **batch** (one request per interval, not one per point) and use Protobuf instead of text exposition format at this scale, because text parsing is CPU-bound at millions of requests.
 
 </details>
 
-### 📥 Ingest and Storage
+### 📥 Ingest, Storage and Rollups
 
 <details>
 <summary><strong>Q4 · Senior</strong> · Walk through the ingest path at 5M points per second and justify each stage.</summary>
@@ -524,8 +524,6 @@ The head block should accept out-of-order points within a configurable window (t
 
 </details>
 
-### 📉 Rollups and Downsampling
-
 <details>
 <summary><strong>Q8 · Senior</strong> · How do you make a 30-day dashboard fast?</summary>
 
@@ -534,7 +532,7 @@ Thirty days of 10-second raw points is about 259K points per series, times thous
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · Why can't you average p99 values from 1-minute rollups to get an hourly p99?</summary>
+<summary><strong>Q9 · Senior</strong> · Why can't you average p99 values from 1-minute rollups to get an hourly p99?</summary>
 
 Percentiles are not additive: the average of 60 p99s is mathematically wrong for the hour's p99. Store **histograms** (t-digest or HDR) per window and merge them at query time, which is why Prometheus exposes `histogram_quantile()` over bucket counts. t-digest has better tail accuracy with a smaller footprint and suits operational approximations. HDR histograms are exact within a configured precision and suit SLA compliance data.
 
@@ -550,7 +548,7 @@ Every 10 to 30 seconds it runs each rule as a query and compares against the thr
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · 500 hosts fire the same alert at once. What should on-call see?</summary>
+<summary><strong>Q11 · Mid</strong> · 500 hosts fire the same alert at once. What should on-call see?</summary>
 
 The alert manager **groups** them into one notification listing all hosts, which is the most important protection against alert storms. It also **deduplicates** alerts sent by redundant evaluators, applies **inhibition** (suppress host-unreachable alerts when a region-down alert is firing), honours **silences** for maintenance, and routes by labels (`team=payments` to its channel). Too many noisy pages cause alert fatigue, so these features matter as much as the evaluation itself.
 
@@ -559,7 +557,7 @@ The alert manager **groups** them into one notification listing all hosts, which
 <details>
 <summary><strong>Q12 · Staff</strong> · How do you make alerting highly available, and what anti-pattern do you avoid?</summary>
 
-Run two independent evaluators against two independent TSDB replicas. Both send to the alert manager, which deduplicates on a fingerprint of `(rule_id, label_set, firing_start_time)`, so losing either side does not miss a page. The anti-pattern is routing alert queries through the dashboard query service: a slow dashboard query can starve evaluation of CPU exactly during incidents, when dashboards are busiest. Alerting needs its own hot-path read path. Also support **dead man's switches**, which alert on absence of a heartbeat metric and are a different evaluation mode from threshold breach.
+Run two independent evaluators against two independent TSDB replicas. Both send to the alert manager, which deduplicates on the alert's identity (the rule and its label set), so losing either side does not miss a page. The two evaluators tick independently, so a key that also includes the firing start time only works if both derive the same start time. The anti-pattern is routing alert queries through the dashboard query service: a slow dashboard query can starve evaluation of CPU exactly during incidents, when dashboards are busiest. Alerting needs its own hot-path read path. Also support **dead man's switches**, which alert on absence of a heartbeat metric and are a different evaluation mode from threshold breach.
 
 </details>
 
