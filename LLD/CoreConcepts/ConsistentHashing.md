@@ -56,17 +56,19 @@ graph LR
 
 ## 🧒 Layman's Explanation
 
-Forget hash functions and rings for a moment. Imagine you're hosting a **round dinner table** with several waiters stationed evenly around it. Every guest who walks in is seated somewhere along the edge of the table, and the rule is simple: **each guest is served by the next waiter clockwise from their seat.** If a waiter clocks out and goes home, only the guests in *their* slice of the table need to be reassigned to the next waiter — the rest of the room never notices. If you hire a new waiter and squeeze them in between two existing ones, only the guests in that small new wedge get a new server. Everyone else keeps eating in peace.
+Picture a **round dinner table** with waiters standing around it. Each guest sits somewhere on the edge and is served by the next waiter **clockwise** from their seat. The table is the **hash ring**, the guests are **keys**, and the waiters are **servers**. If a waiter leaves, only their guests move to the next waiter clockwise. If a new waiter joins, they take over just the wedge of guests right before them. Everyone else keeps eating undisturbed. With **modulo hashing**, by contrast, one waiter leaving means nearly every guest is re-seated. Real systems also give each waiter many small seats scattered around the table (**virtual nodes**), so a leaver's guests spread across many neighbors.
 
-Another way to picture it: think of a **clock face**. The 12 hour positions are your servers, and every user lands somewhere on the minute hand. Each user is assigned to the *next clockwise hour*. If you add a new tick mark at, say, 7:30, it only steals the users between 7:00 and 7:30 from the 8 o'clock server. No one else's assignment changes.
+```mermaid
+flowchart LR
+    G["Guest<br/>(key)"] -->|"seat position"| R["Round table<br/>(hash ring)"]
+    R -->|"next waiter clockwise"| W["Waiter<br/>(server)"]
+    W -->|"clocks out"| N["Next waiter<br/>(next server clockwise)"]
 
-Or imagine **pizza delivery zones drawn by proximity** — each pizzeria owns the houses closest to it. When a new pizzeria opens up downtown, it only takes the orders from the few blocks immediately around it. Every other pizzeria's existing customers stay loyal to their old shop. No mass re-mapping of the entire city.
-
-Now, the **bad alternative** — modulo hashing — works very differently: imagine if the moment one waiter quit, every single guest in the restaurant had to stand up, leave their seat, and be re-seated from scratch. That's modulo hashing. It works fine until something changes, and then it forces a chaotic reshuffle of the entire room. **That's why we don't do that.**
-
-### When the analogy breaks down
-
-Real consistent hashing adds a twist the dinner-table picture hides: each waiter doesn't actually own one continuous slice — instead, **each waiter has many small seats scattered all around the table** (these are called *virtual nodes*, typically 100–256 per server). This keeps the workload fair, because if one waiter leaves, their many small slices get absorbed by *many* different neighbors instead of dumping everything onto one unlucky coworker. Also, the analogy makes migration look free — in reality, when guests do change waiters, there's a real **cost** to physically moving their plates (data) across the kitchen, which takes network bandwidth and time during rebalancing.
+    style G fill:#EAF5FD
+    style R fill:#FFF6C9
+    style W fill:#DDF3EC
+    style N fill:#DDF3EC
+```
 
 ---
 
@@ -1073,6 +1075,144 @@ graph TB
 ```
 
 > **Interview Wisdom**: Most interviews just need you to know that DynamoDB and Cassandra handle this for you. Save the deep dive for infrastructure-focused roles!
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧱 How the Ring Works
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Why does <code>hash(key) % N</code> break down when the number of servers changes?</summary>
+
+The server for a key depends on N itself, so changing N changes the answer for most keys and most data must be moved. Removing a server does the same. A key keeps its server only if `h % N` equals `h % (N+1)`, so about N/(N+1) of keys move when you add one server: roughly 75% going from 3 to 4 servers and roughly 90% going from 10 to 11. The result is a flood of data movement and, for a cache, a flood of misses.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Explain the hash ring and how a key finds its server.</summary>
+
+Hash both servers and keys onto the same circular space (0 to 2^32). To find a key's server, locate the key on the ring and walk **clockwise** to the first server. If you pass the end of the ring, wrap around to the start. Each server therefore owns the arc between its predecessor and itself. Because the position of a key does not depend on N, changing the server set only affects nearby arcs.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What moves when you add a server to the ring?</summary>
+
+Only the keys between the new server's position and its predecessor move, and they come from the new server's clockwise neighbor. Every other server keeps its keys. On average that is about 1/N of the data. The new server is the only one that must receive data, so the rest of the cluster stays undisturbed.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What happens to the data when a server is removed?</summary>
+
+Only that server's keys move, and they all go to the **next server clockwise**, again about 1/N of the data. That points at the weakness of a plain ring: one neighbor absorbs the whole load. For example, with four equal databases, removing DB2 leaves DB3 with 50% of the load while the others hold 25% each, a 2x imbalance. Virtual nodes fix this.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Why do we need virtual nodes, and what do they cost?</summary>
+
+With one position per server, positions can be uneven, and a failure dumps everything on one neighbor. With **virtual nodes**, each physical server appears at many ring positions (typically 100-200, for example 150 in Ketama, while Cassandra defaulted to 256 before 4.0 and uses 16 since). Load evens out, and a departing server's slices are absorbed by many different servers, so no single neighbor is overwhelmed. The costs are more complexity, more memory for the ring metadata and a larger sorted ring to search when routing.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · How would you implement the ring lookup efficiently?</summary>
+
+Hash each server's virtual-node names (`"node-0"`, `"node-1"`, and so on) and keep the positions in a **sorted array** mapped to their servers. To route a key, hash it and **binary search** for the first position greater than the hash. Use modulo the array length to wrap to the start. That is O(log N) per lookup, as in a Ketama-style ring (MD5 hash, 150 replicas per node). Adds and removes only touch that node's entries, which is why the ring is cheap to maintain.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Your cluster has machines of different sizes. How does the ring handle that?</summary>
+
+Give bigger machines more **virtual nodes**. Each virtual node owns a share of the ring, so a server with twice the vnodes takes roughly twice the keys. Different servers can have different vnode counts. The trade-off is that the vnode counts become configuration you must tune and keep in sync, and a very large machine failing moves more data in one go.
+
+</details>
+
+### ⚡ Failure and Scale Scenarios
+
+<details>
+<summary><strong>Q8 · Senior</strong> · A cache node dies in a ring-based cluster. What happens to hit rate and the database?</summary>
+
+Only the keys on that node are affected, about 1/N of the keyspace. They now map to the next clockwise node (or to several nodes with virtual nodes) and miss until they are refilled from the database. The other nodes' keys keep hitting. So the database sees a miss spike for that slice only. With modulo hashing the same failure would remap most keys and most of the cache would go cold at once. With virtual nodes, the extra misses and load spread across many neighbors rather than hitting one.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · The analogy makes adding a node look free. What does rebalancing really cost?</summary>
+
+Only about 1/N of keys move, but for a database the data must be physically streamed to the new node, using network bandwidth and time while the cluster serves traffic. For example, with 3 Cassandra nodes of 256 tokens each, a fourth node takes about a quarter of each existing node's ranges, roughly 25% of the data in total, streamed from all three nodes at once. For a cache nothing needs moving: the moved keys just miss and refill. Throttle streaming so it does not starve live requests, and add nodes before they are urgently needed.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · DynamoDB uses consistent hashing, yet you still get a hot partition. Why?</summary>
+
+Hashing spreads **distinct keys** evenly, not **traffic**. If the partition key has low cardinality (for example `status = 'pending'`), most writes hash to the same place and one partition takes the load. Choose a high-cardinality partition key. DynamoDB also splits partitions automatically when one exceeds 10GB or about 3,000 RCU or 1,000 WCU, but splitting cannot help when all the traffic is on one key value.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · One key gets far more traffic than the rest. Does the ring help?</summary>
+
+No. A single key maps to a single node no matter how well the ring balances the rest, so that node is overloaded. Mitigate at another layer: **replicate** the hot key across several entries (for example suffixes) and spread reads, or add a small **local cache** on the callers. The trade-off is keeping the copies consistent. Say clearly that consistent hashing balances keys, not load.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · You use consistent hashing on the load balancer for session affinity. What are the trade-offs?</summary>
+
+Hashing the user IP or session cookie sends the same user to the same backend, so in-memory sessions keep working without a shared store. When a backend crashes, only its users are affected, and they land on the next backend and lose their in-memory session. When a backend is added, some users move too. So it is a cache-like optimization. For anything that must survive, keep sessions in an external store and treat the hash as a performance hint.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · Two clients hold slightly different server lists for the same cache cluster. What goes wrong?</summary>
+
+The ring is computed independently by each client (Memcached clients use Ketama), so clients with different server lists, hash functions or replica counts route the same key to different nodes. Symptoms are extra misses, duplicate copies and stale reads when one client writes through a key the others never see. Fix it by distributing the membership list from one source of truth and agreeing on the hash and vnode settings, or by moving routing into a proxy or the servers.
+
+</details>
+
+### 📐 Interview Strategy and Estimation
+
+<details>
+<summary><strong>Q14 · Mid</strong> · With a replication factor of 3, where do a key's replicas live on the ring?</summary>
+
+Walk **clockwise** from the key's position: the first server is the primary owner and the next two **distinct physical servers** hold the replicas. This list is what Dynamo and Cassandra call the **preference list**. With virtual nodes you skip positions that belong to a physical server already chosen, otherwise two copies could land on one machine. Rack- or zone-aware placement goes further and skips servers in a rack or zone already used, so one rack failure cannot take out every copy.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Senior</strong> · How many virtual nodes per server? What goes wrong with too few or too many?</summary>
+
+**Too few** and ownership is uneven: with one position per server, some servers own several times the average share, and a failure lands on one neighbor. **Too many** and the ring metadata and lookup table grow. In a replicated store each node also shares ranges with almost every other node, so repair and streaming touch the whole cluster, and with a replication factor of 3 almost any two simultaneous failures cost some range its quorum. 100-200 per server is the common middle ground (Ketama uses 150). Cassandra moved its default from 256 to 16 in version 4.0 and added a token allocation algorithm that keeps the balance even with fewer vnodes.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Senior</strong> · Is consistent hashing always better than modulo?</summary>
+
+No. Modulo is simpler, uses minimal memory and routes in O(1). The ring costs more complexity and memory for virtual-node tracking, and routing is O(log N) with a sorted ring. Both distribute evenly once virtual nodes are used. Modulo is fine when the number of servers is fixed and rarely changes. Consistent hashing wins as soon as servers are added, removed or fail often, because only about 1/N of the data is disturbed.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Staff</strong> · You have 10 cache nodes and add an 11th. Compare modulo hashing with a ring.</summary>
+
+With modulo, about 10/11 of keys, roughly 90%, change servers. Almost the whole cache turns into misses at once and the database takes the full read load. With a ring, only the new node's share moves, about 1/11 or roughly 9-10%, so the database absorbs a modest bump and the other 10 nodes keep their hot data. State that this is an average, and that unbalanced positions can make the moved share uneven unless virtual nodes are used.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Senior</strong> · Why route CDN or proxy traffic to origins by hashing the URL?</summary>
+
+Hashing the request URL sends the same content to the same origin server every time, so each server caches a subset of content and there is little duplicate caching, which improves cache efficiency. With a ring, adding or removing an origin only reshuffles about 1/N of the URLs. The trade-off is that a very popular URL concentrates load on one origin, so you may need replication or an upstream cache for hot content.
+
+</details>
 
 ---
 

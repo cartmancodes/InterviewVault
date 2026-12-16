@@ -55,20 +55,21 @@ A web crawler starts from a set of seed URLs, fetches each page, stores the HTML
 
 ## 🧒 Layman's Explanation
 
-Imagine a librarian whose job is to read every book ever written. They start with a few books, and at the back of each one is a list of footnotes pointing to other books. They read those, follow their footnotes, and keep going — forever. Every few weeks they re-read everything to see what changed. That's a search engine crawler like Googlebot. Now imagine they have to politely knock on each library's door, only enter if welcomed (that's `robots.txt`), and never linger long enough to disturb the other patrons (that's rate limiting).
+Imagine a librarian who must read every book in the world. She starts with a few books, and each one ends with a list of footnotes pointing to other books. She follows every footnote, never reads the same book twice, and knocks politely on each library's door (**robots.txt**), never visiting one library too often (**politeness**). A **web crawler** works the same way: the **to-read list** is the URL frontier, the **footnotes** are the links found on each page, and the **already-read shelf** is the dedup check (a Bloom filter). Many librarians work in parallel, each owning a set of libraries.
 
-Another way to picture it: a traveling salesman who visits every shop in every town, takes a photo of the storefront and the menu, and comes back next month to see what's changed. They keep a running list of next-towns based on the road signs they see at each shop. Or — and this is literally where the name comes from — a spider walking a web: each strand connects to another, and the spider follows each one but never the same strand twice in the same trip.
-
-The hard parts:
-
-- **The frontier (URLs to visit next)**: the crawler keeps a giant queue of URLs. Every page it reads adds new URLs (its outbound links) to that queue. Without dedup, you'd visit the same page billions of times.
-- **Politeness**: hitting one website 1000 times per second will get you blocked. Crawlers throttle per-domain — like a librarian who's allowed only one borrower per branch per minute.
-- **Re-crawling for freshness**: news sites change hourly, Wikipedia changes daily, archived government docs change yearly. Smart crawlers prioritize what's likely to be stale.
-- **Detecting near-duplicates**: many sites mirror each other (a CNN article syndicated to 100 newspapers). You don't want 100 copies in your index. Perceptual hashing (SimHash) recognizes "this is essentially the same article."
-
-### When the analogy breaks down
-
-A real Googlebot crawls trillions of pages, deals with JavaScript-heavy sites that don't render until executed, handles spam farms and adversarial cloaking (sites serving different content to crawlers vs users), and prioritizes pages by PageRank — all far beyond what a polite traveling librarian could ever manage.
+```mermaid
+flowchart LR
+    A["To-read list<br/>(URL frontier)"] --> B["Librarians reading<br/>(fetcher workers)"]
+    B -->|"pages"| C["Shelf of books<br/>(HTML in object storage)"]
+    B --> D["Footnotes found<br/>(parser extracts links)"]
+    D --> E["Already-read check<br/>(Bloom filter dedup)"]
+    E -->|"new only"| A
+    style A fill:#FFF6C9
+    style B fill:#DDF3EC
+    style C fill:#EAF5FD
+    style D fill:#DDF3EC
+    style E fill:#EDE8FA
+```
 
 ---
 
@@ -524,6 +525,118 @@ About 30% of the modern web requires JavaScript execution to render meaningful c
 | **Mid (E4)** | 80 / 20 | Describes the pipeline: frontier -> fetcher -> parser -> store. Knows `robots.txt` exists and must be respected. Produces a rough back-of-envelope estimate. Picks a reasonable queue (SQS). | Cannot explain why duplicates happen. Forgets `robots.txt`. Uses a relational DB as the frontier. |
 | **Senior (E5)** | 60 / 40 | Two-level frontier with domain back-queues. Explains Bloom filter trade-off for the seen set. Articulates politeness as both rate limit and `Crawl-Delay`. Identifies DNS as a bottleneck. Justifies blob-storage for HTML vs DB. | Hand-waves politeness. Ignores fault tolerance on fetcher crash. Picks Bloom filter without mentioning false positives. |
 | **Staff+ (E6+)** | 40 / 60 | Deep mastery of 3+ areas. Designs domain-partitioned fetcher fleets with per-node back-queues. Discusses recrawl scheduling separately from discovery. Reasons about near-duplicate detection (SimHash) vs exact dedup. Addresses geo-distribution and regional compliance. Offers a concrete plan to reach 10B pages in 5 days with numerical justification. | Only describes a single-region design. Ignores recrawl. No plan for crawler traps or malicious domains. |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🎯 Requirements and Estimates
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Do the back-of-envelope math for crawling 10B pages in 5 days.</summary>
+
+Throughput is 10B / (5 x 86,400 seconds), about 23,000 pages per second. At roughly 2 MB of HTML per page that is about 20 PB of raw HTML. The frontier at about 100 bytes per URL record is roughly 1 TB. The same 23,000 per second applies to DNS lookups, which is why DNS becomes a bottleneck.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What are the main components and how does data flow between them?</summary>
+
+Seed URLs feed a durable **URL frontier**. Stateless **fetcher workers** download pages under per-domain politeness and store raw HTML in object storage. **Parser workers** extract text and discover links, which go through dedup and loop back into the frontier. A metadata store, Redis for politeness state and the seen set, and a Kafka topic `pages.extracted` for downstream consumers complete the picture. Fetchers and parsers scale independently because everything is pull-based from queues.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Why separate the frontier service from the fetcher service?</summary>
+
+They have different scaling profiles. The frontier is I/O-bound (reading and writing URL queues, dedup checks) and wants high storage throughput. Fetchers are network-bound and want high concurrency with non-blocking I/O. Coupling them in one binary prevents scaling each independently.
+
+</details>
+
+### 🧭 The URL Frontier and Politeness
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Why is a single FIFO queue the wrong frontier, and what replaces it?</summary>
+
+URLs from one domain cluster together and get bulk-fetched, effectively DDoSing the host. Use two levels: **front queues** bucket URLs by priority (estimated PageRank, recency of last crawl, depth from seed, content quality), and **back queues** hold URLs for exactly one host, each drained at that domain's allowed rate. A router moves URLs from front to back and a scheduler respects crawl delay. Priority decides what to crawl next and the back queues decide when it is polite to do so.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Why must the frontier be durable, and what storage fits at 10B URLs?</summary>
+
+At 10B URLs you cannot rebuild the frontier from scratch, so an in-memory frontier is a single point of failure that defeats fault tolerance. Treat it as a durable log (Kafka with compaction, or RocksDB). Acknowledge a URL only after a successful fetch, or let it redeliver after a visibility timeout. At about 1 TB, Redis-only is ruled out.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · How do you enforce politeness across many fetchers?</summary>
+
+Default to 1 request per second per domain, overridden by `Crawl-Delay`. Track `next_fetch_time` per domain in Redis and re-queue early URLs with a delay instead of sleeping a thread. Treat `Retry-After` as authoritative and use exponential backoff with about plus or minus 20 percent jitter after 429 or 503. Most importantly, route every URL of a domain to the same fetcher shard with `hash(domain) % N`. Without that you need a distributed lock on the hot path. Also halve the rate for a domain with over 10 percent 5xx, and remove persistent 404 or 410 URLs.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Mid</strong> · What do you do with robots.txt, including when it cannot be fetched?</summary>
+
+Fetch it before any other request to a new domain, parse `Disallow`, `Allow`, `Crawl-Delay` and `Sitemap`, and cache the rules in Redis with a 24-hour TTL. Check every URL against the rules and mark disallowed ones so they are not rediscovered. If robots.txt is unreachable (503 or timeout), do not assume the web is open: apply conservative defaults and slow to 0.1 request per second until it is available. Also honor `nofollow`, and use sitemaps as a shortcut into the frontier, since `lastmod` helps recrawl scheduling.
+
+</details>
+
+### 🧬 Deduplication
+
+<details>
+<summary><strong>Q8 · Senior</strong> · How do you deduplicate URLs at billions of entries?</summary>
+
+Normalize first (lowercase scheme and host, sort query parameters, strip fragments and tracking parameters like `utm_source` and `fbclid`, resolve relative paths), then check a Bloom filter. An exact set of 1B URLs at 32 bytes needs about 32 GB, while a Bloom filter at 1 percent false positives needs about 1.2 GB. It has no false negatives, so a seen URL is never re-crawled, but at 1 percent about one new URL in a hundred is wrongly skipped, which is millions of pages at this scale. To recover them, do an exact lookup (DynamoDB) only when the filter says "maybe seen", so the exact store is hit rarely.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · How do you detect duplicate content, including near-duplicates?</summary>
+
+Use two stages. A SHA-256 of the HTML is cheap and catches verbatim copies. **SimHash** gives a 64-bit fingerprint where similar documents have a small Hamming distance, and a distance of 3 or less marks a near-duplicate that is not re-indexed. This catches mobile versus desktop pages, paginated versions, session-ID variants and CDN mirrors that an exact hash misses. Only novel content reaches the text store.
+
+</details>
+
+### 🕸️ Scale, Traps and Failure
+
+<details>
+<summary><strong>Q10 · Senior</strong> · What is a spider trap and how do you defend against it?</summary>
+
+It is an infinitely expanding URL space, accidental (calendar `?month=next`) or malicious, that eats the crawl budget. Layer defenses: a max depth (typically 15 to 20), a per-domain URL cap (for example 1M per run) with an alert, URL normalization, discovery-rate monitoring (flag more than 10K new URLs per minute from one domain), and detection of repeated path segments such as `/a/b/a/b/`. Pure BFS is also avoided because it wastes budget on pagination and near-duplicates.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · A fetcher crashes mid-download. What do you lose?</summary>
+
+Nothing, if the frontier follows ack-after-fetch semantics. The in-flight URL is unacked, so it redelivers after the visibility timeout and another fetcher retries it. Fetchers and parsers are stateless, with Redis and the metadata store as the only shared state. Writes to storage use deterministic paths such as `raw/{crawl_id}/{date}/{sha1(url)}.html.gz`, so a retry overwrites the same immutable object, and downstream dedup handles any repeat.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · Parsers slow down because the text store is slow. What happens and what do you watch?</summary>
+
+Parser consumers lag and queue depth grows. Fetchers do not need to slow unless the frontier itself backs up. Be careful with autoscaling on queue depth here: when the bottleneck is the store, more parsers only add load to it, so cap parser concurrency to what the store can absorb and let the durable queue buffer the backlog. Watch the age of the oldest unprocessed message and the store's write latency, not just depth, to tell "we are producing fast" from "downstream is slow". When the store is healthy, parsers scale freely because they have no politeness constraints and no domain affinity.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · Why does DNS become a bottleneck, and how do you fix it?</summary>
+
+At 23,000 pages per second you need about 23,000 lookups per second, and the default OS stub resolver blocks a thread per lookup and keeps no shared cache. In order of increasing scale: a per-process cache honoring TTLs, an async resolver library such as `c-ares`, a local recursive resolver (Unbound or BIND) per fetcher host, multiple upstream providers for failover since public resolvers rate-limit crawlers, and pre-resolving domains in batch. Domains that fail after 3 retries are marked unreachable.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Mid</strong> · How would you lay out storage?</summary>
+
+Raw HTML in S3 as gzip immutable objects (30 days in Standard, then Glacier). Text as Parquet partitioned by domain and crawl date for columnar scans. Metadata in DynamoDB with `url_hash` as the key and a GSI on `domain`. Redis Cluster with RedisBloom for the seen set and per-domain `next_fetch_time` and error counts. The frontier in Kafka partitioned by `hash(domain)`. Downstream consumers read the `pages.extracted` topic, fully decoupled from the crawl.
+
+</details>
 
 ---
 

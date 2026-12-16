@@ -14,11 +14,23 @@
 
 ## 🧒 Layman's Explanation
 
-Think of data modeling like organizing a giant filing cabinet for a business. Each **drawer** holds one kind of thing — one drawer for customers, one for their orders, one for the comments they leave. Inside a drawer, every folder gets a unique label sticker so you can find it instantly and refer to it later: that sticker is a **primary key** (like `user_id`). When an order folder needs to point back to the customer who placed it, you write that customer's label number on the order folder — that cross-reference is a **foreign key**.
+Think of data modeling as organizing a giant **filing cabinet** for a business. Each **drawer** holds one kind of thing, such as customers or orders (a **table**). Every folder gets a unique label sticker so you can find it instantly (a **primary key**). When an order folder needs to point back to the customer who placed it, you write that customer's label number on it (a **foreign key**). You can staple a copy of the customer's details onto every order so you never walk to another drawer (**denormalization**). That reads faster, but you must re-staple every folder when the customer changes their name. A sticky-note board by the door holds the most-asked answers (a **cache**). When one cabinet gets too full, you split the folders across several by some rule (**sharding**).
 
-Now you have choices about *how* to file things. You can keep everything strictly in its own drawer and cross-reference between them (a **relational / SQL** design — tidy, no duplication), or you can staple a copy of the customer's details right onto every one of their order folders so you never have to walk to another drawer (**denormalization** — faster to read, but if the customer changes their name you have to re-staple every folder). A tiny sticky-note board by the door where you jot the answers people ask for most often is a **cache**. And when one filing cabinet gets too full to manage, you split the folders across several cabinets by some rule — say, all of one customer's stuff stays in the same cabinet — which is **sharding**. The whole craft is choosing labels, cross-references, and duplication that match the questions people will actually ask.
+```mermaid
+flowchart LR
+    S["Label sticker on each folder<br/>(primary key)"] --> D1["Customers drawer<br/>(users table)"]
+    D2["Orders drawer<br/>(orders table)"] -->|"customer's label number<br/>(foreign key)"| D1
+    N["Sticky-note board by the door<br/>(cache)"] -.-> D2
+    D1 --> C["Folders split across cabinets<br/>(shards)"]
+    D2 --> C
+    style S fill:#FFE4B5
+    style D1 fill:#e1f5ff
+    style D2 fill:#e1f5ff
+    style N fill:#f3e5f5
+    style C fill:#90EE90
+```
 
----
+## 🧭 Overview
 
 Learn about data modeling for system design interviews
 
@@ -335,6 +347,107 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 - **Model the domain, then keep it correct:** system-generated primary keys, foreign keys for referential integrity, and constraints (`NOT NULL`, `UNIQUE`, `CHECK`) — while noting the write-overhead trade-offs each carries.
 - **Index for your access patterns and start normalized.** Index the columns you query, join, or sort on; denormalize only when reads demand it (analytics, audit logs, read-optimized systems) — and remember a denormalized cache can front a clean, normalized source of truth.
 - **Choose your shard key carefully — it's often permanent.** Shard by the primary access pattern to keep related data together, avoid cross-shard queries, and beware time-range sharding creating a hot shard on the latest window.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🗄️ Choosing a Database Model
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Which database do you pick by default in a system design interview, and isn't SQL bad at scale?</summary>
+
+Default to a **relational database**, ideally PostgreSQL, unless the requirements clearly signal a specialized model. Most problems (users, posts, orders, payments) map naturally onto tables with foreign keys, and ACID guarantees are the right tool when you need strong consistency, such as no double-charging or overselling. The scalability knock on SQL is often exaggerated. Modern SQL scales with read replicas, sharding, connection pooling and caching, and companies like Facebook and Airbnb rely on relational foundations. Choosing exotic databases to show off is a mistake.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Senior</strong> · When would you choose a document database over SQL, and how does it change your model?</summary>
+
+Consider it when the schema changes frequently, when deeply nested data would need many joins, or when records vary a lot (some user profiles have extensive work histories, others almost none). You **embed** related data, such as posts inside the user document, which removes joins but makes updating one post a modification of the whole user document. You denormalize more, trading storage and update complexity for read performance. Interviews scope requirements tightly, so you rarely have evolving schemas, which removes the main reason to pick one.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Where does a key-value store fit, and is it really an alternative to SQL?</summary>
+
+Key-value stores such as Redis, DynamoDB and Memcached fit caching, session storage, feature flags and single-identifier lookups, and high-write cases that need maximum performance without complex queries. "Over SQL" is misleading, because in practice you often use **both**: SQL as the source of truth with a key-value cache in front for hot data. The modeling impact is a flat schema with heavy denormalization, duplicating data across keys for each access pattern. That is great for reads but terrible for consistency when the data changes.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · What workloads justify a wide-column database like Cassandra, and how do you model for it?</summary>
+
+Enormous write volumes, time-series data and append-and-aggregate analytics such as telemetry, event logging or IoT sensor data. A new post is a row keyed by `(user_id, timestamp)`. Rows with the same partition key are stored together, so writes are fast (append to the partition) and reads of a user's posts are a contiguous range scan. You design around query patterns even more than with SQL, often duplicating data across column families, and time becomes a first-class part of the model.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · A social network has a friends-of-friends feature. Do you reach for a graph database?</summary>
+
+Almost never in interviews. Graph databases sound sophisticated but add operational complexity, and even the largest social network keeps its graph in SQL (Facebook's social graph lives in MySQL behind its TAO cache). Other databases handle the primary query patterns, so start with relational tables and justify any exception explicitly.
+
+</details>
+
+### 🔑 Schema Design Fundamentals
+
+<details>
+<summary><strong>Q6 · Senior</strong> · What drives your schema decisions, and how do you say that out loud in the interview?</summary>
+
+Three factors: **data volume** (where the data can physically live), **access patterns** (the biggest driver, derived from your API by asking what queries each endpoint needs) and **consistency requirements** (strong for financial data, eventual for things like activity feeds). Tie each choice back to them, for example: "Since we need to load feeds quickly and likes can be eventually consistent, I'll denormalize like counts into the posts table." That shows reasoning rather than pattern memorization.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Mid</strong> · How do you choose primary keys and model relationships for a social media app?</summary>
+
+Use **system-generated IDs** (`user_id`, `post_id`) rather than business data such as email, because they stay stable when business rules change. Relationships: one-to-many (a user has many posts), many-to-many (users like many posts, usually via a join table such as `likes`) and one-to-one, which is rare and often a sign the two tables should merge. Foreign keys such as `posts.user_id` reference the parent. In an interview, pick an obvious key and explain why in a sentence.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Should every relationship have a foreign key constraint?</summary>
+
+Foreign keys give **referential integrity**: they prevent orphans, such as a post referencing a user that does not exist. The cost is that the database validates each insert and update. At very large scale some companies drop them for write performance and enforce integrity in the application. Other constraints (`NOT NULL`, `UNIQUE`, `CHECK`) have the same trade-off: they protect data quality at the price of write overhead. Mentioning the trade-off shows you understand it.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Which indexes would you add for a social media app, and how do you justify them?</summary>
+
+Tie each to an endpoint. `GET /users/{id}/posts` needs an index on `posts.user_id`. Loading recent posts chronologically needs `posts.created_at`. A **composite index** on `(user_id, created_at)` efficiently loads one user's recent posts. Indexes speed reads but cost write overhead and storage, so index the columns you actually query, join or sort on, and call out which ones and why.
+
+</details>
+
+### ⚖️ Denormalization, Consistency and Sharding
+
+<details>
+<summary><strong>Q10 · Staff</strong> · Your normalized schema makes the feed query slow. Do you denormalize?</summary>
+
+Start normalized: it stores each fact once, so updates cannot leave inconsistent copies. If a username is copied into every post, a rename means updating every post, and missing one creates inconsistency. Denormalization is reasonable for analytics and reporting, audit logs and snapshots, and heavily read-optimized systems like search. Even then, you can keep the source of truth normalized and put a **cache** in front with a denormalized representation (pre-computed joins or aggregations). Repeating data creates consistency problems that are harder to solve than the performance problem.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · You propose "all posts by users a given user follows, ordered by recency" as one SQL join. Is that a problem at scale?</summary>
+
+Joins make the query easy to express, but multi-table joins like this can become **performance traps** at scale, and reporting-style queries raise yellow flags in interviews. You need to check whether it is fast enough. If not, use denormalized views, caching or pre-computed results rather than hoping the database copes. If you also shard by `user_id`, the timeline needs several shards queried and merged, which is expensive and complex.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · How do you choose a shard key for posts, and why is time-range sharding risky?</summary>
+
+**Shard by the primary access pattern.** If you mostly query posts by user, shard by `user_id` so a user's posts live together and you avoid cross-shard queries. Time-range sharding sounds appealing for "recent posts" but sends all current writes to the latest range, creating a **hot shard**. That makes it usually an anti-pattern for write-heavy systems, though it works better for archival or analytics workloads. The shard key is often permanent and affects every query, so decide carefully.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · The same system has payments and an activity feed. How do consistency requirements shape where each lives?</summary>
+
+Financial transactions need strong consistency (no partial charges), which usually means keeping the related data in the same database with ACID guarantees. An activity feed can tolerate eventual consistency, since a like showing up a few seconds late is fine, so it can live in separate systems with schemas optimized for different access patterns. Data volume also matters: if user and post data must live on separate systems, they need distinct schemas and a careful way to reference each other.
+
+</details>
 
 ## 📚 Related Concepts
 

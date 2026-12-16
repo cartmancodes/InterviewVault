@@ -18,7 +18,18 @@ Tutor
 
 ## 🧒 Layman's Explanation
 
-Preparing for a system design interview is like learning to cook for a dinner party. First you read the recipes and learn the basic techniques — that's the **fundamentals**. But nobody becomes a chef by only reading. You have to get in the kitchen and actually cook a dish start to finish (attempt a question **on your own**), then taste it against how it was supposed to turn out (read the **answer key**). Once a few dishes come out well, you invite a friend who's a tough critic to judge you live (a **peer mock**) — because plating a meal while someone watches the clock is a completely different skill than reading a cookbook.
+Preparing is like learning to cook for a dinner party. First you read the recipes and learn the basic techniques, which are the **fundamentals**. Nobody becomes a chef by reading alone, so you cook a dish start to finish by yourself (**attempt a question on your own**) and then taste it against how it should have turned out (read the **answer key**). Once a few dishes work, you invite a tough critic to judge you live (a **peer mock**), because plating a meal against a clock is a different skill from reading a cookbook.
+
+```mermaid
+flowchart LR
+    A["Read the recipes<br/>(fundamentals)"] --> B["Cook a dish alone<br/>(attempt a question)"]
+    B --> C["Taste against the original<br/>(answer key)"]
+    C --> D["Tough critic watches<br/>(peer mock)"]
+    style A fill:#EAF5FD
+    style B fill:#FFF6C9
+    style C fill:#EDE8FA
+    style D fill:#DDF3EC
+```
 
 ## 🗺️ The Preparation Roadmap
 

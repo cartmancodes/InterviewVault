@@ -32,11 +32,21 @@ Elasticsearch is an enormous project built over more than a decade so there's a 
 
 ## 🧒 Layman's Explanation
 
-Imagine a colossal library with a search desk out front. The **documents** are the books; an **index** is a collection of one kind of book (all the novels, or all the reviews); and the **mapping** is the catalog's rulebook — it decides which parts of each book are searchable and how (treat the ISBN as one exact value, but let the title be searched word-by-word).
+Imagine a colossal library with a search desk. The **documents** are the books. A card catalog lists each word and the books that contain it, so finding "lazy" is a lookup instead of a walk down every shelf (the **inverted index**). A second catalog lists just the price of every book, so sorting needs no pulling books off shelves (**doc values**). The collection is split across several buildings (**shards**), the busiest buildings have identical copies (**replicas**), and the front-desk librarian sends your request to the right buildings and merges their answers into one ranked list (the **coordinating node**).
 
-Now, how do you find every book whose title contains "lazy" without walking every shelf? You keep a card catalog that maps each word to the books that contain it. That card catalog is the **inverted index**, and it turns a shelf-by-shelf scan into an instant lookup. When you then want those results sorted by price, a second card catalog listing just the price of every book — the **doc values** — lets you sort without pulling each book down.
-
-Because one library can't hold every book or serve every visitor, you split the collection across several buildings (**shards**) and keep identical copies of the busiest buildings (**replicas**) so more visitors can be served at once. The librarian at the front desk who takes your request, sends it to the right buildings, and merges their answers back into one ranked list is the **coordinating node**. That's Elasticsearch: a very fast card catalog, copied and spread across many buildings, with a librarian orchestrating every search.
+```mermaid
+flowchart LR
+    A["Visitor request<br/>(search query)"] --> B["Front-desk librarian<br/>(coordinating node)"]
+    B --> C["Buildings<br/>(shards)"]
+    B --> D["Spare copies<br/>(replicas)"]
+    C --> E["Word to books card catalog<br/>(inverted index)"]
+    C --> F["Price list per book<br/>(doc values)"]
+    style B fill:#90EE90
+    style C fill:#e1f5ff
+    style D fill:#e1f5ff
+    style E fill:#FFE4B5
+    style F fill:#FFE4B5
+```
 
 ## 🔑 Basic Concepts
 
@@ -854,6 +864,158 @@ Answer the question below to find your gaps.
 - **Lucene segments are immutable.** Writes batch into new segments, updates are a soft-delete plus insert, and deleted docs are only reclaimed on merge. Immutability buys caching, compression, and simpler concurrency — at the cost of merge overhead.
 - **Shards scale data; replicas scale reads.** Shards split documents (and their Lucene indexes) across nodes, while replicas add high availability and multiply throughput — `X` TPS per shard across `Y` replicas ≈ `X * Y` TPS.
 - **Mind deep pagination.** `from`/`size` degrades past ~10,000 results; prefer `search_after`, and reach for a Point-in-Time (PIT) cursor when you need a consistent view across pages.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🔑 Concepts and Modeling
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is the difference between a <code>keyword</code> field and a <code>text</code> field?</summary>
+
+A `keyword` field is treated as one whole value, which suits exact lookups and sorting, like an `id`. A `text` field is tokenized, so searches can ask whether a title contains a word. Choosing the type in the **mapping** decides what each field can do.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why not simply map every field of your document?</summary>
+
+Every mapped field adds memory overhead to each index. If a `User` has 10 fields and you only search by 2, mapping all 10 wastes memory on 8. A lot of query performance tuning happens through the mapping and cluster parameters, so map only what you search on.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · Should book reviews be nested in the book document or stored in a separate index?</summary>
+
+It depends on update and query patterns. If reviews rarely change and are queried often, nesting them in the book documents is efficient. If they update often, use a separate index. This mirrors the normalization versus denormalization trade-off. Remember that Elasticsearch is not relational, so you want queries answered by 1 or 2 queries on denormalized data.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Two clients update the same document at once. How do you avoid lost updates?</summary>
+
+Use **optimistic concurrency control** with the document's `_version`. An update that names the expected version fails with an error if the version has changed, and the client can retry. Also prefer the `_update` endpoint for partial changes, so you do not overwrite other fields by sending the entire document. Requests may reach nodes out of order, so explicit update semantics matter.
+
+</details>
+
+### 🔎 Search and Pagination
+
+<details>
+<summary><strong>Q5 · Mid</strong> · Why is Elasticsearch search fast? What is an inverted index?</summary>
+
+An **inverted index** maps each token to the documents that contain it. Finding all books with "lazy" is a lookup instead of an `O(n)` scan. It works by copying the data and organizing the copy for retrieval. For sorting and aggregations, **doc values** hold a single field in a columnar, contiguous layout.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · How does Elasticsearch rank results by default, and how would you order them by rating instead?</summary>
+
+By relevance score, `_score`. Modern Elasticsearch computes it with **BM25** by default, a refinement of TF-IDF: a term scores higher when it is frequent in the document and rare across the index, with diminishing returns for repeats and a correction for document length. You can override the order with a `sort` on one or more fields (such as rating, then `_score`), a script, or a nested sort. Sorting reads **doc values**, so sort on `keyword` or numeric fields, not tokenized `text`.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · A user pages deep into results with <code>from</code> and <code>size</code> and it gets slow. Why, and what do you use instead?</summary>
+
+Past about 10,000 results the cluster must retrieve and sort all the preceding documents on every request, which is very expensive. Use `search_after`, which starts each page from the sort values of the last result. The trade-offs: the client must keep state, you can only move forward with no random page access, and results can miss documents if data is updated or deleted between pages.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Staff</strong> · You need a stable view while a user pages through results that are being updated. What do you do?</summary>
+
+Combine a **point in time** (PIT) with `search_after`. Create a PIT, search with it, add `search_after` for later pages, and close the PIT when done. It gives a consistent view even while the index changes. The cost is more overhead than the other pagination methods, since it is stateful.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · You are designing a Yelp-style "Italian restaurants within 2 miles, sorted by rating" search. How does Elasticsearch fit?</summary>
+
+Map the location as `geo_point`, or `geo_shape` for delivery zones or boundaries. Run a `geo_distance` query combined with other filters in a `bool` query, then sort by rating. Under the hood it uses structures such as geohashes, BKD trees and R-tree-like structures, so queries stay fast across millions of documents.
+
+</details>
+
+### 🏗️ Cluster Internals
+
+<details>
+<summary><strong>Q10 · Mid</strong> · Walk me through the node types in a cluster.</summary>
+
+The **master** node coordinates the cluster and is the only one that can add or remove nodes or create and delete indices. **Data** nodes store data and run searches. **Coordinating** nodes receive client requests, send them to the right nodes and merge results. **Ingest** nodes transform data before indexing, and **machine learning** nodes handle ML tasks. One instance can hold several roles, and big deployments use dedicated hosts.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · Walk me through how a search executes across shards.</summary>
+
+The coordinating node distributes the query to the relevant shards, which run it in parallel. In the **query phase** each shard returns matching document IDs and scores, and the coordinating node merges and sorts them. In the **fetch phase** it pulls the `_source` for the top IDs. The cheapest queries avoid loading `_source` documents, for example aggregation-only queries or ones that read only fields kept in the index.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · What are shards and replicas for? How do you scale for more data versus more read traffic?</summary>
+
+**Shards** split documents and their index structures across nodes, which scales data and performance. **Replicas** are exact copies of shards. They give high availability and more read throughput, since the coordinating node can spread searches across primary and replica copies. Read throughput scales with the number of copies: if one copy of a shard handles `X` searches per second, a primary plus `Y` replicas handles about `X * (Y + 1)`, all else equal. Replicas do not help writes, since every write is applied to every copy. Add shards for more data or write volume (the shard count is fixed when the index is created, short of a split or reindex), and add replicas for read traffic and availability. Each shard maps 1:1 to a Lucene index.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Senior</strong> · Why are Lucene segments immutable, and what does that do to updates and deletes?</summary>
+
+Immutable segments are easy to cache and compress, simplify concurrent reads, make crash recovery easier and make writes fast, since new documents go to new segments. A delete only marks the document as deleted, and an update is a soft delete plus a new insert. The old data is cleaned up when segments merge. So updates cost more than inserts, and Elasticsearch suits rapidly changing data poorly.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · Searching "bill nye": "bill" has millions of postings and "nye" a few hundred. How should the engine execute it?</summary>
+
+The query planner uses statistics on fields, popular keywords and document lengths to choose a plan. A good plan starts from the rare term, "nye", and intersects with or checks the common one, instead of scanning the millions of "bill" entries first. The plans can differ by orders of magnitude in cost.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Staff</strong> · You run a large cluster. How would you split node roles and hardware, and handle old data that is rarely queried?</summary>
+
+Use dedicated hosts per role when the cluster is large. Ingest hosts are typically CPU bound with many processors, while data hosts need high disk I/O or more memory. Coordinating nodes act as the frontend, and a master-eligible set elects one active master, with the others on standby. Data nodes can be **hot, warm, cold or frozen**, depending on how likely the data is to be queried, such as recent data, and whether it can change. That keeps cheap storage for old data without slowing recent searches.
+
+</details>
+
+### 🎤 Interview Judgment
+
+<details>
+<summary><strong>Q16 · Senior</strong> · Where does Elasticsearch sit in a typical design, and where is the source of truth?</summary>
+
+The authoritative data stays in a store like Postgres or DynamoDB. Writes go there, then **change data capture** feeds a pipeline that denormalizes and indexes into Elasticsearch, and search reads hit Elasticsearch. The index is eventually consistent and fed asynchronously.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Staff</strong> · What goes wrong if the CDC pipeline fails or lags?</summary>
+
+The search index drifts from the source of truth, so users see stale or missing results. That is one of the most common sources of bugs with Elasticsearch. Design for it: monitor the lag, make the pipeline retryable, and accept that results can be stale, sometimes significantly. Do not use the index for anything that must be current.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Senior</strong> · Can you use Elasticsearch as your primary database?</summary>
+
+Usually not. It is a search engine first, and earlier versions had consistency and durability problems. It is built for read-heavy work, so a write-heavy workload needs another option or a write buffer. Fields such as like counts or impression counts that update constantly make it struggle, because every update is a soft delete plus insert.
+
+</details>
+
+<details>
+<summary><strong>Q19 · Mid</strong> · When should you not reach for Elasticsearch at all?</summary>
+
+When your data is small, under about 100k documents, or rarely changes. A simple query against the primary store, for example Postgres with a full-text index, may be enough and faster. Only introduce Elasticsearch when that proves insufficient, and be ready to justify the choice.
+
+</details>
+
+<details>
+<summary><strong>Q20 · Staff</strong> · An interviewer says "pretend Elasticsearch does not exist". Which of its ideas would you reuse?</summary>
+
+Reuse **immutability** at the right layer, which helps caching, compression and simpler concurrency. Separate query execution from storage, as coordinating and data nodes do. Index for your access patterns, with an inverted index for lookups and columnar doc values for sorting. Use a query planner with statistics. Remember the cost of distribution, which is consistency and partition trade-offs.
+
+</details>
 
 ## 📚 Related Concepts
 

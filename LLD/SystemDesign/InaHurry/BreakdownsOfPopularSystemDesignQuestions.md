@@ -13,9 +13,16 @@
 
 ## 🧒 Layman's Explanation
 
-Think about how a chess player gets good. They don't just play more games — they study annotated grandmaster games, where a stronger player has already worked through every move and explained *why* each choice was made. That's exactly what these breakdowns are: worked solutions to the questions interviewers actually ask, annotated by people who have sat on the other side of the table hundreds of times.
+Think about how a chess player gets good. They study **annotated grandmaster games**, where a stronger player has already explained why each move was chosen. These breakdowns are those annotated games: **worked solutions** to the questions interviewers actually ask, written by people who have sat on the other side of the table hundreds of times. A chess student still has to play their own games, though. So after reading, you **practice on your own**, even on problems with no written walkthrough, using the AI-guided practice tool as your sparring partner.
 
-And just like a chess student eventually has to play their own games, reading isn't enough. Once you've absorbed the expert reasoning, you practice — even on the problems that don't have a written walkthrough yet — using the AI-guided practice tool as your sparring partner.
+```mermaid
+flowchart LR
+    A["Annotated grandmaster games<br/>(expert breakdowns)"] --> B["Absorb the reasoning<br/>(why each choice)"]
+    B --> C["Play your own games<br/>(AI-guided practice)"]
+    style A fill:#EAF5FD
+    style B fill:#FFF6C9
+    style C fill:#DDF3EC
+```
 
 ## 🎯 What You'll Find Here
 

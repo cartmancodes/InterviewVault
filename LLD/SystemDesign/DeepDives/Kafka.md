@@ -18,9 +18,20 @@
 
 ## 🧒 Layman's Explanation
 
-Imagine a stadium's live-scoreboard operation. Every time something happens on the pitch — a goal, a booking, a substitution — a scorekeeper (the **producer**) writes it on a card and drops it into a labeled inbox tray. Kafka is the wall of inbox trays: there is one set of trays per sport (a **topic**), and within each sport the cards are split across several trays (**partitions**) so multiple assistants can work in parallel. To keep each game's story in the right order, all cards for a single game always go into the same tray — that "which tray?" decision is the **partition key**.
+Imagine a stadium's live-scoreboard operation. Every time something happens on the pitch, a scorekeeper (the **producer**) writes it on a card and drops it into an inbox tray. Each sport gets its own set of trays (a **topic**), and the cards are split across several trays (**partitions**) so many helpers can work at once. All cards for one game always go into the same tray, so that game's story stays in order. A team of updaters (a **consumer group**) takes one tray each. Each updater remembers the number of the last card they handled (the **offset**), so they can resume where they stopped. Cards are only ever added at the bottom, never erased, so the whole history can be replayed.
 
-A team of updaters (a **consumer group**) then picks up the trays, one tray per person, so no card gets handled twice. Each updater also remembers the number of the last card they processed (the **offset**), so if they step away and come back they resume exactly where they left off. And the trays are append-only: you can only add a new card to the bottom, never erase one — which is precisely why Kafka can replay the entire history later.
+```mermaid
+flowchart LR
+  A["Scorekeeper<br/>(producer)"] --> B["Inbox trays<br/>(partitions of a topic)"]
+  B --> C["Updaters, one tray each<br/>(consumer group)"]
+  C --> D["Last card number<br/>(offset)"]
+  style A fill:#FFE4B5
+  style B fill:#e1f5ff
+  style C fill:#90EE90
+  style D fill:#f3e5f5
+```
+
+## 🏗️ Kafka From the Ground Up
 
 Learn about how you can use Kafka to solve a large number of problems in System Design.
 

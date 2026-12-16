@@ -22,9 +22,19 @@ Learn about methods for triggering real-time updates in your system design
 
 ## 🧒 Layman's Explanation
 
-Imagine you're waiting for an important letter. **Simple polling** is walking to your mailbox every two minutes to check — mostly you find it empty, and you waste a lot of trips. **Long polling** is asking the mail carrier to wait at your door until a letter actually arrives, hand it to you, then leave — after which you immediately ask them to wait again. **SSE** is a one-way ticker tape: the post office keeps a pipe open and drips new pages to you as they're written, but you can't send anything back through it. **WebSockets** are a live phone call — either side can talk at any moment, in both directions. And **WebRTC** is the post office simply giving two neighbors each other's home addresses so they can talk directly, without routing every word through the post office at all.
+Imagine waiting for a letter. **Simple polling** is walking to the mailbox every two minutes and usually finding it empty. **Long polling** is asking the carrier to wait at your door until a letter comes. **SSE** is a one-way ticker tape from the post office. **WebSockets** are a live phone call where both sides can talk. **WebRTC** is neighbors swapping addresses to talk directly. Behind all that, the post office must know which clerk holds your mailbox. It either routes by name (**consistent hashing**) or pins a note on a bulletin board that every clerk watches (**pub/sub**).
 
-That's only the "first hop" (post office → you). There's a **second hop** too: how does the post office itself learn a letter exists and which mailbox it belongs to? Sometimes it just files everything in a big ledger and lets you look yourself up (**pull/polling from a database**). Sometimes every mailbox is permanently assigned to one specific clerk, so a new letter is routed by name to that clerk (**consistent hashing**). And sometimes there's a central bulletin board where anyone can pin a note under a topic, and every clerk subscribed to that topic instantly forwards it to their mailboxes (**pub/sub**). The whole pattern is picking the cheapest hop-one channel your product actually needs, then wiring up a hop-two trigger to feed it.
+```mermaid
+flowchart LR
+    W["Someone writes a letter<br/>(update source)"] --> B["Bulletin board<br/>(pub/sub)"]
+    B --> C["Clerk holding your mailbox<br/>(endpoint server)"]
+    C -->|"mailbox, phone call or ticker tape"| Y["You<br/>(client)"]
+
+    style W fill:#EAF5FD
+    style B fill:#EDE8FA
+    style C fill:#FFF6C9
+    style Y fill:#DDF3EC
+```
 
 ## ⚠️ The Problem
 
@@ -714,6 +724,156 @@ Overall real-time update applications bring a lot of interesting complexity to s
 Answer the question below to find your gaps.
 
 Get a quick-reference sheet for this topic, perfect for last-minute review.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🔌 The First Hop: Server to Client
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Your interviewer says "users should see updates quickly". Do you reach for WebSockets?</summary>
+
+Not automatically. First ask whether updates every 2 to 5 seconds are good enough. If yes, propose **simple polling** and say you can upgrade later. It is stateless, needs no special infrastructure, and saves interview time for the parts that matter. Polling also simplifies the second hop: the server just reads new rows from the database, so nothing has to route an update to the server holding a particular connection. Mention the cost: a million clients polling every 10 seconds is 100k reads per second. Keep-alive connections cut the setup overhead.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · How does long polling work, and what is its weakness?</summary>
+
+The client sends a request and the server **holds it open** until data exists, then responds. The client immediately sends a new request. It works anywhere HTTP works and is stateless. The weakness is latency and overhead for frequent updates, because the client must call back after every response. With 100 ms of network latency, two updates 10 ms apart reach the client at 100 ms and up to 290 ms. It also makes monitoring harder, since requests hang for a long time, and browsers limit concurrent connections per domain.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · A live sports scoreboard and a group chat app both need server push. SSE or WebSockets for each?</summary>
+
+Default to **SSE** for one-way updates like the scoreboard: it works over plain HTTP, and `EventSource` reconnects automatically. Pick **WebSockets** when the client also sends often, and chat is the classic case: messages, typing indicators and presence flow both ways. A low-traffic app can still pair SSE with ordinary HTTP POST for writes. The trade-off is that WebSockets cost more: stateful connections, special infrastructure and reconnection logic. Candidates often adopt WebSockets too eagerly, so justify the bidirectional need.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · What can go wrong with SSE in production?</summary>
+
+Some proxies and load balancers do not support streaming and **buffer the response** until it completes, which silently blocks your stream and is hard to debug. Browsers cap concurrent connections per domain, and long-lived requests are awkward to monitor. SSE connections are often only 30 to 60 seconds long, so clients must reconnect and cover the gap. The standard handles this with a **last event ID**: the browser reconnects with the last ID it saw and the server replays what was missed.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Your long-polling connections keep dropping at about 30 seconds even though the server allows 60. Why?</summary>
+
+Every hop between client and server must tolerate long requests. If the load balancer hangs up after 30 seconds while the server is happy to hold the connection for 60, the client sees a failure. Keep the server's hold time **below the shortest timeout** along the path. A polling interval of 15 to 30 seconds is common because it avoids this fuss.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Why are WebSockets harder to operate than HTTP endpoints?</summary>
+
+The connection is **stateful and long-lived**. Every piece of infrastructure between client and server must support the upgrade. L4 load balancers handle WebSockets natively because one TCP connection stays pinned to one server, while L7 support is spotty. Load balancing must "stick" to earlier decisions, and load can be uneven, so use a **least connections** strategy and keep the WebSocket servers thin by offloading heavy processing to services that scale independently. Every deploy or crash also severs connections, so clients need reconnect and catch-up logic.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Mid</strong> · What is the difference between an L4 and an L7 load balancer, and which suits WebSockets?</summary>
+
+An **L4** balancer routes on IP and port without inspecting content, so a TCP connection stays with one server. It is fast and fits persistent connections like WebSockets. An **L7** balancer terminates the connection, inspects HTTP content, and can route by URL, header or cookie. It is more flexible and CPU-heavy, and suits HTTP-based approaches such as long polling. Some L7 balancers support WebSockets explicitly, but L4 is generally the safer answer.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Mid</strong> · When is WebRTC the right call, and what pieces does it need?</summary>
+
+Use it when you need audio or video calls or screen sharing, or when scale strictly requires clients to talk directly. It is overkill for most update use cases. It needs a **signaling server** where peers find each other and swap connection info. Because NAT blocks inbound connections, it also needs **STUN** (hole punching to discover public addresses) and **TURN** (a relay when direct connection fails). The signaling server itself is a real-time channel, so it uses WebSockets or SSE.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · You stream tokens from an LLM to a browser. Which transport and why?</summary>
+
+**SSE.** Data flows one way from server to client, it rides existing HTTP infrastructure, there is no polling interval to tune, and `EventSource` handles reconnection. The user's prompt goes up as a normal HTTP request. State the caveat: proxies that buffer streaming responses will stall the stream, so check the path. WebSockets would add complexity with no need for high-frequency client writes.
+
+</details>
+
+### 📨 The Second Hop: Source to Server
+
+<details>
+<summary><strong>Q10 · Mid</strong> · A rider watches their driver's car move on the map. Walk me through how one location update gets from the driver's phone to the rider's screen.</summary>
+
+Split it into two hops and choose each separately. The driver's app sends the location to an ingest service. Then the update must reach the server holding the rider's connection: publish it to a **pub/sub** topic for that rider, and the endpoint server subscribed to it forwards the update. The last hop is server to client: **SSE** fits one-way location pushes, or plain polling every few seconds if that freshness is acceptable. Naming both hops shows you know that picking WebSockets alone does not answer how the update finds the right server.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · User C is connected to one of many WebSocket servers. How does a message for User C reach the right server?</summary>
+
+There are three triggers. With **pull**, clients poll a database for what they have not seen, which is simple but slow. With **consistent hashing**, each user maps to one server, so the sender hashes the user ID and sends to that server. With **pub/sub**, every endpoint server subscribes to topics for its connected users, and a publisher sends to the topic, with no need to know which server holds the connection.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · Why does <code>user_id % N</code> routing break when you scale, and how does consistent hashing help?</summary>
+
+Changing `N` remaps almost every user, so nearly all connections must drop and reconnect to different servers. **Consistent hashing** puts servers and users on a ring, and each user goes to the next server clockwise. Adding or removing a server only moves users in the affected segments, so connection churn stays small. You still need a coordination service such as ZooKeeper or etcd, and all servers need the routing information.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · Walk me through adding a server to a consistent-hashing WebSocket fleet without losing messages.</summary>
+
+Record both the old and new server assignments and signal the start of the scaling event. Gradually disconnect clients from the old server and have them reconnect to the newly assigned one. During the transition, send messages to **both the old and new server** until the move completes. Then signal the end of the event and update the coordination service with the new assignments. The central registry can become a bottleneck during this, and redirecting clients versus having them look up their server is a trade-off to discuss.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · Consistent hashing or pub/sub for routing updates? How do you choose?</summary>
+
+Use **consistent hashing** when each connection carries expensive state. In Google Docs, loading a document and applying pending operations is costly, so you keep that state on one predictable server. Use **pub/sub** for small messages with little per-client state, since the state lives in the pub/sub service and endpoint servers stay lightweight and interchangeable, behind a simple least-connections balancer. Pub/sub is the better default for most apps. Reserve hashing for cases where connection state management is the main concern.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Staff</strong> · You pick pub/sub for a chat app. What are the downsides and how do you handle them?</summary>
+
+The pub/sub service is a **single point of failure and bottleneck**. Scale it with a sharded cluster, for example Redis Cluster with sharded pub/sub (Redis 7+), which splits channels by key slot across hosts. Classic cluster-wide `PUBLISH` goes to every node, so it does not spread the load. That creates many-to-many connections, since each endpoint server connects to every host. You also do not know whether a subscriber is still connected or when it disconnects, and the extra hop adds latency (under 10 ms is a typical impact). A topic per user is a simple model: publish to that user's topic and every subscribed server forwards it.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Staff</strong> · What happens to connections when a server fails under consistent hashing versus pub/sub?</summary>
+
+With **consistent hashing**, the connection state on that server is lost, and affected users must reconnect to their newly assigned server, which then rebuilds any expensive state. With **pub/sub**, endpoint servers hold little state, so clients reconnect to any server and resubscribe. The risk shifts to the pub/sub service itself, which is why you run it as a cluster. In both cases clients need a way to catch up on what they missed.
+
+</details>
+
+### 📈 Reliability and Scale
+
+<details>
+<summary><strong>Q17 · Senior</strong> · A mobile client loses its connection for a minute. How does it get what it missed?</summary>
+
+First detect the break. WebSockets do not always signal it, so use **heartbeats** to find zombie connections. For recovery, track what each client has received: sequence numbers or a per-user message queue. On reconnect the client sends its last sequence number or event ID and the server replays the gap. Redis streams are a popular store for this, and SSE has last-event-ID built in.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Staff</strong> · You deploy a new version to a fleet holding long-lived connections. What are your options?</summary>
+
+Either **sever all old connections** and let clients reconnect, or have new servers take over live connections. Prefer severing because it is simpler, but accept that connections are less persistent than you might assume and that clients must catch up on missed updates. To reduce churn, terminate WebSockets in a dedicated, rarely changing service so the stateless application tier can deploy freely.
+
+</details>
+
+<details>
+<summary><strong>Q19 · Staff</strong> · A celebrity with millions of followers posts, and every follower needs it now. How do you avoid melting the system?</summary>
+
+Do not write the update into millions of individual feeds. **Cache the update once** and distribute through layers: regional servers pull it and push to their local clients, so no single component handles the full fan-out. This is the hierarchical aggregation idea from the Scaling Writes pattern. The trade-off is added hops and some propagation delay, in exchange for bounded load per component.
+
+</details>
+
+<details>
+<summary><strong>Q20 · Senior</strong> · How do you keep messages in order when several servers are involved?</summary>
+
+Messages sent milliseconds apart can arrive out of order through different paths or servers. Logical timestamps or vector clocks can establish order, but in a typical product-style interview the practical answer is to **funnel related messages through a single server or partition**. Then stamping them gives a simple total order. You trade some scalability for consistency, which is fine for something like an auction or a chat room.
+
+</details>
 
 ## Footnotes
 

@@ -73,23 +73,21 @@ A payment system sits between merchants, customers, and one or more external pay
 
 ## 🧒 Layman's Explanation
 
-Imagine a small coffee shop that uses **double-entry bookkeeping**. Every dollar that moves leaves two records — "money out of the customer's account" AND "money into the shop's account." If the two sides don't match, something is broken. That paired-record discipline is the foundation of every payment system, big or small.
+Imagine a coffee shop that keeps a **paper ledger** where nothing is ever erased. Every sale is written as two matching lines, money out of the customer's side and money into the shop's side (**double-entry ledger**), and a mistake is fixed by adding a correcting line, never by scribbling out the old one. Each customer receipt carries a **numbered raffle ticket** (the **idempotency key**), so if a customer retries after a crash, the shop sees the same number and does not charge twice. The shop's **bank** (the **PSP**) does the actual card handling, and at closing time the shop **compares its ledger with the bank statement** (**reconciliation**).
 
-Now picture a **bank teller with a stamping mat**. Every transaction is stamped, dated, and entered into a ledger book. You can't erase entries; you can only add a new "correction" entry next to the old one. That's the *immutable ledger* — the audit trail that lets you answer "where did the $3 go?" six months later.
+```mermaid
+flowchart LR
+    A["Customer receipt with ticket number<br/>(request with idempotency key)"] --> B["Shop counter<br/>(Payment Service)"]
+    B --> C["The bank moves the money<br/>(PSP)"]
+    B --> D["Two-line ledger entry<br/>(double-entry ledger)"]
+    C --> E["Compare ledger and bank statement<br/>(reconciliation)"]
+    D --> E
 
-When you Venmo a friend, your bank doesn't actually beam money over the wire. It just *promises* to settle up later. The actual money movement happens overnight, batch-style, between banks — a giant **handshake between institutions**. That gap between "promised" and "really moved" is called clearing and settlement.
-
-A few other ideas the system must respect:
-
-- **Idempotency** — if your phone retries a payment after a crash, the system must not charge you twice. Each payment gets a unique ID, like a numbered raffle ticket; the second ticket with the same number is ignored.
-- **ACID transactions** — money can never be in two accounts at once or in zero accounts. Either both ledger entries commit together, or neither does. No half-moves.
-- **Reconciliation** — at end of day, the shop's internal ledger must match the bank statement to the penny. Any drift is either a bug or fraud, and you must hunt it down.
-- **The "exactly-once" myth** — there's no true exactly-once delivery in distributed systems. You get "at-least-once + idempotency keys," which produces the same outcome from the user's point of view.
-- **Saga patterns** for cross-service flows — book hotel + book flight + charge card; if any one step fails, the others must roll back via *compensating transactions* (cancel the hotel, refund the card).
-
-### When the analogy breaks down
-
-Real payment systems do far more than the coffee-shop ledger. They run **fraud detection** models on every charge, fight **chargebacks** months after the fact, juggle **multi-currency** conversions and FX rates, enforce regulatory **KYC/AML** checks before onboarding a merchant, absorb multi-day **settlement delays** from card networks, eat **interchange and scheme fees** on every swipe, and live inside the constant tension between user experience (fast, frictionless) and risk management (cautious, slow). The teller's stamping mat is a great mental model for the ledger; it does not capture the regulatory and adversarial environment that real money lives in.
+    style B fill:#DDF3EC
+    style C fill:#EDE8FA
+    style D fill:#EAF5FD
+    style E fill:#FFF6C9
+```
 
 ---
 
@@ -662,6 +660,131 @@ A chargeback occurs when a cardholder disputes a charge with their bank. The ban
 | **Mid (E4)** | 80 : 20 | Clean API with idempotency key header. Correct data model including a ledger table. Can explain why single-entry `balance` columns are dangerous. Gets the synchronous happy path right; answers the webhook / retry question when prompted. One correct statement about PCI (tokens, not PANs). |
 | **Senior (E5)** | 60 : 40 | Proactively raises idempotency end-to-end (client -> service -> PSP -> ledger). Designs double-entry with clear invariants. Articulates outbox pattern for downstream decoupling. Explains why we never hold a DB transaction across a PSP call. Walks through webhook reconciliation and the PENDING-state recovery path. Names PCI boundary cleanly. |
 | **Staff (L6+)** | 40 : 60 | Minimal hand-holding on basics. Deep dives with operational detail: reconciliation drift detection and auto-heal, multi-PSP routing with circuit breakers, ledger sharding strategy (single-shard transactions via clearing accounts), data residency and multi-region trade-offs, capacity planning for flash sales, migration strategy for ledger schema changes. Discusses invariant preservation as a first-class engineering problem, not a nice-to-have. Offers opinions on Spanner vs sharded Postgres with concrete criteria. |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 📐 Requirements and Data Model
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the requirements, and which one wins when they conflict?</summary>
+
+Merchants initiate card charges (the PSP tokenizes cards, so you never see PAN data), poll or subscribe to status (`PENDING`, `AUTHORIZED`, `CAPTURED`, `FAILED`, `REFUNDED`), and every transition goes into an append-only ledger reconciled against the PSP. Refunds, subscriptions, payouts, FX and fraud are out of scope. Peak is about 10,000 TPS, authorize under about 500 ms at P95 (dominated by the PSP round trip) and status reads under about 50 ms at P95. **Correctness beats availability on the write path**: no double charges, no lost captures, and if forced to choose you fail the request instead of risking a duplicate debit.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · How do you store money amounts, and why?</summary>
+
+As integer smallest units, for example `amount_cents BIGINT` (and integer yen for JPY), never floats. Integers are exact, while a floating-point rounding error is a ledger-breaking bug that is nearly impossible to detect at scale. The API's `amount_cents` is always an integer and the display layer converts to decimals.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Why does the system never touch raw card numbers?</summary>
+
+The client exchanges card data for a **token** directly with the PSP's SDK or hosted fields, and the server only receives `payment_method_token`. That keeps PAN data out of your servers, which is how PCI scope stays small, and the PSP handles card-network routing, 3DS and fraud. Webhook handlers also avoid logging payloads on signature failure because they may contain PAN fragments.
+
+</details>
+
+### 🔁 Idempotency and Ledger
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Why must the idempotency key be generated by the client?</summary>
+
+If the server generated it, a timeout where the client never gets the response would make the client retry with no key. The server would then mint a new one and run the payment twice. The client creates a UUID before the first request, stores it, and resends it on every retry. Two requests with the same key return the same response for as long as you retain the key, for example 7 days in your own store. That retention is yours alone: the PSP's idempotency window can be shorter (Stripe's v1 API may prune keys after 24 hours), which limits how late you can safely replay a call to the provider.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Walk through the idempotency key table and its three outcomes.</summary>
+
+On every write, insert `(key, request_hash, status = IN_PROGRESS)` with `ON CONFLICT DO NOTHING`. If the insert succeeds, it is a fresh request and you proceed to the PSP. If it conflicts with a `COMPLETED` row, return the cached response and do nothing else. If it conflicts with `IN_PROGRESS`, return `409 request_in_progress` so the client retries later. Storing a hash of the body also lets you reject a reused key with a different body (`422`), which catches merchant bugs.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Idempotency covers more than the API. List all the layers.</summary>
+
+Four layers. (1) The **idempotency key table** at the API. (2) **Idempotent PSP calls**, passing a deterministic key such as `{transaction_id}-charge` so a retry to the PSP does not double charge, which is a backstop even if your store fails. (3) **Idempotent ledger writes** via a unique constraint on `(transaction_id, account_id, direction, sequence)`. (4) **Idempotent webhooks**, deduplicating on the PSP's `event_id`, since PSPs retry webhooks for up to 72 hours. Keep idempotency rows at least 24 hours, ideally 7 days.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Why a double-entry ledger instead of a balance column?</summary>
+
+A balance column is fast but lies as soon as something fails midway, since you can see a debit without its paired credit. In double-entry, every transaction's entries sum to zero per currency (enforced at write time and checked by a nightly sum job that pages if non-zero), and balance becomes a materialized view that can be regenerated from the journal. The ledger is effectively an **event log**, so you can replay it to answer "where did the $3 go" months later. Rows are append-only, and corrections post **reversing entries** with a `reversal_of` reference instead of updating rows.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Show the ledger entries for a $100 charge with a $3 fee.</summary>
+
+At charge time: debit `user:alice` $100 and credit `psp_clearing` $100. At settlement: debit `psp_clearing` $100, credit `merchant:acme` $97 and credit `platform_revenue` $3. Each set sums to zero. This also shows why clearing and settlement are separate: the gap between "promised" and "really moved" is represented explicitly by the clearing account.
+
+</details>
+
+### 🔌 PSP Integration and Failure Handling
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Why not wrap the PSP call in one database transaction?</summary>
+
+The PSP round trip takes 200 to 2000 ms, and holding a connection open across it strangles the pool at modest concurrency. Instead: transaction 1 writes the idempotency row (`IN_PROGRESS`) and the transaction (`PENDING`) and commits, then call the PSP, then transaction 2 writes the final status, ledger entries and marks the key `COMPLETED`. The cost is two writes per charge and a window of ambiguity, resolved by the webhook handler and a recovery worker.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · The PSP call times out. Did the customer get charged? What do you do?</summary>
+
+You do not know: the charge may have succeeded with only the response lost. Leave the transaction `PENDING` and the key `IN_PROGRESS`, and record when the first PSP attempt was made. A recovery worker picks up `PENDING` rows older than a threshold (for example 2 minutes) and resolves them in this order:
+
+- If you have a `psp_charge_id`, call the provider's retrieve API.
+- If you never got one, replay the create call with the **same PSP idempotency key**, but only while you are still inside the provider's key-retention window. Stripe's v1 API, for example, may prune keys once they are 24 hours old, and a replay after that is treated as a new charge. Keeping your own row for seven days does not extend the provider's window.
+- Past that window, never replay. Keep the payment pending and reconcile by your merchant reference (sent as metadata on the original call), the provider's webhook or list API, the settlement report, or manual review.
+
+A webhook may finalize the payment before the worker does. Meanwhile a client retrying with the same key gets `409 request_in_progress`. A good test of the design: the charge succeeds, the response is lost, and the recovery worker is down for two days. A blind replay would charge the customer twice.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · How do you process PSP webhooks safely?</summary>
+
+Verify the signature (HMAC), dedupe on `event_id` using `INSERT ... ON CONFLICT DO NOTHING`, load the transaction by `psp_charge_id`, and apply the transition only if the **state machine** allows it (pending to authorized is valid, authorized to pending is not), using explicit allowed transitions rather than timestamp comparisons. Write the outbox row in the same transaction. Webhooks can arrive before the synchronous response or hours later, so the handler must tolerate any order.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · One PSP starts failing and slowing down. What protects the rest of your service?</summary>
+
+A **circuit breaker** around PSP calls: when error rate or P99 latency crosses a threshold it opens and fails fast with `503` instead of letting slow calls exhaust the thread pool, then half-open probes test recovery on a timer. A `PSPAdapter` interface (`authorize`, `capture`, `refund`, `parseWebhook`) with a separate `PSPRouter` (by country, BIN, or merchant preference) lets you reroute to a fallback PSP, for example Adyen for the EU, instead of failing. The caveat is that idempotency keys do not cross PSPs, so only reroute requests that certainly never reached the first PSP (an open breaker or a refused connection). A timed-out call is ambiguous and must be resolved with the original PSP first, or the customer could be charged by both.
+
+</details>
+
+### ⚖️ Consistency, Outbox and Reconciliation
+
+<details>
+<summary><strong>Q13 · Staff</strong> · Do you choose consistency or availability for the ledger, and how do you scale it?</summary>
+
+Consistency, for ledger writes: a payment that cannot be recorded correctly is refused, not accepted and reconciled later. If the primary is down the API returns `503`, the merchant retries with the same idempotency key, and the charge is recorded once on recovery. Reads such as status pages and dashboards can use lagging replicas.
+
+Scaling is where double entry bites. In Q8, `user:alice` and `psp_clearing` can hash to different account shards. If one shard commits and the process crashes before the other does, the journal is unbalanced, which breaks the sum-to-zero rule from Q7. Commit each posting atomically in one of two ways:
+
+- **Journal first:** store all legs of a posting together under one journal transaction ID on one shard, and build per-account balances and statements as projections of the journal.
+- **Distributed transaction:** keep accounts sharded and commit the legs with a cross-shard transaction (Spanner, CockroachDB, or two-phase commit).
+
+If balances authorize spending, concurrent debits on one account must be serialized against the balance itself, not a lagging projection. Debit with a conditional update (`balance = balance - 100 WHERE balance >= 100`) or a row lock inside the same transaction as the posting, or route each account's debits through a single writer. Avoid cross-region synchronous writes unless on Spanner-class infrastructure, and give each account a home region instead.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · What is the outbox pattern, and why does a payment service need reconciliation on top of idempotency?</summary>
+
+The service must update the DB and publish an event, and a crash between two separate operations leaves them inconsistent. The **outbox** writes the ledger entries and an event row in one DB transaction, and a separate relay publishes to Kafka at-least-once, with idempotent consumers on the event ID. Even with that, your ledger can drift from the PSP's (a lost webhook, a PSP-side change, or manual PSP intervention). So run a daily **reconciliation** against the PSP's report (the authoritative record), classifying `MISSING_LOCAL`, `MISSING_PSP`, `AMOUNT_MISMATCH` and `STATUS_MISMATCH`, auto-healing common cases and paging P1 above 0.01 percent drift. At 10K+ TPS a nightly batch leaves up to 24 hours of undetected drift, so join the PSP webhook stream and the outbox by `psp_charge_id` in a bounded window (for example 5 minutes).
+
+</details>
 
 ---
 

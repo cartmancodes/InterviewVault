@@ -19,9 +19,21 @@
 
 ## 🧒 Layman's Explanation
 
-Think of a library. Finding a book by scanning every shelf is a *full table scan*; the catalog at the front is an **index** that sends you straight to the right shelf. When the library gets famous and everyone wants the same three bestsellers, you don't send them all to the one archive room — you keep stacks of those popular titles right by the door (a **cache**), and you open branch libraries in other neighborhoods (**CDN edges**) so nobody crosses town for a copy. If a single branch still can't keep up with readers, you print more identical copies and staff more reading rooms (**read replicas**) — every copy is the same, so any reader can be served by any room, while new books are still filed in one main branch (the primary).
+Think of a library that suddenly gets famous. Finding a book by walking every shelf is a **full table scan**. The catalog at the front (an **index**) sends you straight to the right shelf. When everyone wants the same three bestsellers, you stack copies by the door (a **cache**) and open branch libraries across town (**CDN edges**). If one building still can't cope, you print identical copies and open more reading rooms (**read replicas**). The price is that a copy by the door may be a few minutes out of date (**stale cache** or **replication lag**).
 
-The whole art of read scaling is exactly this progression: make each lookup cheaper (indexing, denormalization), then hand out more copies of the popular stuff (replicas, caches, CDNs) — while accepting that a copy near the door might be a few minutes out of date (**replication lag** / stale cache).
+```mermaid
+flowchart LR
+    R["Readers<br/>(read traffic)"] --> D["Stack by the door<br/>(cache)"]
+    R --> E["Branch libraries<br/>(CDN edges)"]
+    D -->|"not there"| X["Extra reading rooms<br/>(read replicas)"]
+    X --> C["Catalog to the right shelf<br/>(index)"]
+
+    style R fill:#EAF5FD
+    style D fill:#DDF3EC
+    style E fill:#DDF3EC
+    style X fill:#FFF6C9
+    style C fill:#EDE8FA
+```
 
 ## ⚠️ The Problem
 
@@ -393,6 +405,116 @@ In interviews, demonstrate that you understand both the performance benefits and
 - **Caching is usually the biggest read win** because access is skewed — Redis/Memcached for sub-ms hits, CDNs to push popular content to the edge (and never cache user-specific data).
 - **Cache correctness is the hard part:** guard against hot keys (coalescing, key fanout), stampedes (probabilistic early refresh, background refresh), and staleness (versioned keys sidestep invalidation races).
 - **Rule of thumb:** consider horizontal scaling / caching past ~50K–100K read RPS on a properly indexed DB — but tie TTLs to explicit staleness requirements.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧱 The Scaling Ladder
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Reads are overwhelming your database. In what order do you attack the problem?</summary>
+
+Start inside the database: add **indexes** for the columns you filter, join and sort on, then consider hardware, denormalization and materialized views. Next scale horizontally with **read replicas** (and sharding if the dataset itself is the problem). Finally add **external caching** (Redis or Memcached, plus a CDN). The rough trigger for going horizontal or adding a cache is past 50,000 to 100,000 read requests per second on a properly indexed database. Many candidates jump to distributed caching before exhausting simpler fixes.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Lookups by email took milliseconds at 10,000 users and now take 30 seconds at 10 million. What is wrong and what is the fix?</summary>
+
+Without an index, each lookup is a **full table scan**. At 200 bytes per row, 10 million rows is about 2 GB read to find one user, multiplied by every concurrent login. Add an index on `email`, which turns the scan into a few index lookups, roughly `O(log n)`. For compound filters, column order matters: an index on `(status, created_at)` helps queries on `status` and on both, but not on `created_at` alone. Index confidently, since under-indexing hurts more than over-indexing.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · When does denormalization pay off, and when does it not?</summary>
+
+It pays off in **read-heavy** systems. An `order_summary` table that duplicates user and product names replaces a multi-table join with a single-table read. The cost is that writes get more complex: renaming a user means updating many rows. So check the read/write ratio first. If writes are frequent, the complexity may not be worth it. **Materialized views** go further by precomputing expensive aggregates, such as average product ratings, in a background job.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Read replicas or a cache: which do you reach for first, and what do replicas cost you?</summary>
+
+Both spread read load, but caches usually perform better for read-heavy loads because access is skewed and RAM beats disk (sub-millisecond against tens of milliseconds). Replicas also give redundancy, since one can be promoted if the primary fails. Their cost is **replication lag**: a user may not see their own write if they read from a lagging replica. Synchronous replication avoids that but adds write latency, and asynchronous is faster but can be stale.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Will sharding fix a read scaling problem?</summary>
+
+Sometimes, but it is mainly a write-scaling technique and adds significant operational complexity. For reads it helps in two ways: smaller datasets make queries faster, and load spreads across databases. **Functional sharding** splits by domain (users in one database, products in another). **Geographic sharding** keeps US data in US databases and EU data in EU databases for faster nearby reads. Replicas copy the whole dataset, so if the dataset itself is too big for fast queries, sharding is what shrinks it. Otherwise caching is usually more effective and easier.
+
+</details>
+
+### 🧊 Caching Decisions
+
+<details>
+<summary><strong>Q6 · Mid</strong> · How do you decide on a cache TTL?</summary>
+
+Derive it from the **staleness requirement**. If search results may be at most 30 seconds old, the TTL is 30 seconds. User profiles that tolerate 5 minutes get a 5-minute TTL. Most production systems combine short TTLs (5 to 15 minutes) as a safety net with active invalidation for critical data such as inventory counts. Tying the TTL to a requirement bounds your consistency guarantees.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Data in your cache changes in the database. How do you keep the cache from serving stale values, and what does each option cost?</summary>
+
+**TTL only** is simplest, but you serve stale data until expiry, so tie the TTL to the staleness requirement. **Invalidate on write** (update or delete the entry as part of the database write) keeps the cache close to the database but slows writes and needs error handling if the cache call fails. **Queue the invalidations** to run asynchronously and writes stay fast, at the cost of a short stale window. **Tagged** invalidation clears every entry under a tag like `user:123:posts`, which handles dependencies but needs tag bookkeeping. **Versioned keys** make old entries unreachable instead of deleting them. Most systems pair a short TTL safety net (5 to 15 minutes) with active invalidation for critical data.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Staff</strong> · An organizer changes a venue address and users must see it immediately, though it is cached in Redis, a CDN and browsers. What do you do?</summary>
+
+Avoid delete-on-write: it raises questions about which caches to clear, what if invalidation fails, and a race where a request recomputes and re-caches the old value right after the delete. Use **cache versioning**. Keep a version number in the database, incremented in the same transaction as the update. Readers fetch the version, build a key like `event:123:v42`, and read or fill that key. After a write the key becomes `v43`, so old entries are just unreachable. Costs: two cache lookups per read, old versions to expire by TTL, and it suits single entities, not computed data like feeds.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · Versioned keys don't fit a feed. A user deletes a post that sits in many cached feeds. What do you do?</summary>
+
+Keep a small **deleted items cache** of recently deleted, hidden or changed post IDs. When serving a feed, filter out matches against it. You serve mostly-correct cached feeds immediately while the larger structures are properly invalidated in the background. For global CDN caching, invalidation takes time to propagate across edge locations, so critical updates can bypass CDN caching, trading performance for consistency, while less critical data uses shorter edge TTLs.
+
+</details>
+
+### 🔥 Hot Keys and Stampedes
+
+<details>
+<summary><strong>Q10 · Staff</strong> · A celebrity posts and one cache key goes from 50,000 to 500,000 requests per second, and the cache starts timing out. What do you do?</summary>
+
+The assumption that load spreads over many keys has broken, and one cache server cannot serialize and send that data 500,000 times a second. First use **request coalescing**: identical in-flight requests share one fetch, so the backend sees at most one request per application server. If that is not enough, use **key fanout**: store identical copies under keys like `feed:taylor-swift:1` to `:10`, and clients pick one at random, so each gets about 50,000 requests per second. The trade-offs are extra memory and more complex invalidation, since every copy must be cleared.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · A hot cache entry with a 1-hour TTL expires and 100,000 requests per second hit the database at once. What is this, and how do you prevent it?</summary>
+
+It is a **cache stampede**. The database, sized for about 1,000 queries per second of normal misses, takes 100,000 identical expensive queries. Options: a **distributed lock** so only one request rebuilds, which protects the backend but is fragile because a slow or failed rebuild makes thousands of requests time out. **Probabilistic early refresh** serves the cached value while each request has a small, growing chance of refreshing it in the background (for example 1% at minute 50, 5% at 55, 20% at 59). For the most critical data, run a **background refresh** job (every 50 minutes for a 1-hour TTL).
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · A user edits their profile, refreshes, and sees the old version. Reads go to asynchronous read replicas. What is happening, and how do you fix it?</summary>
+
+This is **replication lag**: the write landed on the primary, and the read hit a replica that has not applied it yet. The usual fix is **read-your-own-writes** routing: send that user's reads of the data they just changed to the primary for a short window after the write, or remember the write's position and only read from a replica that has caught up to it. **Synchronous replication** also removes the gap, but every write then waits for the replicas, so it adds write latency. Other users can usually tolerate a few seconds of lag.
+
+</details>
+
+### 🎯 Judgment
+
+<details>
+<summary><strong>Q13 · Staff</strong> · For a URL shortener and a ticketing site, what do you cache and what do you not?</summary>
+
+A URL shortener has an extreme read/write ratio and mappings never change, so cache short-to-long URLs aggressively in Redis with no expiration and use a CDN for global traffic. The database sees only misses on unpopular links. For ticketing, cache event details, venue info and seating charts, but **never cache actual seat availability**, or you will oversell. Use read replicas for browsing and keep purchases on the primary. Do not put user-specific data in a CDN, because only one user requests it, so there is no hit-rate benefit.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Mid</strong> · When is read scaling the wrong thing to focus on?</summary>
+
+For **write-heavy** systems, such as driver location updates where the ratio may be 2:1 or even 1:1. For **small scale**, where a well-indexed single database handles thousands of QPS. For **strongly consistent** systems like financial transactions or inventory, where you need aggressive invalidation and short TTLs. And for real-time collaboration, where caching hurts because every keystroke must be visible immediately. Also, if the database copes but you need lower latency, that is a different problem.
+
+</details>
 
 ## 📚 Related Concepts
 

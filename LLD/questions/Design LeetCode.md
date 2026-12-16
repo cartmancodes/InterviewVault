@@ -54,20 +54,20 @@ LeetCode is a platform where engineers practice algorithmic problems by writing 
 
 ## 🧒 Layman's Explanation
 
-Imagine a **locked-down chemistry classroom**. Students bring in their own experiments — bottles of who-knows-what — but the teacher only lets them mix anything inside a sealed **fume hood** at the back of the room. If something explodes or melts or releases chlorine gas, it stays trapped inside the hood. After class, the hood is bleached spotless before the next student walks in. That hood is the **sandbox**: an isolated bubble where untrusted user code can run without ever touching the rest of the school. Critically, the chemistry classroom itself is in a separate building from the cafeteria — Firecracker microVMs and gVisor are how you achieve that physical separation, not just a curtain.
+Imagine a **chemistry classroom** where students bring experiments nobody has checked. A student puts their name on a **sign-up sheet** (the **submission queue**), and when their turn comes the experiment is mixed only inside a sealed **fume hood** (the **sandbox**) with a timer and a size limit. If it explodes, it stays in the hood, and the hood is wiped clean before the next student. **Judges** (the **test cases**) compare the result with the known answers and call pass or fail. A **standings board** (the **Redis leaderboard**) updates live as students pass.
 
-Or think of a **test kitchen at a TV cooking show**. Chefs can attempt experimental soufflés in a kitchen wired off from the real restaurant. If the experiment burns down the test kitchen, dinner service in the actual restaurant is uninterrupted. That is exactly the relationship between a worker container and the host machine: a fire in the worker should never reach the API server.
+```mermaid
+flowchart LR
+    A["Student's experiment<br/>(submitted code)"] --> B["Sign-up sheet<br/>(submission queue)"]
+    B --> C["Sealed fume hood<br/>(sandbox, microVM)"]
+    C --> D["Judges with answer key<br/>(test cases and verdict)"]
+    D -->|"all pass"| E["Standings board<br/>(Redis sorted set)"]
 
-Or a **driving simulator versus a real highway**. The user can crash, drive backwards, run every red light, and the only consequence is a reset. The simulator just spins up a fresh world for the next driver.
-
-The other big challenges follow the same metaphors:
-- **Resource limits** are like preventing a malicious student from emptying the entire bottle of acid into one experiment to flood the room. CPU-second caps, memory ceilings, and process counts keep one bad actor from monopolising the lab.
-- **Test cases** are a recipe judging panel. You submit your soufflé, the judges taste it against the known standard, and they call out pass or fail per spoonful.
-- **Real-time leaderboards** are the cooking competition's "current standings" board, updated live as each contestant plates their dish.
-
-### When the analogy breaks down
-
-A real chemistry classroom handles maybe one experiment at a time, in one language: chemistry. Real LeetCode supports 20+ programming languages, processes millions of submissions a day, must actively detect submissions that are trying to *escape* the fume hood (kernel exploits, judge-cheating, code-similarity rings), and serves an interview-prep audience whose patience for slow execution is essentially zero. The fume hood, in other words, has to be planet-scale, multilingual, adversary-aware, and faster than the student writing the code.
+    style B fill:#FFF6C9
+    style C fill:#FCE5EA
+    style D fill:#DDF3EC
+    style E fill:#EAF5FD
+```
 
 ---
 
@@ -527,6 +527,124 @@ Two engineering benefits beyond UX:
 - Reaching for WebSockets for the leaderboard when 1 Hz polling of a Redis sorted set is simpler and sufficient.
 - Treating cheating detection as an in-band check on the submit path; it belongs in an offline pipeline.
 - Claiming Docker is sufficient isolation without mentioning seccomp-bpf or a microVM layer.
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 📐 Requirements and API
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the core requirements, and what makes this problem different from a typical CRUD design?</summary>
+
+Users browse problems, open one with a language-specific stub, submit code and get pass/fail feedback, and watch live contest leaderboards. The twist is that the system **runs arbitrary user code on your own infrastructure**. So the NFRs lead with security (code must never reach host resources, the network or other users), a verdict within roughly five seconds, bursts of tens of thousands of submissions in a 60-second window at contest start, availability over strong consistency (a slightly stale leaderboard is fine), and fair execution so time-based tiebreaks stay meaningful.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why is <code>POST /submit</code> asynchronous, and how does the client get the result?</summary>
+
+Execution takes seconds and bursts are large, so the API enqueues the job and returns a `submissionId` with status `QUEUED` immediately. The client polls `GET /submissions/{id}` at about 1 Hz, getting 202 while the run is in progress and 200 once a terminal state is reached. The queue decouples bursty submissions from slow execution so the API stays responsive when workers are saturated. The UX cost is "submit, then poll". SSE or WebSocket can push the verdict instead, but polling is simpler to operate.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What does a submission's lifecycle look like, and what are the verdicts?</summary>
+
+A submission is `QUEUED`, then `RUNNING` when a worker picks it up, then exactly one terminal state: `ACCEPTED`, `WRONG_ANSWER`, `TLE` (time limit), `MLE` (memory limit hit), `RUNTIME_ERROR` or `COMPILE_ERROR`. The worker writes the verdict and, for wrong answers, `failedCaseIdx`. Status changes should be atomic writes so a re-queued job can detect that a run already finished.
+
+</details>
+
+### 🔒 Sandbox and Execution
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Why can't you run user code in the API process or a thread pool?</summary>
+
+User code is adversarial by default. In the API process it could `rm -rf /`, read environment variables (database credentials, cloud IAM tokens), open outbound connections as the server, or fork-bomb the host. A thread is a scheduling unit inside the same address space, not an isolation boundary. The minimum floor is one process per submission, and the production standard is one fresh container or microVM per submission.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Walk through hardening a Docker-based sandbox.</summary>
+
+Use a fresh container per submission with: a read-only root filesystem plus a small capped `tmpfs`, CPU and memory cgroup limits (for example 1 vCPU and 256 MB), `--network=none`, all capabilities dropped (`--cap-drop=ALL`), `--no-new-privileges` and a non-root UID, and a restrictive **seccomp-bpf** whitelist that blocks `ptrace`, `mount`, `socket` and `clone` with `CLONE_NEWUSER`. The wall-clock timeout is enforced externally by the worker with `SIGKILL`, because a sleeping submission uses no CPU but still holds the sandbox slot. Seccomp-bpf is the minimum acceptable baseline for an interview answer.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Is Docker enough for multi-tenant execution? What would you use instead?</summary>
+
+Not at high stakes. Containers share the host kernel, so a kernel exploit in user code could escape and compromise the host and every co-located submission. **gVisor** intercepts syscalls in user space with a Go-based kernel, so user code never touches the host kernel, at roughly 10 to 20 percent CPU overhead and some feature incompatibility. **Firecracker** microVMs give each submission its own minimal kernel with about 125ms startup (fine when pre-warmed), and a kernel exploit cannot cross the VM boundary. Firecracker is the production-grade answer.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · How do you enforce time and memory limits, and why two mechanisms for time?</summary>
+
+For time, `RLIMIT_CPU` kills busy loops but misses a submission that sleeps or blocks on I/O, which burns no CPU yet still holds a sandbox slot. So the worker also runs an external **wall-clock** watchdog that sends `SIGKILL` to the sandbox's process group. Either breach yields `TLE`. For memory, use **cgroup** limits, which track resident memory and trigger a predictable OOM kill reported as `MLE`. `RLIMIT_AS` caps virtual address space instead, so it misfires on programs that map large regions they never touch.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · How do test cases run across many languages without duplicating data?</summary>
+
+Test cases are stored once in a language-neutral JSON shape (arrays, primitives and encoded trees or graphs). Each language's worker image ships a small runner that deserialises inputs into native types (for example decoding a level-order array into a `TreeNode`), calls the user's entry function and serialises the output for comparison. That keeps comparison logic consistent across runtimes. The worker can also stream **partial verdicts** per case and stop at the first failure, which improves perceived latency and saves compute. The `GET /problems/{id}` response never returns the test cases.
+
+</details>
+
+### 🚦 Bursts and Queueing
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Estimate the capacity needed for a contest start and describe how you provision it.</summary>
+
+Assume about 10K submissions in the first minute, each running 100 test cases at about 100 ms, which is about 10 CPU-seconds per submission. That is 100K CPU-seconds to clear in 60 seconds, so roughly **1,700 cores** at once. Provisioning that off the API tier is infeasible, so submissions go through a queue and workers autoscale on queue depth. Because container start takes seconds, VM start tens of seconds and new instances minutes, you cannot scale reactively into the burst. The contest schedule is known, so **pre-warm** idle sandboxes 5 to 10 minutes before the start and let autoscaling only refill the pool.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · A worker dies mid-submission, or a bad worker image keeps failing for one language. What happens?</summary>
+
+The queue's visibility timeout redelivers the job, but the hard case is a worker that dies after committing `RUNNING` and before writing a verdict. The redelivered job then finds neither `QUEUED` nor a terminal result. Handle it with leases and generations:
+
+- A claim sets `RUNNING`, a `lease_expires_at` longer than the execution timeout, and a new `attempt` number, in one conditional update.
+- A replacement worker may claim the run only if it is `QUEUED`, or `RUNNING` with an expired lease, and it bumps `attempt` in the same atomic update.
+- Verdict writes are conditional on the current `attempt`, so a slow first worker that wakes up late cannot overwrite the retry's result. A run that already has a terminal verdict is skipped.
+
+Workers are stateless and the sandbox is destroyed after each submission, so nothing leaks between runs. Submissions that keep failing, for example after an image regression for one language version, go to a **dead-letter queue** after a few attempts. Per-language worker fleets stop one language's failure from starving the others.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · How do you keep one popular contest from starving others, and reduce wasted execution?</summary>
+
+Use **weighted fair queuing** across contests in the queue, per-language worker fleets and regional pools. To cut execution, add a result cache in Redis keyed by `SHA256(code + problemId + language)`, so identical resubmissions short-circuit, invalidated per problem when its test cases change. Partial verdicts with early termination on the first failing case also save compute. The trade-off is cache invalidation work and keeping the cache consistent with test-case updates.
+
+</details>
+
+### 🏆 Leaderboard and Integrity
+
+<details>
+<summary><strong>Q12 · Senior</strong> · Why a Redis sorted set for the contest leaderboard, and how do you encode the score?</summary>
+
+Ranking with `SELECT COUNT(*) WHERE score > ?` is an O(N) scan per rank request, which is expensive at 10K participants and fatal at 100K. A **sorted set** per contest (`contest:{id}:leaderboard`) makes the write a single `ZADD` on each `ACCEPTED` result in O(log N). A user's rank is `ZREVRANK` in O(log N), and the top 100 is `ZREVRANGE 0 99` in O(log N + 100). Pack both criteria into one score, `problems_solved * 1e12 - penalty_ms`, so more solved problems rank higher and a smaller penalty breaks ties. Measure the penalty from contest start, not as an epoch timestamp, so it stays far below the 1e12 multiplier. The read commands must match the encoding: this positive form needs the `ZREV*` commands, while a negated score needs `ZRANGE` and `ZRANK`. The primary DB never enters the live loop.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · The marquee contest makes its Redis leaderboard a hot key. What do you do, and what about Redis memory over time?</summary>
+
+Give a large contest its own **dedicated Redis cluster**, pre-provisioned from the contest schedule, with reads served from regional replicas and writes going to the primary. This is the stage-5 per-contest sharded leaderboard. For memory, hydrate the sorted set at contest start and, at contest end, persist it to cold storage and tear it down so memory does not grow across historical contests. A slightly stale board is acceptable given the availability-over-consistency NFR.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · How would you detect cheating without slowing honest users?</summary>
+
+Run it as an **offline pipeline** consuming the submission event stream, never on the synchronous submit path. Signals include timing fingerprints (a hard problem solved implausibly soon after start), code similarity via tokenisation plus MinHash or winnowing across submissions to one problem, IP and device clustering for proxy-submission rings, and client-side behavioural telemetry such as paste events, focus loss and keystroke counts. Flagged submissions go to a moderation queue, and leaderboards are published as **provisional** until the review window closes, typically a few hours after contest end. The trade-off is delayed finality in exchange for no added latency or blocked verdicts.
+
+</details>
 
 ---
 

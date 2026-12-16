@@ -51,15 +51,21 @@ A job scheduler lets clients register work to run at a specific point in time (o
 
 ## 🧒 Layman's Explanation
 
-Think of a job scheduler like an **office calendar with recurring meetings**. You tell it "every Monday at 9 AM, sync with marketing," and the calendar app fires the reminder at the right moment without you having to remember. Or picture **a wall of alarm clocks** — fifty of them set throughout the day, each ringing at its appointed minute, some one-time, some recurring. Or a **factory conveyor belt**: at 8 AM the welding robot starts, at 9 AM painting kicks in, at 10 AM packaging — each station triggered on schedule, with later steps depending on earlier ones finishing.
+Think of an office with a big **wall calendar** (the **Jobs DB**) and one **receptionist** (the **dispatcher**). Every second the receptionist looks only at the next 30 seconds of the calendar, writes a **numbered slip** for each task due (the **idempotency key**) and drops it in an **inbox tray** (the **work queue**). **Staff** (the **workers**) pick slips up and do the task. If two staff grab the same slip, the number shows it is a duplicate. A task that fails is retried after longer and longer waits, then goes to a **problem tray** (the **dead-letter queue**) for a human to look at.
 
-The hard part is the **"wake me at exactly this time" challenge**. A single timer on one machine works for fifty alarms but falls over at fifty thousand — you need a sharded timer system, with the work split across many machines, each responsible for a slice of the schedule. Then comes **idempotency**: if the scheduler fires twice because of a network glitch, you must not run the job twice — otherwise you charge the customer twice, or send the same email twice, or double-book the meeting. The system stamps each firing with a unique key so downstream handlers can recognise duplicates and ignore them.
+```mermaid
+flowchart LR
+    A["Wall calendar<br/>(Jobs DB)"] --> B["Receptionist<br/>(dispatcher, one leader)"]
+    B -->|"numbered slip"| C["Inbox tray<br/>(work queue)"]
+    C --> D["Staff<br/>(workers)"]
+    D -->|"retries used up"| E["Problem tray<br/>(dead-letter queue)"]
 
-**Failure handling** is the next puzzle. What if the worker crashes mid-job? Retry — but not forever. Back off between attempts (1s, 2s, 4s, 8s) so a flaky downstream service has time to recover. After enough failures, drop the job in a **dead letter queue** for a human to investigate. **Dependencies** add another layer: Job B can only run after Job A finishes, forming a directed acyclic graph (DAG). Then there's **time zones and DST** — "9 AM daily" in San Francisco vs Tokyo means very different absolute moments, and DST shifts twice a year produce subtle bugs where a 2 AM job runs twice or not at all. Finally, **backfill**: you forgot to run the daily report for two weeks; now you need to run 14 historical jobs in the right order without flooding workers.
-
-### When the analogy breaks down
-
-Real schedulers like Airflow handle thousands of DAGs with millions of task instances, integrate with cloud providers (S3, BigQuery, Kubernetes), manage resource pools so heavy jobs do not starve light ones, and provide rich UIs for engineers to inspect failed jobs, replay them, and trace dependencies across complex workflows. A wall of alarm clocks does not have version control, audit logs, or a debugger.
+    style A fill:#EAF5FD
+    style B fill:#DDF3EC
+    style C fill:#FFF6C9
+    style D fill:#EDE8FA
+    style E fill:#FCE5EA
+```
 
 ---
 
@@ -509,6 +515,118 @@ Job metadata (schedule, status, last_run_at, next_run_at) belongs in the schedul
 | **Mid** | Breadth with a correct happy-path. | Names the jobs table, a dispatcher loop, a queue, a worker. Articulates why the queue is there (decoupling, retries). Understands at-least-once delivery and that the handler needs idempotency. Recognises that two dispatchers running naively will double-fire and proposes a lock, even if the locking story is hand-wavy. |
 | **Senior** | Depth on dispatch and idempotency. | Picks a leader-election substrate (etcd/ZooKeeper) and can defend it over a naive Redis lock (fencing tokens). Shards by `hash(jobId)` and explains per-shard leases. Chooses an indexed-poll with a near-future lookahead window plus time-bucketed tables as the dispatcher strategy and can reason about the DB query under load. Draws the idempotency-key contract between scheduler and handler, and explains the CAS claim. Handles retries with exponential backoff plus jitter and names a DLQ. Knows that exactly-once is composed from at-least-once plus handler idempotency and says so explicitly. Names the missed-job policy problem and proposes at least two options. |
 | **Staff** | Depth plus operability, cost, and failure-mode analysis. | Moves to in-memory priority queues per shard for hot-window dispatch and can defend the DB-as-cold-store pattern. Introduces hierarchical / per-tenant dispatch fleets and weighted fair queuing to solve noisy-neighbour problems, including age-based priority boost for starvation prevention. Treats the transactional outbox as a first-class pattern both at the dispatcher and at the handler. Reasons about clock skew and DST as correctness concerns, not operational ones — calls out the spring-forward/fall-back edge cases and advocates for a tz-aware library. Discusses the fencing token requirement for distributed locks and the zombie-leader failure mode. Explains why job output belongs in object storage rather than the metadata DB and ties it back to dispatcher scan performance. Connects missed-job policy to job semantics and makes it a per-job configuration attribute. Discusses multi-region active-active and what breaks during regional failover (hot-heap rebuild cost, coordination-service election tails). Connects capacity planning to known schedules (pre-provisioning ahead of top-of-minute fan-in). Talks about observability metrics that matter: per-shard dispatch lag, DLQ depth trend, per-handler success rate, coordination-service election latency. Surfaces the ecosystem nature of exactly-once and is clear about what the scheduler cannot guarantee on its own. |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 📐 Requirements and Data Model
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What requirements and numbers do you pin down for a job scheduler?</summary>
+
+Functional scope is one-shot, recurring (cron or interval) and immediate jobs, plus status and paginated run history. DAGs, cancelling in-flight jobs and rich notifications are out of scope. The non-functionals are **timeliness** (start within about two seconds of `T`), **at-least-once** execution (losing a job is worse than running it twice), idempotency support, bursty fan-in at round-minute boundaries, and roughly 10K dispatches per second sustained with spikes an order of magnitude higher. Durability beats raw latency: a lost schedule is a correctness bug, a slightly late fire is only an SLO miss.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What are the core entities, and why is a Run its own row instead of a status on the Job?</summary>
+
+The entities are **Job** (definition, `schedule`, `nextRunAt`, `timezone`, `maxRetries`, `missedJobPolicy`), **Run** (one row per attempt) and **Worker** (ephemeral, with a heartbeat). A Run holds `scheduledFor`, `status`, `attempt`, `idempotencyKey` and `outputRef`. Making runs first-class rows gives durable history, retry counts and idempotency that do not depend on queue state. It also lets a recurring job keep one Job row while accumulating many Run rows.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Why does <code>POST /jobs</code> do so little work, and what is the <code>idempotencyKey</code> on it for?</summary>
+
+It only parses the schedule, computes `nextRunAt` and writes one row, so creation stays cheap and the hard work happens later off the hot path in the dispatcher. The `idempotencyKey` on create deduplicates the creation call itself, for example when a client retries. That is a different concern from the per-run key `hash(jobId, scheduledFor)`, which protects downstream handlers from duplicate executions.
+
+</details>
+
+### ⏱️ Dispatch and Leadership
+
+<details>
+<summary><strong>Q4 · Senior</strong> · A naive <code>SELECT ... WHERE next_run_at &lt;= now()</code> poll stops working. How do you evolve the dispatch loop?</summary>
+
+The naive scan costs O(total jobs), and `next_run_at` is constantly rewritten, which hurts the index. Step one is a B-tree index plus a bounded **lookahead window** (for example 30 seconds), batching with `FOR UPDATE SKIP LOCKED` so several dispatchers in a shard can cooperate. Next, **time-bucketed tables** partitioned by minute so each tick touches only a small recent partition, and old partitions are dropped by DDL. At the top tier, pre-load the next few minutes into an in-process **min-heap** keyed on `nextRunAt`, touching the DB only on bucket load and run write. The trade-off is that the heap must be rebuilt on restart, so bucket loading on failover has to be fast.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Why does the dispatcher need a leader, and what goes wrong with a plain Redis <code>SETNX</code> lock?</summary>
+
+Several dispatchers reading the same due window would double-fire jobs, so each shard has one lease holder. With plain `SETNX`, a leader can pause (GC), its lease expires, a second node takes over, and then the first resumes still believing it is leader, so two dispatchers fire the same jobs. The fix is **fencing tokens**: each acquisition returns a monotonically increasing token, every enqueue carries it, and the queue rejects stale tokens. etcd and ZooKeeper give you this natively through revision numbers or zxid. Redis needs extra token generation.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · How do you scale the dispatcher beyond one leader, and what happens during failover?</summary>
+
+Partition jobs by `hash(jobId) % N` and give each shard its own lease, so leadership for different shards can sit on different hosts (six shards can run on three hosts with two leases each). This scales roughly linearly until the coordination service becomes the bottleneck, which is usually well past a hundred shards. On leader loss, jobs in that shard fire late by at most about one lease TTL (typically 5 to 10 seconds). Keep standbys pre-connected so lease acquisition is the only step, and watch a per-shard **dispatch lag** metric (actual minus scheduled fire time).
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · Why does clock skew matter, and what do you do about it?</summary>
+
+A dispatcher whose clock is five seconds slow fires its whole shard five seconds late, and one that is five seconds fast fires jobs before their intended time, which some handlers treat as a correctness violation. All dispatchers run NTP or chrony with strict drift bounds, and you monitor per-host skew. A threshold of about plus or minus 500ms is a reasonable starting alert at scale. Skew also undermines time-based leases, since each host judges lease expiry by its own clock. That is one more reason fencing tokens, not timing alone, must stop two dispatchers firing the same jobs.
+
+</details>
+
+### 🔁 Delivery Guarantees and Retries
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Can you offer exactly-once execution? What do you promise instead?</summary>
+
+Not as a primitive: it would need a distributed transaction across the job DB and the queue. The honest answer is **at-least-once plus an idempotency key, composed into effective exactly-once at the handler**. The layers are: queue redelivery on crash, a worker CAS claim (`DISPATCHED` to `RUNNING`) so only one worker runs a given run at a time, handler-side dedup using the key as a unique side-effect row, and a transactional outbox where the handler must record completion and a side effect together. Duplicate deliveries then see the claim taken and drop.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · The dispatcher crashes between writing the run and publishing to the queue. How do you avoid losing or duplicating the job?</summary>
+
+There is no atomic operation across the DB write and the queue publish. Use the **transactional outbox**: write the run row and an outbox message in one DB transaction, and have a relay publish to the queue and delete the outbox row on acknowledgement. The DB is the source of truth and the queue only a delivery mechanism, so a crash leaves a durable outbox row that gets published after recovery. The cost is possible duplicate publishes, which the idempotency key and the worker CAS claim absorb.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Mid</strong> · Design the retry policy. What retries, how long to wait, and where do failures end up?</summary>
+
+Classify failures: `RETRY_TRANSIENT` (network, 5xx) retries with backoff, `RETRY_RATE_LIMITED` (429) retries with a longer backoff that respects `Retry-After`, and `FAIL_PERMANENT` (bad payload, auth error) goes straight to dead-letter. Use `delay = min(base * 2^attempt, cap) + random(0, jitter)`. Jitter is essential so a fleet that failed together does not retry together. After `maxRetries` the run goes to a DLQ with its error trail, while a recurring job stays scheduled. Keep DLQ drain human-triggered, since an automatic drain can re-amplify the original outage.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · A single job crashes the worker process every time it runs. How do you stop it taking down the fleet?</summary>
+
+That is a **poison job**: the queue keeps redelivering it and each delivery kills another worker. Count delivery attempts on the broker side and force it to the DLQ after `N` attempts even if the worker never classified the failure. This protection is independent of the application-level `maxRetries` and is a safety net against unhandled panics. Alert on DLQ growth so a human triages it.
+
+</details>
+
+### 🕰️ Time, Recovery and Scale
+
+<details>
+<summary><strong>Q12 · Senior</strong> · How do you handle time zones and DST for a job like "every day at 2:00 AM"?</summary>
+
+On spring-forward, 2:00 AM does not exist so the job could be skipped. On fall-back, 2:00 AM occurs twice so it could fire twice. Store `nextRunAt` in UTC alongside the cron expression and time zone, and recompute it after each dispatch with a time-zone-aware library backed by IANA data. Define an explicit policy: for a missing time, advance to the next valid occurrence, and for an ambiguous time, take the first occurrence or skip to the next cycle. Keep tz data fresh, because governments change DST rules at short notice.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Mid</strong> · The scheduler was down for two hours and ten jobs were missed. What happens on recovery?</summary>
+
+It depends on a per-job `missedJobPolicy`. `SKIP` discards missed firings, which suits cache refreshes. `BACKFILL_ALL` enqueues one run per missed firing, for audit or billing events. `BACKFILL_ONCE` runs only the most recent missed firing, for daily reports. On recovery the dispatcher scans for `nextRunAt` in the past and applies the policy. Cap backfill depth (for example 100 runs), so a job paused for a month does not flood the workers when resumed.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · Why keep job output out of the Runs table, and how does the design change from thousands to 100M+ jobs a day?</summary>
+
+Output can be gigabytes per run and is read rarely, while metadata is hit on every dispatcher tick. Mixing them bloats the table and slows the indexed dispatcher queries. So output streams to object storage with only `outputRef` in the row, and retention is independent (output can expire after 30 days while metadata stays for compliance). For scale, the stages are: single process, then a leader lock plus outbox, then sharded leases with time-bucketed tables and Kafka, then an in-memory heap with fair queuing, and finally multi-region active-active with per-tenant fleets. Each step is triggered by a concrete limit, such as a single-process SPOF, one dispatcher as a ceiling, or the DB choking on top-of-hour fan-in.
+
+</details>
 
 ---
 

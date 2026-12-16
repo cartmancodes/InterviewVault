@@ -57,22 +57,20 @@ YouTube is the canonical large-blob streaming system. The design exercise focuse
 
 ## 🧒 Layman's Explanation
 
-Imagine the cable TV broadcast network meets a public library. Anyone walking in can record a "show" (upload a video), and the system somehow makes that show watchable on dozens of different screens — big TVs, tiny phones, slow rural internet — while keeping millions of recordings on the shelves indefinitely. Anyone, anywhere, can walk up and request any show at any time. That's YouTube.
+Imagine a video store where every aisle is also a printing press. When you drop off your tape, the store does not just shelve it. It makes copies in several sizes (480p, 720p, 1080p, 4K), which is **transcoding**. Each copy is sliced into short pieces, and your player picks the right-sized piece for its connection as it goes (**adaptive bitrate streaming**). Popular copies are also kept at a branch near you, so nobody fetches them from the original warehouse (**CDN**). You drop tapes off straight at the warehouse door (**S3**), never through the shop counter.
 
-A better picture for what happens during upload: a massive Blockbuster Video where every aisle is also a printing press. When you drop off your tape, the store doesn't just shelve it. It duplicates your tape into 10 different sizes — 480p, 720p, 1080p, 4K — so a phone, a laptop, and a 4K TV can each pick the version that fits. That duplication step is **video transcoding**, and it's the most expensive part of the whole operation.
-
-For playback, picture a pizza delivery network where every pizzeria mirrors the menu of every other one. When you order, the nearest pizzeria serves you — they don't bake from scratch because the pizza was already prepared in California and copied to every shop on the planet. That's the **CDN**: edge servers in Tokyo, Berlin, and São Paulo each holding cached copies so nobody has to fetch from the original kitchen.
-
-The hard parts:
-
-- **Upload pipeline**: a 4K video is 10GB. Pushing it through a web server is wasteful — it'd hog memory and bandwidth for hours. Instead, your client uploads directly to cloud storage (S3), and a separate system processes it asynchronously into all the variants.
-- **Transcoding ladder**: one upload becomes many — different bitrates for different connection speeds. Like printing the same novel in hardcover, paperback, and large-print.
-- **Adaptive bitrate streaming (HLS/DASH)**: your phone watches in 720p on WiFi, drops to 480p when you walk into a tunnel, and you don't notice. The video is sliced into 2-second chunks and each chunk can come in any quality.
-- **CDN distribution**: instead of streaming from California to Tokyo, the video is cached at a Tokyo edge. Faster, cheaper, less congested.
-
-### When the analogy breaks down
-
-Real YouTube serves billions of hours per day, handles live streaming, runs copyright detection (Content ID) on every upload, monetizes with ads, fails over across multiple CDN providers when one degrades, and runs a recommendation engine that drives roughly 70% of all watch time. None of that fits in a Blockbuster.
+```mermaid
+flowchart LR
+    A["You drop off a tape<br/>(client uploads to S3)"] --> B["Printing press<br/>(transcoding into a bitrate ladder)"]
+    B --> C["Warehouse shelves<br/>(S3 segments + manifests)"]
+    C --> D["Branch near you<br/>(CDN edge cache)"]
+    D --> E["Pick a piece size as you go<br/>(player ABR)"]
+    style A fill:#FCE5EA
+    style B fill:#FFF6C9
+    style C fill:#EAF5FD
+    style D fill:#DDF3EC
+    style E fill:#EDE8FA
+```
 
 ---
 
@@ -596,6 +594,118 @@ Video serving is read-heavy and latency-critical (sub-100ms). Comments are write
 | Mid-Level | ~80% breadth, ~20% depth | Clean API, reasonable data model, recognizes presigned S3 uploads and segment-based playback. Can go deep on one topic when pushed. Interviewer drives the stage transitions. |
 | Senior | ~60% breadth, ~40% depth | Drives the design without hand-holding. Confidently explains multipart + resumable uploads and a real transcoding pipeline. Articulates tradeoffs (e.g., segment length, codec choice, consistency vs availability). Proactively names bottlenecks and proposes mitigations. |
 | Staff+ | ~40% breadth, ~60% depth | Speaks from operational experience. Picks the deep dives that matter and redirects away from ones that do not. Discusses origin shielding, codec ladders, tiered storage, and egress economics. Peer-level conversation about tradeoffs with real numbers. Minimal prompting needed. |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🎯 Requirements and Upload
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the requirements and scale for a YouTube design, and what is out of scope?</summary>
+
+In scope: resumable upload, playback that starts fast and adapts to bandwidth, and video metadata. Out of scope: view counts, search, comments, recommendations, ads and moderation. Scale is about 1M uploads and 100M watch sessions per day, with files up to tens of GB. The system favours availability over consistency (99.99 percent on the watch path, seconds of staleness on metadata is fine), time-to-first-frame under about 2 seconds, and durability of 11 nines on blob storage.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why do clients upload to S3 with presigned URLs instead of through the API server?</summary>
+
+Routing video bytes through the API server would pin server memory and outbound bandwidth for every concurrent upload. The API issues short-lived presigned PUT URLs for multipart parts, scoped to one object key and method, then steps out of the data path. Video bytes flow client to S3 directly, and the API only handles lightweight metadata calls.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · A 20 GB upload over hotel Wi-Fi drops halfway. How does the design resume it?</summary>
+
+The client splits the file into 5 to 10 MB chunks and hashes each. `upload-init` creates a `VideoMetadata` row (`UPLOADING`) and an `UploadSession` listing every chunk with its part number, and returns a presigned URL per part. After each part, S3 returns an ETag that the client reports with `PATCH upload-status`, which is stored in the session. On reconnect the client re-fetches the session and re-uploads only chunks missing an ETag, then calls `complete`, which issues `CompleteMultipartUpload`. Per-chunk hashes let the server reject a corrupted part without invalidating the upload, and URLs are refreshed if they expire.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Users abandon uploads. What do you do about orphaned parts?</summary>
+
+Aborted uploads leave orphan multipart parts in S3 that are billed but invisible in normal listings. A daily sweeper finds `UploadSession` rows stuck in `UPLOADING` past a TTL, calls `AbortMultipartUpload` to reclaim the storage and marks the session failed. Back it with an S3 lifecycle rule that aborts incomplete multipart uploads after a few days, in case the sweeper misses a session.
+
+</details>
+
+### 🎞️ Transcoding
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Why transcode eagerly at upload instead of on demand?</summary>
+
+On-demand means the first viewer at 1080p waits minutes, and 1,000 simultaneous first viewers trigger 1,000 identical jobs. Eager transcoding of all target resolutions and codecs at upload moves the cost to one place. A 10-minute video across five resolutions is about 800 MB, around $0.02 per GB per month, which is negligible next to per-request CPU at scale.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Describe the transcoding pipeline and why it is a DAG.</summary>
+
+Stages: probe the source and reject bad formats early, segment on GOP boundaries so each piece decodes independently, transcode each segment into a ladder (240p to 2160p, H.264 for compatibility plus VP9 or AV1), encode audio once and mux it in, package per-variant and master manifests, then auxiliary work (thumbnails, captions, CDN pre-warm). Segments are independent, so a 30-minute video at 6 resolutions fans out into about 2,160 tasks. A failed segment retries alone, workers move bytes through S3 so the orchestrator holds none, priority lanes let short videos from verified creators jump long uploads, and Temporal makes retries idempotent.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · H.264, VP9 or AV1: how do you decide which codecs to produce?</summary>
+
+H.264 encodes near real time but yields larger files. VP9 is 30 to 40 percent smaller at the same quality but encodes about 5 times slower. AV1 saves another 20 to 30 percent but encodes 20 to 50 times slower, needing GPU or ASIC acceleration. At hyperscale, CDN egress savings from AV1 dwarf the extra encode cost, while at smaller scale H.264-only is the right default. Serve the best codec each client supports.
+
+</details>
+
+### 📺 Playback and CDN
+
+<details>
+<summary><strong>Q8 · Mid</strong> · How does adaptive bitrate streaming work, and where does the logic live?</summary>
+
+The video is cut into segments served over plain HTTP, described by a master manifest listing variants and a media manifest listing segments. The **player** runs the selection logic, so the origin and CDN are dumb file servers and one immutable set of segments serves every device. It starts conservatively (often 480p) for a fast first frame, measures each segment's download throughput, steps up when throughput beats the next rung by a 1.2 to 1.5 times margin, and steps down aggressively (skipping rungs) when the buffer falls under a low watermark of about 5 seconds. A stall is always worse than a quality drop.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Mid</strong> · HLS versus DASH, and what segment length would you pick?</summary>
+
+HLS is Apple-native and mandatory on iOS and Safari, using `.m3u8` manifests. DASH is a codec-agnostic international standard using `.mpd`, and YouTube uses DASH for most clients and HLS for iOS. Short segments (2 seconds) switch quality faster but cost more requests and cache pressure, and long ones (10 seconds) cut overhead but react slowly. About 5 seconds is a common balance. For near-live content, LL-HLS and CMAF chunked transfer bring latency from about 30 seconds down to 3 to 5 seconds.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · Why is a CDN mandatory, and what does the cache hierarchy look like?</summary>
+
+S3 is built for durability and moderate throughput, not millions of concurrent range requests with sub-50 ms first byte globally, and request costs get punishing. Use L1 edge POPs (long-tail miss rate of about 5 to 15 percent, near zero for popular content), L2 regional origin shields, and L3 S3 as the immutable origin. Segment URLs are content-addressed (variant plus segment index), so they never change and can have TTLs of days to weeks without invalidation.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · A popular premiere goes live and the cache is cold at 100 POPs. What stops the stampede?</summary>
+
+Origin shielding: all POPs in a region funnel misses through one regional shield, so S3 sees one fetch per region per miss rather than one per POP, cutting origin traffic by 90 percent or more for popular content. For scheduled releases, also pre-warm: the pipeline pushes the first few segments to edge nodes before go-live so millions of simultaneous plays do not all hit a cold cache. Live-stream media manifests get short TTLs of one segment duration because they slide forward.
+
+</details>
+
+### 🗄️ Storage and Cost
+
+<details>
+<summary><strong>Q12 · Senior</strong> · Why keep the original source file forever, and how do you tier storage?</summary>
+
+When a better codec arrives you must re-transcode the catalog, and without the original you would re-encode an already lossy copy and compound quality loss. Archival storage is about $0.004 per GB per month, far cheaper than re-uploading or degrading quality. Tiers: hot (CDN plus S3 Standard) for new and trending content, warm (Standard-IA) for videos older than about 30 days with modest traffic, cold (Glacier Instant Retrieval) for the long tail, and archive (Deep Archive) for no traffic in 180 or more days, with lifecycle rules keyed on last access.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · Storage is cheap per GB, so what actually dominates cost, and how does that shape decisions?</summary>
+
+Egress and compute, not storage. S3 Standard is about $0.023 per GB per month and Deep Archive about $0.00099, a 23 times difference, so an 800 MB set of variants costs under $0.01 a year in cold storage. Serving it once at 1080p moves a few hundred MB through the CDN, which at egress prices of a few cents per GB already costs about as much as that whole year of storage, and a popular video is served millions of times. That is why codec efficiency (AV1 at scale), cache hit rate and tiered egress pricing matter more than shaving storage cost. Promote variants back to hot before a spike, for example when a video is featured in a trending playlist.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · Metadata may be stale for a few seconds, but playback must not break. How does that guide the design?</summary>
+
+Separate the planes. Metadata (title, status, `manifestUrl`) lives in a store tolerating eventual consistency, and the watch path depends only on immutable manifests and segments on the CDN, so a metadata delay never breaks playback. A video is only marked playable after transcoding and packaging have written the manifests to S3. Targeting 99.99 percent on the watch path comes from long-lived cached immutable objects and the shield tier absorbing origin trouble.
+
+</details>
 
 ---
 

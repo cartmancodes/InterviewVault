@@ -44,23 +44,23 @@ An ad click aggregator sits at the intersection of two very different workloads:
 
 ## 🧒 Layman's Explanation
 
-Imagine a popular concert with several entrances. Every time someone scans a ticket, the venue needs to let them in quickly and record the entry. If a scanner times out and sends the same scan again, the venue should not count that entry twice. Staff also want to see how many people have arrived so far without searching through every scan one by one.
+Imagine a concert with many entrances. Each ticket has a printed **ticket number** (impression ID), so if a scanner retries the same scan, staff recognize it and do not count it twice. Every scan goes into a permanent **logbook** (the event log). Staff tally the logbook into **per-minute head counts** (window totals) for a live board. The board is a quick estimate. The count used for billing is redone overnight from the full logbook, after fake scans are thrown out.
 
-An ad click aggregator has the same basic job. When someone clicks an ad, the system records the click and redirects the visitor to the advertiser's website. Each ad instance has an identifier, like the number on a ticket, so retries can be recognized. The click is saved in a durable event log—a record that survives a processor restarting—then grouped into small time buckets, such as one-minute totals. A dashboard can read those summaries quickly instead of recounting every click from the beginning.
-
-Suppose the dashboard shows 1,200 clicks between 10:00 and 10:01. A record from that minute might reach the counting system later because of a processing delay. It belongs in the 10:00 total even if it arrives at 10:05. Likewise, if a processor restarts and reads an event again, the replay should not increase the count. Keeping the original records lets the system revisit earlier totals and correct processing mistakes.
-
-The live total is provisional. Advertisers use it to see how a campaign is doing, while billing uses counts reconciled from the recorded events after applying the system's counting and invalid-traffic rules. For example, automated clicks intended to drain an advertiser's budget may need to be excluded. Recounting alone does not establish whether a click was genuine, and it cannot recover an event that was never recorded.
-
-At a glance, the system does three things:
-
-- **Record clicks reliably** while redirecting visitors promptly.
-- **Turn individual events into quick summaries** for advertiser dashboards.
-- **Recheck retained records and apply validity rules** to produce reconciled reporting and billing counts.
-
-### When the analogy breaks down
-
-A ticket number helps explain duplicate detection, but it does not prove that an ad click came from an interested customer. Real ad systems also need to detect invalid traffic and cope with failures across many machines. A sudden surge in clicks requires the counting work to be spread across more workers, while the individual records remain available for later review.
+```mermaid
+flowchart LR
+    A["Ticket scan<br/>(ad click)"] --> B["Ticket number check<br/>(dedup on impression ID)"]
+    B --> C["Permanent logbook<br/>(Kafka event log)"]
+    C --> D["Per-minute head count<br/>(Flink window totals)"]
+    D --> E["Live board<br/>(dashboard estimate)"]
+    C --> F["Overnight recount<br/>(Spark batch for billing)"]
+    F --> E
+    style A fill:#EAF5FD
+    style B fill:#EDE8FA
+    style C fill:#FFF6C9
+    style D fill:#DDF3EC
+    style E fill:#EAF5FD
+    style F fill:#DDF3EC
+```
 
 ---
 
@@ -477,6 +477,125 @@ Unlike most systems where a dropped message is an acceptable tradeoff for throug
 | Mid (E4) | ~80% breadth, 20% depth | Arrive at a workable batch or micro-batch design. Identify the need for idempotency. Choose reasonable stores with a short justification. Respond well to prompts about scaling. | Jumping straight to "use Kafka and Flink" without explaining why. Forgetting to protect billing accuracy. |
 | Senior (E5) | ~60% breadth, 40% depth | Move through the high-level design quickly, then go deep on at least two of: exactly-once semantics, hot partitions, reconciliation, late data, OLAP choice. Articulate trade-offs between batch, micro-batch, and streaming. Recognize bottlenecks before being asked. | Hand-waving dedup ("we'll just use a UUID"). Treating stream vs batch as either/or instead of complementary. |
 | Staff+ (E6+) | ~40% breadth, 60% depth | Skip fundamentals. Drive the conversation. Discuss specifics like Flink watermarks, HLL merging, key salting, Kafka replication modes, and the cost/accuracy trade-off between tiers. Bring real operational experience: how deploys corrupt windows, how to diff stream vs batch, how to evacuate a hot region. Teach the interviewer something. | Being academic instead of operational. Proposing exotic architectures without justifying them against simpler Lambda-style designs. |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 📐 Requirements and Scale
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Estimate the load for an ad click aggregator and say what it implies for the design.</summary>
+
+Size it at about **10K clicks/sec at peak and roughly 100M clicks/day**. The day average is about 1.2K/sec, so peak is close to 9x the average. That makes it a write-heavy firehose, so clicks cannot go straight into an OLTP database. They go to a durable stream first. The read side is small by comparison: advertisers refreshing dashboards.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What does the click endpoint do, and when is it allowed to return the 302?</summary>
+
+It verifies the signed impression ID, drops duplicates, publishes the click to Kafka, then returns a **302 redirect** to the advertiser. The redirect is sent only after the event is durably written to Kafka. If Kafka is unavailable, the service writes to a local WAL and retries instead of acknowledging a click it has not persisted. A dropped click is lost revenue, so durability wins over a slightly faster redirect.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Why not just <code>INSERT</code> every click into Postgres and run <code>GROUP BY</code> for the dashboard?</summary>
+
+That is the right Stage 1 design for 0 to 100 clicks/sec. It breaks because every click is a durable WAL write and the aggregation queries scan the hot tail of the same table. Reads and writes fight over one disk, and the primary starts to lag at a few hundred writes/sec. The fix is a buffer in front (queue plus batch inserts), then a stream processor writing pre-aggregated rows into an **OLAP store**.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Why issue a signed impression ID at render time instead of dedup by user ID?</summary>
+
+Every render gets a fresh **impression ID**, signed with an HMAC secret and embedded in the click URL. It is the natural dedup key, so retries and replays are caught without relying on user identity. The HMAC check also rejects fabricated click URLs before they touch Redis or Kafka. A user ID alone would wrongly merge legitimate clicks on different impressions.
+
+</details>
+
+### 🔁 Correctness: Duplicates and Retries
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Can you build exactly-once click counting? What do you build instead?</summary>
+
+True exactly-once across a broker and a downstream store needs a two-phase commit between them, which adds latency and couples the two systems. Most production systems build **effectively-once**: at-least-once delivery plus idempotent processing. Kafka offsets are committed after processing, so a crash causes redelivery. The OLAP sink does an **upsert** keyed on `(ad_id, minute_bucket)`, so a replayed window overwrites instead of adding. Flink advances the offset only after the sink confirms.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Walk me through the three dedup layers and what each one protects against.</summary>
+
+First, **HMAC verification** at the edge rejects fabricated clicks. Second, Redis `SET NX` on the impression ID with a 24-hour TTL drops retries, reloads and CDN replays, because the first write wins. Third, the **idempotent upsert** in the OLAP sink absorbs anything that slips through, such as a Flink replay from a checkpoint. Each layer covers a different failure mode, so no single one has to be perfect.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Why is the Redis dedup window only 24 hours, and what do you give up?</summary>
+
+Keeping every impression ID forever means unbounded storage. Keys are written only when a click arrives, so 24 hours is about 100M keys. At roughly 20 bytes of key data that is about **2 GB** raw (Redis per-key overhead makes it several times larger), which still fits on one shard or a small cluster. Network retries happen within seconds, so 24 hours covers nearly all of them. The cost is that a duplicate arriving more than 24 hours later could be double counted. Accept that as an explicit SLA: dedup is guaranteed within 24 hours.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Staff</strong> · In the sequence, Redis <code>SET NX</code> happens before the Kafka write. What goes wrong if the Kafka write then fails?</summary>
+
+The key is already set, so if the system relied on the client retrying, that retry would look like a duplicate and the click would be lost. Avoid this by having the click service itself write to a local WAL and retry the Kafka publish, so the retry does not go back through the dedup check. An alternative is to delete the key when the publish fails. A crash between the two steps can still strand the key, so some designs publish first and treat Redis only as a fast filter, with the exact dedup done downstream by impression ID. The rule is that the dedup marker must never outlive a failed durable write.
+
+</details>
+
+### ⏱️ Streaming: Windows, Late Data and Hot Keys
+
+<details>
+<summary><strong>Q9 · Senior</strong> · A mobile user clicks offline and the event arrives 10 minutes late. What happens to it?</summary>
+
+Flink watermarks track event time and the window has an **allowed lateness** (for example 30 minutes). A late event inside that tolerance is assigned to its correct window and triggers an update to the OLAP sink. Events beyond it go to a **late-events side output topic** instead of being dropped. The nightly Spark job reads that topic with the S3 lake, so even very late clicks land in the right billing period. Streaming handles the common case cheaply and batch handles the tail correctly.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · Why tumbling 1-minute windows, and how do you count unique users per window?</summary>
+
+Fixed buckets mean all state for a bucket flushes together when the window closes. State becomes O(window count), which is constant for a fixed retention, instead of O(events) per query. For unique users, each window keeps a **HyperLogLog** sketch, about 12 KB per window per ad regardless of distinct users. Sketches can be merged for hourly or daily granularity without reprocessing raw events. The cost is that unique counts are approximate.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · A Super Bowl ad sends millions of clicks in a minute. What breaks and how do you fix it?</summary>
+
+Partitioning Kafka by `ad_id` pins all of them to one partition and one Flink task. That task runs at 100% CPU while the rest sit idle, and its stalled watermark delays every advertiser's dashboard. Fix it with **key salting** (`ad_id:<0..N>`, with N chosen per ad from recent traffic) and **two-stage aggregation**: partial counts per salted key, then a merge keyed by plain `ad_id`. On the OLAP side, shard by `advertiser_id`. The top advertisers also get dedicated Flink graphs and OLAP shards for tenant isolation.
+
+</details>
+
+### 💰 Billing, Fraud and Hyperscale
+
+<details>
+<summary><strong>Q12 · Senior</strong> · Why run two pipelines, one approximate and one exact?</summary>
+
+The streaming pipeline optimizes for freshness. It can have bugs, consumer lag, checkpoint replays or missed events, so its dashboard numbers are labelled **estimated**, where a 1-2% error is invisible. The nightly **Spark** job recomputes everything from the immutable S3 event lake and overwrites the OLAP rows, which makes them exact and auditable. Bill only from the batch output. Collapsing both into one pipeline leaves you unable to explain how billing is exact.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · How do you know the streaming tier is silently wrong before invoices go out?</summary>
+
+Run a continuous diff of streaming counts against batch counts per `(ad_id, minute_bucket)`. If drift exceeds **0.01%**, alert on-call and pause billing exports. This is not redundant work. It is the audit trail that catches silent bugs, such as a bad deploy corrupting windows, before they compound into wrong invoices.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Senior</strong> · Where does click fraud detection belong?</summary>
+
+In a **separate Flink job** reading the same Kafka topic, emitting labels to a `fraud_labels` topic. Aggregation only needs state inside one window, while fraud needs cross-window state and ML scoring, so merging them couples two different concerns. The nightly Spark job joins raw events against the labels and excludes fraudulent clicks from billing. The trade-off is that fraud can briefly inflate the estimated dashboard number.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Staff</strong> · At 1M+ clicks/sec, how do you handle a regional outage and tenant contention?</summary>
+
+Go **active-active** across regions, each with its own Kafka cluster, replicating raw events to a global S3 bucket for reconciliation. Impression IDs are globally unique, but per-region Redis cannot see another region's keys, so a duplicate that lands in two regions can reach the estimated tier. The nightly Spark job dedups by impression ID across the global lake, so billing stays exact. Use **tiered accuracy**: a fast estimated tier for dashboards and a nightly exact tier for billing, so heavy billing exports no longer contend with dashboards. Minute rollups compact into hourly, daily, weekly and monthly tables, and queries pick the coarsest table that satisfies the requested granularity.
+
+</details>
 
 ---
 

@@ -21,11 +21,21 @@ Learn about how to scale writes in your system design interview.
 
 ## 🧒 Layman's Explanation
 
-Imagine a busy post office that has to *accept* parcels, not just hand them out. At first a single clerk at one counter can take every package. But when a holiday rush hits and thousands of people show up at once, that one clerk becomes the bottleneck — the line spills out the door.
+Imagine a post office that has to accept parcels, and the holiday rush arrives. One clerk at one counter becomes the bottleneck. You have a few moves. Give the clerk a faster desk (**vertical scaling**). Open more counters and send each person to one by a fair rule, so no counter gets all the "S" surnames (**sharding** with a good **partitioning key**). In a sudden surge, hand out tickets and let people drop parcels in a bin to be processed steadily (a **queue**), or turn away the least important parcels (**load shedding**). Or bundle 100 parcels for the same address into one delivery (**batching**).
 
-You have a handful of moves, and they stack. First, **give the clerk a faster desk and a better sorting machine** (vertical scaling and a write-optimized database) so each package is processed quicker. When one desk isn't enough, **open more counters and send people to a specific counter based on the first letter of their name** (sharding by a good partitioning key) so the crowd spreads evenly — as long as you don't route everyone whose name starts with the most common letter to a single counter (a hot key). When a sudden surge arrives, **hand people a ticket and let them drop parcels in a bin to be processed steadily** (a queue), or during true chaos **decline the least-important drop-offs** because a fresher one is coming in a few seconds anyway (load shedding). Finally, instead of stamping every single parcel, **bundle everything going to the same city into one sack** (batching), and have neighborhood offices combine their sacks before shipping to the regional hub (hierarchical aggregation).
+```mermaid
+flowchart LR
+    R["Holiday rush<br/>(write load)"] --> F["Faster desk<br/>(vertical scaling)"]
+    R --> C["More counters, fair split<br/>(sharding)"]
+    R --> B["Bin of tickets<br/>(queue and load shedding)"]
+    R --> P["Bundle parcels<br/>(batching)"]
 
-The whole art of write scaling is exactly this: reduce the number of writes any single component has to handle, either by spreading them out, smoothing their arrival, or combining them together.
+    style R fill:#EAF5FD
+    style F fill:#FFF6C9
+    style C fill:#FFF6C9
+    style B fill:#FFF6C9
+    style P fill:#DDF3EC
+```
 
 ## ⚠️ The Challenge
 
@@ -437,6 +447,116 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 - **Queues absorb short-lived bursts; load shedding survives sustained overload.** A queue smooths spikes but grows unbounded if you're over steady-state capacity; dropping the least-useful writes (a stale location update that a fresher one will replace) keeps the system alive.
 - **Batching and hierarchical aggregation reduce write *count*.** Combining 100 likes into 1 update, or fanning writes through broadcast/write-processor tiers, trades a little latency for order-of-magnitude fewer writes per component.
 - **Hot keys break even good sharding.** A viral tweet at 100K likes/sec overwhelms one shard — split the key into sub-keys (fixed `k` or dynamic) for aggregatable data, and make readers and writers agree on which keys are hot.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧱 Single Box and Sharding
+
+<details>
+<summary><strong>Q1 · Mid</strong> · The interviewer asks "how does this scale?" for a write-heavy system. How do you start?</summary>
+
+Do not jump to sharding. First do **back-of-the-envelope math**: what is the real write throughput, and does it fit one machine? Writes are limited by disk I/O, CPU or network, and modern cloud hardware goes further than many candidates assume (200-core machines with 10-gigabit network interfaces exist). Then work down the four strategies: vertical scaling and database choice, sharding and partitioning, queues and load shedding, and batching and hierarchical aggregation. The mistake to avoid is adding scaling machinery where no scaling is needed.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Senior</strong> · Why can Cassandra absorb more writes than a traditional relational database, and what do you give up?</summary>
+
+Cassandra appends to a **commit log** and an in-memory memtable and flushes sequentially, instead of updating B-tree pages in place. A tuned relational node already takes roughly 10-20k simple writes per second, depending on hardware and query shape, and far fewer when the work is random in-place updates on modest disks or rows with many indexes. Cassandra's edge is that sequential appends sustain higher per-node write rates, and it adds capacity by adding nodes. The price is read performance: reads may check multiple files and merge results. This is the write versus read tension, so choose based on which side is your bottleneck. Time-series stores and column stores such as ClickHouse make similar trades.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · How do you choose a partitioning key, and what happens if you choose badly?</summary>
+
+Choose a key that **minimizes variance in writes per shard**, usually a hash of a primary identifier like user ID or post ID. "Flat is good." Sharding by country would overload the China shard and leave New Zealand idle. Also consider reads: if every request must query every shard, you pay overhead on all of them. Ask "how many shards does this request hit, and how often does it happen?"
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · How does a client find the right shard? Describe how Redis Cluster does it.</summary>
+
+Redis Cluster hashes each key with a CRC function into a **slot number**, and slots are assigned to nodes. Clients learn the slot-to-node map from the cluster, hash the key, and send the write to the owning node. Another option is **consistent hashing**. Interviewers often probe here, so be ready to discuss consistent hashing, virtual nodes and slot assignment, not just say "sharding".
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · What is vertical partitioning, and when would you use it on a posts table?</summary>
+
+It splits **columns** by access pattern, where horizontal sharding splits rows. A posts table that is hammered from all sides becomes `post_content` (write-once, read-many, B-tree indexes), `post_metrics` (high-frequency counters, maybe in-memory storage) and `post_analytics` (append-only, time-series storage with column compression). Each can then live on a database tuned for its workload. The benefit is that the operations stop interfering with each other.
+
+</details>
+
+### 🌊 Bursts and Overload
+
+<details>
+<summary><strong>Q6 · Mid</strong> · Black Friday quadruples order volume. Why is autoscaling alone not the answer?</summary>
+
+Surviving a 4x peak means running at 25% of capacity the rest of the time, which most systems are not built for. Scaling takes time, and for databases it often means downtime or reduced throughput while scaling happens, which is the opposite of what you want when business peaks. So either **buffer** the writes or **drop** some of them in a way the business accepts.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · You add a queue in front of the database. What do you gain and what new problems appear?</summary>
+
+You gain **burst absorption**: the database processes at a steady rate while the queue holds the spike. Problems: the app only knows the write reached the queue, not the database, so clients need a way to check the result and reads may be inconsistent. And if producers keep outpacing the database, the queue grows without bound and write latency keeps rising. Use queues for short-lived bursts, not to patch a database that cannot handle steady-state load. Check first whether delayed writes are acceptable.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Drivers send a location update every few seconds and the system is overloaded. Queue or load shedding?</summary>
+
+**Load shedding.** A queue would grow without bound, and a stale location is worthless. Each client will send a fresher update in a few seconds, so dropping one write costs little. Drop the least valuable writes under overload, such as updates within seconds of a previous one. For analytics, drop impressions to protect clicks. The system degrades gracefully instead of failing.
+
+</details>
+
+### 📦 Batching and Aggregation
+
+<details>
+<summary><strong>Q9 · Senior</strong> · How would you reduce write volume for a post's like counter?</summary>
+
+Use a **batcher** between event intake and the database. It reads like events, tabulates the change per post, and forwards one update. If a post gets 100 likes in a one-minute window, 100 writes become 1. The cost is a little latency and an extra moving part. Check that it actually helps: if most posts get 1 like an hour, a one-minute batch window gains nothing. If the service is the source of truth, a crash can lose confirmed but unwritten data, whereas a Kafka consumer can re-read the topic.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · Millions of viewers comment and like on a live stream, and all of them must see everything. How do you avoid an all-to-all write storm?</summary>
+
+Use **hierarchical aggregation**. For fan-out, assign viewers to **broadcast nodes** with consistent hashing, so an update is written to M broadcast nodes and not to N viewers. For fan-in, route each comment or like to a write processor chosen by comment ID. It aggregates over a window and forwards one batch to the root processor, which only merges. No single system sees the full write volume. The cost is added latency from the extra stages, acceptable because viewers want an eventually consistent view.
+
+</details>
+
+### 🔥 Operations and Hot Keys
+
+<details>
+<summary><strong>Q11 · Staff</strong> · You have 8 shards and need 16 without downtime. How?</summary>
+
+Avoid the offline approach of rehashing everything, which means hours of downtime. Use **gradual migration with dual writes**: write to both the old and new shard, read from the new shard first and fall back to the old one, backfill historical data gradually from old to new, then cut over once the new shard has caught up. The dual-write phase means no data is lost while availability is maintained.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · A viral tweet gets 100,000 likes per second and even a dedicated shard cannot take it. What do you do?</summary>
+
+**Split the hot key** into sub-keys such as `post1Likes-0` to `post1Likes-k-1`, which cuts each shard's write volume by `k`. You can split all keys by a fixed `k`, simple but it multiplies dataset size and read volume by `k`. Or split only hot keys dynamically, for example 100 sub-keys of 1,000 likes per second each, and sum them on reads. This works only for aggregatable data like counts, not atomic data such as profiles. Readers and writers must agree on which keys are split.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · With dynamic hot-key splitting, how do readers know which sub-keys exist?</summary>
+
+Two options. Simplest: readers **always check all sub-keys**, so you pay the read amplification, and writers split a key when their local statistics say it is hot. More burdensome: writers **announce** the split and all readers must receive it before the split is executed. That is more efficient but harder to build. Most production systems use the first approach, and in an interview you should avoid over-engineering.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Mid</strong> · What does each write-scaling strategy cost you, and how do you show judgment?</summary>
+
+Queues mean **eventual consistency and delay**. Partitioning may compromise the read path. Batching adds latency and moving pieces. Hierarchical aggregation adds latency across stages. Name the cost when you propose each one, and validate the bottleneck with quick math first. Proposing these where no scaling is needed creates a problem that did not exist.
+
+</details>
 
 ## 📚 Related Concepts
 

@@ -19,9 +19,23 @@
 
 ## 🧒 Layman's Explanation
 
-Imagine a gigantic coat-check at the world's biggest concert. When you hand over your coat, the attendant looks at your **ticket number** (the *partition key*), and a rule instantly tells them exactly which of the thousands of racks to hang it on — nobody has to walk down every rack searching. If you have several coats on the same ticket, they're hung in a tidy row ordered by a small tag number (the *sort key*), so grabbing "the third coat" is quick.
+Imagine a gigantic coat-check at a huge concert. When you hand over your coat, the attendant reads your **ticket number** (the **partition key**), and a rule instantly says which of thousands of racks to use, so nobody searches every rack. Several coats on one ticket hang in a row ordered by a small tag (the **sort key**). The venue owner (**AWS**) adds racks as the crowd grows and keeps three copies of the ledger in three rooms (**replicas across Availability Zones**). A second list by coat colour is a **secondary index**, and a small hot rack by the door serves regulars fastest (**DAX**).
 
-The venue owner (AWS) runs everything: they add more racks automatically as the crowd grows, keep three copies of the coat-check ledger in three different rooms so nothing is ever lost, and hire more staff during rush without you lifting a finger. If you want to also find coats by *color* instead of ticket number, they set up a second cross-referenced list for you (a *secondary index*). And for the most popular items, they keep a small hot rack right by the door (*DAX*) so regulars are served in the blink of an eye. You just say what you want and how fast — the whole operation scales itself.
+```mermaid
+flowchart LR
+    A["Ticket number<br/>(partition key)"] --> B["Rule picks a rack<br/>(hash to partition)"]
+    B --> C["Coats in tag order<br/>(sort key)"]
+    B --> D["Three ledger copies<br/>(replicas in 3 AZs)"]
+    A --> E["Colour list<br/>(secondary index)"]
+    A --> F["Hot rack by the door<br/>(DAX cache)"]
+    style B fill:#90EE90
+    style C fill:#e1f5ff
+    style D fill:#e1f5ff
+    style E fill:#FFE4B5
+    style F fill:#FFE4B5
+```
+
+## 🧭 Overview
 
 Learn about how you can use DynamoDB to solve a large number of problems in System Design.
 
@@ -407,6 +421,116 @@ Answer the question below to find your gaps.
 - **Capacity math bounds your design.** 1 RCU = 4KB/s read, 1 WCU = 1KB/s write; each partition tops out around 3,000 RCU / 1,000 WCU. Use these for back-of-the-envelope cost and partition-count estimates.
 - **Lean on the built-ins before adding infrastructure.** DAX gives microsecond read caching (but not for strongly consistent reads, and only auto-invalidates writes routed through DAX), and Streams provide CDC for search sync, analytics pipelines, and change notifications.
 - **Know when to walk away.** Reconsider DynamoDB for very high-volume writes (cost), complex joins/ad-hoc aggregations, heavy GSI/LSI reliance, or when the interviewer wants to avoid AWS vendor lock-in.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧱 Data Modeling and Indexes
+
+<details>
+<summary><strong>Q1 · Mid</strong> · How do you choose a partition key and sort key? Use a group chat as the example.</summary>
+
+Choose the partition key from your most common query while spreading data evenly across partitions. Add a sort key when you need ordering or range queries within a partition. For chat, use `chat_id` as the partition key and `message_id` as the sort key, so one query returns a chat's messages in order. Prefer a monotonically increasing ID over a timestamp, because timestamps are not unique when two messages arrive in the same millisecond.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is the difference between <code>Query</code> and <code>Scan</code>, and why does it matter?</summary>
+
+`Query` reads items by primary key or index key and only touches matching items, including sort-key ranges. `Scan` reads every item in the table or index. Scans are inefficient at scale and should be avoided, which is why you model keys so that the access patterns become queries.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · You also need to show a user all messages they sent across every chat. How do you support that?</summary>
+
+Add a **Global Secondary Index** with `user_id` as its partition key, so queries by user hit their own index. A GSI has its own partitions and replicas, with separate capacity. The trade-offs are extra storage and write cost, and that GSI updates are asynchronous, so GSI reads are eventually consistent only.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · GSI or LSI: how do you decide?</summary>
+
+An **LSI** shares the base table's partition key but uses a different sort key. It is stored on the same partitions, updated synchronously, shares the table's capacity and supports strongly consistent reads. But it must be defined at table creation, cannot be removed without deleting the table, and is limited to 10 GB per partition key. A **GSI** can be added or removed any time and has its own capacity, but is eventually consistent only. Reach for a GSI for non-key attribute lookups. If you rely on many indexes, consider whether a relational database fits better.
+
+</details>
+
+### ⚖️ Consistency and Replication
+
+<details>
+<summary><strong>Q5 · Mid</strong> · Is DynamoDB strongly or eventually consistent?</summary>
+
+It is your choice per request. Reads are eventually consistent by default. Set `ConsistentRead=true` on `GetItem`, `Query` or `Scan` for a strongly consistent read. It is not a table-level setting, and strong reads are not available on GSIs.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · What happens under the hood for a strong read compared with an eventually consistent read, and what does it cost?</summary>
+
+Each partition has a leader and two followers across three Availability Zones. All writes go through the leader, which acknowledges once 2 of 3 replicas persist the log record. A strong read goes to the leader, so it sees every prior write. An eventually consistent read can go to any replica, and a follower may lag. Strong reads cost twice the read capacity (1 RCU per 4KB instead of 0.5) and may have slightly higher latency.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Does DynamoDB support transactions, and how should that change your answer to "NoSQL cannot do transactions"?</summary>
+
+Yes. `TransactWriteItems` and `TransactGetItems` give serializable isolation across up to 100 items, including across tables. So it is no longer true that NoSQL means no transactions. The limit remains that DynamoDB lacks the flexible querying of SQL, such as joins and ad hoc aggregations.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Staff</strong> · One availability zone or node holding a partition replica fails. What happens to writes and reads?</summary>
+
+No acknowledged data is lost, because every write was persisted on 2 of 3 replicas. If a follower fails, writes continue on the leader and the other follower. If the leader fails, the replication group (Multi-Paxos) elects a new leader. Writes and strongly consistent reads for that partition pause briefly during the election, while eventually consistent reads keep being served by the remaining replicas. For global resilience across regions, enable Global Tables. The replica placement across three AZs is managed by AWS and is not user-configurable.
+
+</details>
+
+### 💰 Capacity, Cost and Caching
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Estimate the partitions needed to store 10 million video views per second.</summary>
+
+Each write consumes at least 1 WCU, since sizes round up to 1KB. A partition supports 1,000 WCU, so about 1,000 writes per second. 10,000,000 per second needs roughly **10,000 partitions**. At a provisioned price of about $0.00065 per WCU-hour, 10,000,000 WCU for 24 hours is about $156,000 per day. That shows why very high write volumes can make DynamoDB expensive. The fix is to **aggregate** before writing, for example count views in a stream processor and write one total per video every few seconds. `BatchWriteItem` alone does not help, since each item in a batch still consumes its own WCU.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Mid</strong> · On-demand or provisioned capacity?</summary>
+
+On-demand charges per request and suits unpredictable workloads. Provisioned requires you to set read and write capacity units, billed hourly, and is cheaper for predictable workloads but can leave capacity unused in quiet periods.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · When would you add DAX, and what are its caveats?</summary>
+
+Add DAX when you need microsecond reads for a read-heavy workload without introducing Redis or Memcached. It is a read-through and write-through cache with two separate caches. The **item cache** serves `GetItem` and `BatchGetItem`, and writes sent through DAX update it. The **query cache** stores `Query` and `Scan` result sets keyed by their parameters, and writes do not update it: those entries simply age out on their TTL. So after a cached `Query`, even a `PutItem` sent through DAX can leave that same query returning the old result until the entry expires. Other caveats: you must use the DAX client SDK, strongly consistent reads bypass DAX and go straight to DynamoDB, and writes made directly to DynamoDB leave both caches stale until TTL or eviction. For read-after-write on a query, issue a strongly consistent `Query` against DynamoDB or keep the query-cache TTL short.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · You need to keep an Elasticsearch index in sync with a DynamoDB table. How?</summary>
+
+Use **DynamoDB Streams**, which captures inserts, updates and deletes as stream records. A consumer such as a Lambda function applies each change to the search index. Streams give change data capture without dual writes from the application, though the search index is only eventually consistent with the table.
+
+</details>
+
+### 🎤 Design Judgment
+
+<details>
+<summary><strong>Q13 · Staff</strong> · When would you not choose DynamoDB?</summary>
+
+Four cases: cost at very high write volumes, complex queries that need joins or ad hoc aggregations, heavy reliance on GSIs and LSIs (a relational database may fit better), and when the interviewer wants to avoid AWS vendor lock-in. In that case consider an open-source option such as Cassandra. Always ask the interviewer whether DynamoDB is allowed.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Mid</strong> · A teammate says <code>ProjectionExpression</code> lets you read just a few attributes cheaply. Is that right?</summary>
+
+Only for network bandwidth. DynamoDB still reads the full item from storage, and you are charged RCUs based on the item's total size. Unlike SQL column selection, it does not reduce read cost. For large items, split the data so you do not read more than necessary.
+
+</details>
 
 ## 📚 Related Concepts
 

@@ -22,9 +22,21 @@ Watch the author walk through the problem step-by-step
 
 ## 🧒 Layman's Explanation
 
-Imagine you want to photocopy every book in a giant, sprawling city library that has no central catalog — you only know the address of a few starting rooms (the **seed URLs**). You send out a team of assistants. Each assistant grabs an address from a shared to-do list (the **frontier queue**), walks to that room, photocopies the text, and jots down the addresses of every other room mentioned inside so those get added back to the to-do list. The library keeps growing, so this never quite ends — you just try to cover as much as possible before your deadline.
+Imagine photocopying every book in a huge city library with no catalog. You only know the addresses of a few starting rooms (the **seed URLs**). Assistants take addresses from a shared **to-do list** (the frontier queue). An address stays on the list until its photocopies are safely filed, so if an assistant faints, another picks it up. Each room's door sign (`robots.txt`) says which shelves are off limits and how long to wait between visits. Polite assistants obey it. Every new address spotted on a page goes back on the list.
 
-Two rules keep this civilized. First, each room posts a sign at its door (`robots.txt`) saying which shelves are off-limits and how long to wait between visits — polite assistants obey it and don't barge in every second. Second, if an assistant faints mid-task (a crash), the address stays on the to-do list so another assistant picks it up — nothing is lost. And to avoid wasting effort, before copying a room you check whether you've already copied that exact text elsewhere (**deduplication**), and you stop wandering down endless hallways of self-referential doors (**crawler traps**) by refusing to go more than a set number of rooms deep.
+```mermaid
+flowchart LR
+  A["Shared to-do list<br/>(frontier queue)"] --> B["Assistants<br/>(crawlers)"]
+  B --> C["Room door sign<br/>(robots.txt and rate limit)"]
+  C --> D["Photocopy filing room<br/>(blob storage)"]
+  B --> E["New addresses found<br/>(extracted URLs)"]
+  E --> A
+  style A fill:#e1f5ff
+  style B fill:#FFE4B5
+  style C fill:#FFF6C9
+  style D fill:#90EE90
+  style E fill:#f3e5f5
+```
 
 ## 🎯 Understanding the Problem
 
@@ -416,6 +428,109 @@ Answer the question below to find your gaps.
 - **Scale is a bandwidth problem:** Crawling is I/O-bound; at ~2MB/page and ~30% of a 200 Gbps instance you get ~3,750 pages/sec, so ~8 network-optimized machines crawl 10B pages in under 5 days. High aggregate throughput comes from crawling millions of domains in parallel, not from hammering one.
 - **Avoid wasted work:** Deduplicate at the URL level (Metadata DB check) and the content level (hash comparison via an index or Bloom filter), and cap crawl depth (~15-20 hops from a seed) to escape crawler traps.
 - **Don't overlook DNS:** At thousands of lookups/sec across millions of domains, DNS becomes a bottleneck — mitigate with DNS caching and round-robining across multiple providers.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧭 Scope and Estimation
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is the system interface and data flow of this crawler, and what is in scope?</summary>
+
+The input is seed URLs and the output is extracted text, for example to train an LLM. The flow is: take a URL from the frontier, resolve its IP through DNS, fetch the HTML, extract text, store it, extract linked URLs and add them back to the frontier, then repeat. Out of scope are processing the text, non-text data, JavaScript-rendered pages and login-required pages. Note that you cannot reach literally every page on the web.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What are the core non-functional requirements, and what scale do you assume?</summary>
+
+Fault tolerance (resume without losing progress), politeness (obey `robots.txt` and do not overload sites), efficiency (crawl in under 5 days) and scalability (10B pages). Assume 10B pages at about 2MB each as a worst-case planning figure for bandwidth. The HTML alone is typically much smaller, at about 30KB.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · Estimate how many machines you need to crawl 10B pages in under 5 days.</summary>
+
+A network-optimized instance with 200 Gbps moves about 200 / 8 / 2MB, or about 12,500 pages a second. Assume you use 30% of it, giving about 3,750 pages a second. 10B pages divided by 3,750 is about 2.67M seconds, or about 30.9 days on one machine. With 8 machines it is about 3.9 days. The numbers are rough assumptions, and real planning needs load testing.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · How can you do thousands of pages a second when each domain allows only about 1 request a second?</summary>
+
+Throughput comes from breadth. You crawl millions of different domains in parallel, and each crawler keeps thousands of concurrent connections to different sites. Any single domain still sees at most about one request a second. Bandwidth, not per-domain speed, is the bottleneck.
+
+</details>
+
+### 🧱 Fault Tolerance
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Why split the crawler into pipelined stages, and what state do you add?</summary>
+
+One service doing DNS, fetching, extraction and queueing is hard to make fault tolerant, since a failure can lose progress, and the stages scale differently. Split into a URL Fetcher that stores raw HTML in blob storage and a Text and URL Extraction stage. Each stage can be retried and scaled on its own. A Metadata DB (DynamoDB works) records the blob links for each URL. This also lets the ML team change text extraction later and rerun it on stored HTML.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Staff</strong> · A fetch fails. How do you retry, and why SQS rather than Kafka for the frontier?</summary>
+
+An in-memory timer is lost if the crawler dies, and a few seconds is too short anyway, so use exponential backoff. Kafka has no built-in retries, so you would build a retry topic and store the next fetch time in messages, which is complex. With **SQS**, a message stays hidden for its visibility timeout, and you call `ChangeMessageVisibility` using `ApproximateReceiveCount` to grow the delay. After `maxReceiveCount` failures (5 retries here, treating the site as offline) it moves to a dead-letter queue.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Mid</strong> · A crawler dies halfway through a URL. How is the URL not lost?</summary>
+
+The URL stays in the queue until the HTML is confirmed stored in blob storage. With SQS the message is deleted only after success, so when the crawler fails, the visibility timeout expires and another crawler picks it up. With Kafka the offset is not advanced until the URL is processed. The same applies to the parsing workers.
+
+</details>
+
+### 🤝 Politeness
+
+<details>
+<summary><strong>Q8 · Senior</strong> · How do you enforce <code>robots.txt</code> and crawl delay across many crawlers?</summary>
+
+Fetch and store each domain's `robots.txt` in the Metadata DB. When a URL is pulled, check `Disallow` and, if disallowed, ack the message and move on. For `Crawl-delay`, a Domain table holds the last crawl time, and if the delay has not passed, the crawler extends the message's visibility with `ChangeMessageVisibility`. Two crawlers could read a stale last-crawl time, so take an atomic per-domain lock first, for example Redis `SET` with `NX` and a TTL matching the delay. Note that `Crawl-delay` is non-standard and Googlebot ignores it, but honoring it is good etiquette.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · How would you rate limit per domain across N crawlers, and what is the synchronization problem?</summary>
+
+Use a central store such as Redis to track requests per domain per second with a sliding window, with a limit of about one request a second. If the limit is hit, the crawler waits. The problem is synchronized behavior: crawlers that wait all retry when the window resets, and only one succeeds, repeatedly. Add **jitter**, a small random delay, so retries spread out. A design that avoids the shared counter is to partition the frontier by domain (for example a Kafka key on the host), so each domain belongs to one crawler that paces it locally. The cost is skew, since a few huge domains load their owners unevenly.
+
+</details>
+
+### 📈 Scale and Efficiency
+
+<details>
+<summary><strong>Q10 · Senior</strong> · Where could DNS become a bottleneck, and what do you do about it?</summary>
+
+At thousands of requests a second across millions of domains, each new domain needs several round trips through the DNS hierarchy, and third-party providers have rate limits. Cache lookups in the crawlers so all URLs on a domain reuse one lookup, and round-robin across multiple DNS providers to spread load and avoid rate limits. Paying to raise provider limits is also an option.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · How do you avoid crawling the same content twice?</summary>
+
+Two layers. URL-level dedup checks the Metadata DB before enqueueing a URL. Content-level dedup hashes the page and checks an indexed hash column, which catches different URLs serving identical content such as `http://example.com` and `http://www.example.com`. A Bloom filter, for example Redis with RedisBloom, is an alternative with no false negatives but some false positives, meaning some pages are wrongly skipped. The indexed hash is simpler and more practical.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Mid</strong> · What is a crawler trap and how do you prevent it?</summary>
+
+A trap is a set of pages that keeps a crawler on a site indefinitely, for example a page that links to itself or generates endless links. The fix is a maximum link depth, counting link hops from a seed (seed is depth 0). Store a `depth` field in the URL table, increment it for extracted links and skip URLs past the limit.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · How would you size parser workers, and extend the design for re-crawls and priorities?</summary>
+
+Parsers download HTML from blob storage, extract text and store it back. Rather than estimating, autoscale them on the depth of the Further Processing Queue. For continual updates, add a **URL Scheduler** to decide when to recrawl. For priority crawling, use multiple SQS queues with crawlers polling high priority first. Kafka has no native priority consumption, so use separate topics per priority.
+
+</details>
 
 ## 📚 Related Concepts
 

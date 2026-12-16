@@ -13,9 +13,23 @@
 
 ## 🧒 Layman's Explanation
 
-Think of an amusement park ride that hands every visitor a strip of tickets. Each ride costs one ticket, and the booth drips new tickets into your strip at a steady pace (say one per minute), up to a maximum you're allowed to hold. If you've saved up tickets you can take several rides back-to-back (a **burst**), but once you're out you have to wait for more to trickle in.
+Think of an amusement park ride that gives every visitor a strip of tickets. Each ride costs one ticket (a **token**), and the booth drips new tickets onto your strip at a steady pace, up to a maximum you can hold. Saved-up tickets let you ride several times in a row (a **burst**), but once you run out you wait. A rate limiter works the same way, and since the park has one central ticket booth so you cannot cheat by switching gates, every gateway checks one shared counter (**Redis**). An empty strip gets "come back later" (**HTTP 429**).
 
-A rate limiter works exactly the same way. Every API request "spends a ticket" (a **token**), tokens refill at a fixed rate, and when your bucket is empty the request is politely turned away with a "come back later" (HTTP 429). And just like a park needs one central ticket booth so you can't cheat by switching gates, a distributed rate limiter keeps everyone's ticket count in one shared place (**Redis**) so the limit holds no matter which server you happen to hit.
+```mermaid
+flowchart LR
+    A["Visitor with a ticket strip<br/>(client request)"] --> B["Park entrance guard<br/>(API gateway)"]
+    B --> C["One central ticket booth<br/>(Redis token bucket)"]
+    C -->|"ticket left"| D["Ride<br/>(backend service)"]
+    C -->|"strip empty"| E["Come back later<br/>(HTTP 429)"]
+
+    style A fill:#f3e5f5
+    style B fill:#FFE4B5
+    style C fill:#e1f5ff
+    style D fill:#90EE90
+    style E fill:#FCE5EA
+```
+
+## 🧭 Overview
 
 Practice with guided hints and real-time feedback
 
@@ -480,6 +494,109 @@ Answer the question below to find your gaps.
 - **Scaling to 1M RPS means sharding Redis.** A single Redis instance tops out around 50K-100K checks/second, so shard by client identifier (user ID, IP, or API key) via consistent hashing, or lean on Redis Cluster's 16,384 hash slots, so each client's state always lives on exactly one shard.
 - **Fail-open vs fail-closed is a requirements call.** This social platform picks fail-closed because rate-limiter outages often coincide with traffic spikes, and failing open could cascade into total collapse; back it with master-replica replication and automatic failover to avoid the choice entirely.
 - **On a rejection, respond helpfully.** Return HTTP 429 with `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, and optionally `Retry-After` so well-behaved clients can back off instead of hammering the API.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧱 Requirements and Placement
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the requirements and the scale for this rate limiter?</summary>
+
+A server-side, request-level limiter for a social media API. It identifies clients by user ID, IP or API key, enforces configurable rules (for example 100 requests per minute per user), and rejects excess requests with HTTP 429 plus headers for remaining quota and reset time. Non-functionally: under 10ms per check, high availability with eventual consistency acceptable, and 1M requests per second across 100M daily active users.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Senior</strong> · Where do you place the rate limiter: in-process, a dedicated service, or the API gateway?</summary>
+
+**In-process** is fast but each server sees only its own traffic, so limits are off by up to the server count. A **dedicated service** gives global state and rich context (tier, business rules) but adds a network round trip to every request, another point of failure, and operational cost. The **API gateway** is the usual choice: blocked requests never reach app servers, like a bouncer at the door. Its limit is that it only sees the HTTP request (headers, URL, IP), so rules like premium tiers need that info in a JWT.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · How do you identify a client, and what if several rules apply?</summary>
+
+User ID (from the JWT), IP address (from `X-Forwarded-For`, but beware NATs and corporate firewalls) or API key (`X-API-Key`). Real systems layer per-user, per-IP, global and per-endpoint rules, and the limiter enforces the most restrictive one that applies.
+
+</details>
+
+### ⚙️ Algorithms
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Compare the four algorithms and pick one.</summary>
+
+**Fixed window** is simplest but allows boundary bursts (100 requests at 12:00:59 and 100 more at 12:01:00). **Sliding window log** is exact but stores every timestamp, so memory is heavy. **Sliding window counter** approximates with two counters but assumes even traffic within windows. **Token bucket** tracks `(tokens, last_refill)`, handling both sustained rate and bursts with small memory, and is the usual pick (Stripe uses it). The hard parts are tuning bucket size and refill rate and cold starts with full buckets.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Why does storing the token bucket in each gateway fail, and what do you use instead?</summary>
+
+If Alice sends 50 requests to Gateway A and 50 to Gateway B, each thinks she is under 100 and allows all. State must be shared, so store buckets in **Redis** as a hash with `tokens` and `last_refill`, with `EXPIRE` (1 hour) to clean up idle buckets.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Staff</strong> · The Redis flow does <code>HMGET</code>, computes, then a <code>MULTI/EXEC</code> write. Where is the race, and how do you fix it?</summary>
+
+The read happens outside the transaction, so two gateways can both read the same token count, both decide to allow, and both write, letting 2 requests through on 1 token. `MULTI/EXEC` alone cannot read then conditionally write. The fix is a **Lua script** that reads state, refills by elapsed time, decides and updates atomically in one step. It is the same contention lesson: widen the atomic boundary to the whole read-modify-write.
+
+</details>
+
+### 🚀 Scale and Availability
+
+<details>
+<summary><strong>Q7 · Senior</strong> · How do you scale from one Redis to 1M requests per second?</summary>
+
+One instance handles about 100,000-200,000 operations per second, and each check needs at least two (`HMGET` and `HSET`), so roughly 50,000-100,000 checks per second. 1M checks per second is about 2M operations per second, so shard across roughly 10-20 Redis nodes (10 at the optimistic 200k each, 20 at 100k), plus headroom, using **consistent hashing** on the client key (user ID, IP or API key) so one client always maps to one shard. In production, Redis Cluster does this with 16,384 hash slots.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Staff</strong> · Redis is unreachable. Fail open or fail closed?</summary>
+
+Both are defensible. **Fail closed** rejects everything, effectively taking the API offline and provoking aggressive retries, but suits payments and high-security systems. **Fail open** keeps the API up but loses protection, and if Redis failed under heavy load, all traffic floods downstream and can cause a cascade. For a social platform, **fail closed** is defensible because limiter outages tend to coincide with viral spikes, where a flood could take down the databases. A middle path many teams use is to fall back to an approximate in-memory limit in each gateway (the global limit divided by the gateway count) until Redis returns. Reduce the likelihood with master-replica failover (Redis Cluster promotes a replica) and alert as soon as the limiter is running degraded.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · How do you cut the latency each check adds?</summary>
+
+Connection pooling, so a check never pays a new TCP (and TLS) handshake, which costs extra round trips and can reach tens of milliseconds across long distances. Geographic distribution of gateways and Redis, accepting eventual consistency across regions. The atomic Lua script also makes each check a single round trip. Local caching of state is risky because stale data causes wrong decisions, and further tricks are usually unnecessary once pooling and regional placement are done.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · One IP or user generates tens of thousands of requests per second and heats a Redis shard. What do you do?</summary>
+
+Separate legitimate from abusive. For legitimate heavy clients: encourage **client-side rate limiting** (SDKs that respect headers), batching, and premium tiers with dedicated infrastructure. For abuse: automatic blocking after repeated limit hits (say 10 in a minute) using a blocklist kept in Redis and cached in each gateway, so most checks never leave the gateway, plus DDoS protection such as Cloudflare or AWS Shield. Set IP-based limits generously because of shared NATs and public WiFi.
+
+</details>
+
+### 🔧 Responses and Configuration
+
+<details>
+<summary><strong>Q11 · Mid</strong> · Should rejected requests be dropped or queued, and what does the 429 response contain?</summary>
+
+Fail fast with HTTP 429. Queuing consumes memory, makes users retry, and makes response times unpredictable, though it can suit batch systems. Include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` and optionally `Retry-After`, so well-behaved clients can back off.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · How do you change rules without a deploy?</summary>
+
+Either **polling**: gateways read rules from a database or config service every ~30 seconds and cache them locally (simple, but up to 30 seconds of delay), or **push**: ZooKeeper (or Redis pub/sub) notifies all gateways within seconds, which adds complexity around connection failures and partial updates. Push is worth it only for urgent cases like attacks.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Mid</strong> · How does the sliding window counter compute its estimate?</summary>
+
+It keeps counters for the current and previous windows. If you are 30% through the current minute, it counts 70% of the previous minute's requests plus 100% of the current minute's. It is close to a true sliding window with just two counters per client, but assumes evenly distributed traffic in the previous window.
+
+</details>
 
 ## 📚 Related Concepts
 

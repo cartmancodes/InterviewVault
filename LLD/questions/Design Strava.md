@@ -61,15 +61,20 @@ Strava records an athlete's run or ride as a time-ordered stream of GPS samples,
 
 ## 🧒 Layman's Explanation
 
-Imagine a 1950s running club logbook. After each run, members scribble their route, distance, time, and elevation gain into a leather-bound book on the clubhouse desk. Every Sunday the club secretary flips through the week's entries and tallies leaderboards — fastest over the river loop, most climbing, longest run. Strava is that logbook, except every entry is GPS-tagged, the secretary is software, and leaderboards update in near real time for millions of athletes worldwide.
+Picture a running club's logbook on the clubhouse desk. After each run, members write down their route and time. Every Sunday the club secretary reads the week's entries and posts the fastest times for each favourite stretch of road. **Strava** is that logbook, with the **phone** as each member's pocket notebook (recording, even offline), a **GPS upload** as handing in the page, a **segment** as a named stretch of road, and the **leaderboard** as the secretary's posted rankings. The secretary is software, so rankings update within minutes for millions of athletes.
 
-Or picture a pedometer with a memory. Every step is recorded, but this pedometer also knows where you were and how fast you moved, and lets you compare your time over this stretch of road against everyone who ever ran it. Or think of geocaching, but for running: ordinary roads become competitive courses. "Fastest time over Hawk Hill" turns a Marin County climb into a global arena with its own leaderboard.
-
-Concretely the system must: (1) **ingest GPS data** — phones emit a stream of (lat, long, timestamp) tuples, sometimes glitchy (a point teleports 500 m and snaps back), sometimes interrupted (tunnels, dead batteries) — and smooth that mess into a usable trace. (2) **Match segments** — a "segment" is a famous bit of road like Hawk Hill; the system geometrically matches your GPS trace and times your effort against millions of others. (3) **Maintain KOM/QOM leaderboards** (King/Queen of the Mountain) per segment, sorted by fastest time, refreshed as new efforts arrive. (4) **Protect privacy** — hide home addresses from public maps (the infamous heatmap incident that revealed military base locations is the cautionary tale). (5) **Aggregate heatmaps** anonymously, showing where a city's runners go without exposing any individual.
-
-### When the analogy breaks down
-
-Real Strava handles billions of activities, runs ML to classify activity type (run vs hike vs ride from movement profile), overlays photos onto routes, and plans new routes. The logbook captures the shape — log activity, tally results — but misses scale, real-time enrichment, and the dual challenge of motivation and privacy that comes with broadcasting where millions of people physically are.
+```mermaid
+flowchart LR
+    A["Pocket notebook<br/>(phone records GPS offline)"] -->|"hands in pages"| B["Clubhouse desk<br/>(ingest service + Kafka)"]
+    B --> C["Secretary<br/>(segment matcher)"]
+    C --> D["Posted rankings<br/>(leaderboard in Redis)"]
+    B --> E["Filing cabinet<br/>(object storage)"]
+    style A fill:#FCE5EA
+    style B fill:#FFF6C9
+    style C fill:#DDF3EC
+    style D fill:#EAF5FD
+    style E fill:#EAF5FD
+```
 
 ---
 
@@ -582,6 +587,118 @@ When an athlete completes an activity, their followers should see it in their fe
 | **Storage tiering** | One database holds everything. | Separates GPS blob (S3) from metadata (Postgres). | Hot time-series DB + cold S3 + Glacier for ancient; reasoning about per-tier $ / query patterns; why mixing time-series in Postgres degrades relational query performance. |
 | **Failure modes** | "Server goes down." | Phone retry, Kafka consumer restart from offset, Redis failover. | Cross-region Kafka lag, segment-matcher backpressure on Saturday peak, heatmap pipeline cost blowout, follower fanout storms on celebrity posts. |
 | **Geo / regional** | Not expected. | Single region + CDN for static and tiles. | Active-active ingest, regional Kafka with MirrorMaker, segment-home-region routing for leaderboards, Glacier tier for cold blobs. |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🎯 Scope and Estimates
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Estimate the ingest throughput and storage for Strava at peak.</summary>
+
+At 10M concurrent activities sampled at 1 Hz, that is 10M points per second sustained. At about 50 bytes per point, raw ingest is roughly 500 MB/sec. A one-hour run is 3,600 points, about 180 KB. With 10M activities per day at 180 KB each, raw GPS grows by about 1.8 TB per day before indexes and aggregates. Retry bursts from phones coming back online can push instantaneous peaks to 5 to 10 times the sustained rate, so size the buffer for that.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why does Strava favour availability over consistency, and where does the truth of an in-progress activity live?</summary>
+
+A recording must never be lost because the server is unreachable, and athletes record in canyons and remote areas with no signal. So the **phone is authoritative** while recording: it writes samples to a local append-only log and computes live pace and distance on-device. The server becomes authoritative after upload. Feeds, leaderboards and segment matches can be eventually consistent, with targets of seconds for own history, tens of seconds for the feed and minutes for leaderboards.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · A phone on flaky connectivity retries uploads. How do you avoid duplicate or missing points?</summary>
+
+Make the endpoints idempotent. `POST /activities` carries a `client_activity_uuid`, and each point batch carries a monotonic `batch_id` per activity. The server can detect duplicates and gaps, returns `last_acked_batch_id`, and on `complete` requests any missing ranges. The trade-off is that the client must keep its local log until the batches are acknowledged.
+
+</details>
+
+### 📡 Ingest and Offline Recording
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Why not write each GPS point straight into Postgres?</summary>
+
+At 10M points per second that would need roughly 10M write IOPS, which a single primary cannot do. Each point is tiny and almost never read on its own, so WAL, index maintenance and replication cost far more than the data is worth. Time-series stores are column-oriented with compression tuned for this shape, giving 10 to 50 times better per-byte and per-IOP economics. Mixing GPS rows into the relational database would also force segment and leaderboard queries to wade through rows they do not need.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Describe the hot ingest path. What does the ingest service do and what does it deliberately not do?</summary>
+
+The stateless ingest service validates the batch shape, tags it with `user_id` and `activity_id`, produces it to Kafka and acks. It does no database write, no segment match and no aggregate update on the request path. Kafka `gps.raw` is partitioned by `activity_id`, so one activity's points stay ordered on one partition, and retention of hours to days lets consumers reprocess after a failure without asking the phone again. The trade-off is that data is queryable on the server only seconds to tens of seconds later, which is fine because live stats come from the phone.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Raw phone GPS is noisy. How do you clean it, and what do you store?</summary>
+
+A smoothing consumer runs before any durable store. It removes outliers that imply impossible speeds (over 250 km/h for a runner, over 600 km/h for a cyclist), applies a Kalman filter or Douglas-Peucker simplification, and interpolates gaps shorter than 30 seconds, marking those points as estimated. Douglas-Peucker at a 5 m tolerance often shrinks about 3,600 points to 200 to 400. Store the **smoothed** trace, which cuts time-series storage by 5 to 10 times and makes geometric matching more reliable. A separate step replaces unreliable GPS altitude with DEM ground elevation.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · The phone and the server compute different distances for the same run. Which one is right, and why recompute at all?</summary>
+
+Both, for different purposes. The phone's numbers drive the live UX. The server's numbers, after smoothing, clock-skew handling and DEM-corrected elevation, are canonical for leaderboards and public display. Trusting phone numbers for leaderboards would make manipulation trivial, so the duplicate computation is worth paying for. Show the reconciliation in the UI (for example 12.1 km recorded and 12.05 km after correction) so athletes are not confused.
+
+</details>
+
+### 📍 Segment Matching
+
+<details>
+<summary><strong>Q8 · Mid</strong> · How do you find which segments an activity traversed without comparing against millions of segments?</summary>
+
+Use a spatial pre-filter, then a geometric match. Index each segment's bounding box and the geohash (or H3 or S2) cells its polyline crosses, in PostGIS or a cell index. For a new activity, compute the cells its trace crosses and fetch only segments sharing at least one cell, which drops millions of candidates to hundreds. Then walk the GPS points to find the start within tolerance (for example 10 m) and a continuous path to the end, and record the elapsed time as a `SegmentEffort`.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Why does matching run asynchronously after upload, and how do you tune the match tolerance?</summary>
+
+Matching can take 30 to 60 seconds and must not block the upload response, so the blob assembler enqueues `segment_match_requested` to Kafka and the athlete sees "Analyzing segments". Matching live during the activity would be wasteful, since the athlete may pause or go off route, and it would mean shipping segment data to the phone. Post-hoc matching also uses the final smoothed, DEM-corrected trace. Tolerance depends on activity type: about 5 m for bikes that follow roads, and 15 to 20 m for trail runners. Too tight misses real efforts due to GPS drift, and too loose credits efforts on adjacent paths.
+
+</details>
+
+### 🏆 Leaderboards, Heatmaps and Feed
+
+<details>
+<summary><strong>Q10 · Mid</strong> · Why serve leaderboards from Redis sorted sets instead of querying Postgres?</summary>
+
+An index on `(segment_id, elapsed_s)` can serve one plain top-100, but a real leaderboard needs each athlete's best effort only, a dozen scope filters (year, month, gender, age group) and "what is my rank", which means `GROUP BY` or `COUNT(*)` work over up to 500K efforts on every view, and views far outnumber new efforts. A Redis sorted set per (segment, scope) with `user_id` as the member keeps one best time per athlete and moves the sort to write time: `ZADD` is O(log n), the top-K read is O(log n + k) and `ZRANK` gives a rank in O(log n). One effort fans out to a bounded number of scope sets (all-time, year, month, gender, age group), so write amplification stays constant.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · How do you build the "people you follow" leaderboard?</summary>
+
+A sorted set per (segment, viewer) up front is a combinatorial explosion, so fan out on write instead: when a user completes a segment, `ZADD` into `lb:{segment_id}:following:{follower_id}` for each follower. Writes are amplified but each read hits one precomputed key, the same trade as the social feed. For users with huge follower counts, fall back to merge-on-read by intersecting the viewer's follow list with efforts on that segment (`ZINTERSTORE`) at query time.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · Design the global heatmap so it never reveals where an athlete lives.</summary>
+
+Billions of GPS points cannot be queried at render time, so build tiles offline. A Spark or Flink batch job first drops every point inside a user's privacy zone, then maps points to pixels per (activity type, zoom, x, y), counts passes (drawing lines between samples), applies a log-scale colormap and writes PNG tiles served from a CDN with long TTLs. Privacy is enforced at aggregation time because pre-rendered tiles give no per-request chance to filter. The cost is that removing an athlete from existing tiles needs a rebuild of the affected region, and tiles are hours to days stale, which is acceptable for an aggregate view. A weekly full rebuild with daily or hourly incremental updates for busy regions balances cost and freshness.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Senior</strong> · How does the friend feed work, and what changes for an athlete with millions of followers?</summary>
+
+It is the Twitter timeline problem. On `activity.completed`, a Feed Fanout Service writes a `FeedEntry` per follower into a per-user Redis list or sorted set, so `GET /feed` is a cheap range scan. For celebrity accounts (for example above a 50K follower threshold), skip fanout and merge their recent activities into the viewer's feed at read time, which avoids 2M synchronous writes from one race result. KOM and PR achievements go through a separate notification service, not the feed, to avoid ordering and dedup problems.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · Dozens of sorted sets per segment across millions of segments is a lot of Redis memory. How do you contain it, and how do you hide a user who goes private?</summary>
+
+Only materialize leaderboards for **active** segments, meaning those with efforts in the last N months, and rebuild cold ones lazily from `SegmentEffort` on first read. Period boards such as yearly and monthly live on per-period keys that expire or get swept at rollover. Entries are logical: on read, hydrate the top-K with current privacy and flag state from Postgres and filter, so a user who goes private disappears from the visible list without re-sorting the set. The trade-off is extra read-time work and a possibly short top-K, which you handle by over-fetching.
+
+</details>
 
 ---
 

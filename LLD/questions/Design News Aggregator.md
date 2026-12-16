@@ -56,15 +56,20 @@ A news aggregator like Google News pulls articles from thousands of publishers w
 
 ## 🧒 Layman's Explanation
 
-Imagine a **clipping service from the 1950s**: a person sits down every morning, reads every newspaper in the city, snips out the articles relevant to your industry, and mails you a tidy envelope of "everything written about your world today." Google News is exactly that, except automated, instant, and global. Or picture **The Week magazine**, which rounds up news from many sources into a single bundle — Google News does it daily and personalized just for you. Best of all, think of an **airport newsstand** where 30 newspapers are laid out side by side: at a glance you can compare how different outlets covered the same event.
+Imagine a **clipping service**. Robots visit thousands of newspapers on a schedule (the **crawl scheduler**) and snip out new articles. A clerk throws away word-for-word copies of the same wire story (**deduplication**). Then the clerk pins articles about the same event onto one **story card** (**clustering**), with the different outlets stacked underneath. Your own pile of cards puts the topics you usually read first (**personalization**), and older cards sink to the bottom after a day or two (**freshness**).
 
-Behind the scenes, a small army of robots is doing the clipping. They **scrape thousands of news websites** (and politely consume RSS feeds where publishers offer them) to pull in fresh articles around the clock. The next problem is repetition: when the Associated Press writes a story, 200 newspapers republish it word-for-word. The system has to **deduplicate** so you don't see the same article 200 times. Even when articles are written independently, many will cover the same event — say, a stock market crash — so the system **clusters** them, presenting one card per story with multiple sources stacked underneath, like that airport newsstand.
+```mermaid
+flowchart LR
+    A["Newspapers<br/>(publisher feeds)"] --> B["Snipping robots<br/>(crawler and fetcher)"]
+    B --> C["Copy remover<br/>(dedup with SimHash)"]
+    C --> D["Story cards<br/>(clusters)"]
+    D --> E["Your pile of cards<br/>(feed service)"]
 
-Then comes **personalization**: if you keep clicking technology and finance stories, those float to the top while celebrity gossip sinks. And because news has a sharp **freshness** decay (a six-hour-old story is already stale, unlike an evergreen blog post), the system aggressively favors recent items and retires older ones from the hot feed.
-
-### When the analogy breaks down
-
-Real news aggregators wrestle with problems the corner clipping-service never faced: detecting **misinformation**, **balancing political bias** across sources so the feed isn't an echo chamber, navigating **paywalls and copyright** (you can show a headline and snippet but never the full article), and ranking stories using **machine learning over engagement signals** like dwell time and click-through rate at massive scale.
+    style B fill:#FFF6C9
+    style C fill:#FCE5EA
+    style D fill:#DDF3EC
+    style E fill:#EDE8FA
+```
 
 ---
 
@@ -494,6 +499,118 @@ A 2-hour-old article about a breaking story is more relevant than a 5-minute-old
 | **Mid (L4)** | Functional/non-functional requirements laid out cleanly. A working high-level design with ingest, store, serve split. At least one deep dive on deduplication or freshness with concrete mechanisms (SimHash, caching). Acknowledges but does not implement clustering and personalization. |
 | **Senior (L5)** | All of the above plus a credible clustering design (LSH / MinHash, threshold tuning, cluster lifespan, real-time singleton + batch merge pattern). Discusses cache hierarchy (L1 per-user, L2 regional) and freshness vs. latency trade-off including exponential decay scoring. Identifies the hot-cluster write problem and proposes shard-by-clusterId. Covers breaking-news spikes, request coalescing, and adaptive crawl scheduling. |
 | **Staff (L6+)** | Drives the conversation end-to-end. Proposes edge-side personalization with origin-published candidate lists. Discusses multi-region write topology for the ingest plane versus regional serve replicas. Quantifies trade-offs with rough math (storage per article, fingerprint lookup cost, cache hit-rate targets). Brings up canonical URL resolution, entity normalization at scale, source authority scoring, implicit signal collection for personalization (dwell time, scroll past), the two-vector long-term/short-term user model, breaking-news fast-path via NER + count-min sketch, cold-storage economics, and how clustering quality is measured and retrained offline. |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 📐 Requirements and Design Shape
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the requirements, and what does the system deliberately not do?</summary>
+
+It pulls articles continuously from thousands of publisher feeds (RSS, sitemaps, partner APIs), shows a reverse-chronological or ranked feed with infinite scroll, and redirects clicks to the publisher. It does not host article bodies, so it serves only headline, summary, thumbnail and a link. Non-functional targets: availability over consistency, new articles visible within about 30 minutes, under 200 ms per feed page, 10 to 50x read spikes during breaking news, and reads dominating writes by orders of magnitude.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why does the feed return clusters instead of articles, and how does pagination work?</summary>
+
+A cluster is a group of articles about the same real-world event, and it is the user-facing unit: one card per story with member articles available on expansion. This avoids showing the same story 200 times. The cursor is opaque and encodes a `(score, clusterId)` tuple so pages stay stable even when ranking shifts slightly between calls.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Describe the high-level architecture.</summary>
+
+An **ingest plane** (write path) runs poller, fetcher, normalizer, deduper, clusterer and indexer, staged through Kafka topics (`raw-fetched`, `extracted`, `deduped`, `clustered`) so each stage scales independently. A **serve plane** (read path) has a Feed Service that takes the top fresh clusters and personalizes them, Redis for the hot feed and per-user pages, a CDN for static assets and thumbnails, and an async click tracker that 302s to the publisher. The two planes meet at a shared article and cluster store.
+
+</details>
+
+### 🕷️ Ingest
+
+<details>
+<summary><strong>Q4 · Senior</strong> · How do you crawl thousands of sources without hammering publishers or missing news?</summary>
+
+RSS is pull-based, so you need an **adaptive crawl scheduler**, not a per-minute sweep (which would hit 100K sources too hard). Each source derives a `pollInterval` from its measured publish rate, from about 60 seconds for a breaking-news wire to 6 hours for a weekly blog. A priority queue of `(nextPollAt, sourceId)` feeds a pool of fetcher workers. The interval is recalculated after each successful fetch using exponential smoothing so one burst does not cause over-polling. Failures use capped exponential backoff, each source runs as an independent task, and sources with repeated failures are flagged for operators.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Why must canonical URL resolution happen before fingerprinting?</summary>
+
+The same article appears at multiple URLs: HTTP versus HTTPS, www versus non-www, mobile subdomains, trailing slashes and tracking parameters like `?utm_source=`. Without resolving them first, the same article is indexed 5 or more times as distinct records. The normalizer follows redirects to the final URL, strips known tracking parameters and applies per-domain rules, and only then stores and fingerprints the canonical URL.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · Why not store the full article text, and what do you keep instead?</summary>
+
+The aggregator never serves full text (it shows a headline, summary and thumbnail and redirects to the publisher), so after extraction it keeps only the **SimHash fingerprint, summary and named entities**. Each article record stays small, and syndicated copies are linked to one canonical article instead of each being indexed. Storage still grows with articles ingested, but the bulky body is never retained. The trade-off is that re-running extraction or a new model over old articles means fetching them again.
+
+</details>
+
+### 🧬 Deduplication and Clustering
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Why not just hash the article content to deduplicate?</summary>
+
+A regional outlet adding a byline or a local paragraph to an AP story changes an exact hash (MD5) completely, but the **SimHash** stays close. A 64-bit SimHash over shingles treats articles within Hamming distance 3 as near-duplicates, checked against a rolling 72-hour window. Signatures live in Redis buckets keyed by 16-bit chunks, so lookup is proportional to bucket size, not N. Split the 64 bits into four 16-bit blocks and index each one: two fingerprints within distance 3 must match exactly on at least one block, whereas bucketing on the leading 16 bits alone misses pairs that differ there. The canonical copy is the one with the highest source authority, earliest publish time breaking ties, and the others are linked rather than dropped, which keeps the multi-outlet signal.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · How is clustering different from deduplication, and why is it split into real-time and batch paths?</summary>
+
+Dedup catches the same text republished. **Clustering** groups different articles about the same event. Pairwise comparison across the corpus is O(n squared), and heavy work cannot sit in the ingest hot path. The real-time path extracts entities and a TF-IDF vector, computes MinHash shingles, queries an LSH index for candidate clusters in a 48-hour window, scores by cosine similarity plus entity overlap, and either joins a cluster or mints a singleton. A batch job every 5 to 15 minutes merges recent singletons, which is how 200 outlets covering one crash become one cluster. Thresholds trade off over-splitting against merging unrelated stories.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · What is the hardest part of clustering quality?</summary>
+
+**Entity normalization**: "Apple", "Apple Inc", "AAPL" and "the Cupertino company" must resolve to one canonical entity, or entity-overlap scores are systematically underestimated and related articles split into separate clusters. It needs an NER pipeline (spaCy or BERT-based) on every article plus a lookup against an entity knowledge base. Thresholds are tuned on a labeled dev set and re-evaluated offline as the entity model improves.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · A major event breaks and the first articles have no cluster yet. How do you avoid waiting for the next batch run?</summary>
+
+A **breaking-news detector** tracks named-entity co-occurrence counts with a count-min sketch over a 15-minute sliding window. A sudden spike in articles mentioning the same entities triggers immediate real-time promotion of the emerging cluster, skipping the wait for the next batch merge. Clusters also have a lifespan: they stop accepting members 48 hours after the first article, since a later story is usually a follow-up that deserves its own cluster.
+
+</details>
+
+### 🎯 Ranking and Freshness
+
+<details>
+<summary><strong>Q11 · Senior</strong> · How do you personalize the feed without a separate feed per user?</summary>
+
+Personalization is a **re-ranker on top of the global hot list**. The feed service fetches the top 500 candidate clusters for the user's locale (cached 30 to 60 seconds per region), a lightweight scorer (logistic regression or a gradient-boosted tree over about 30 features) ranks them down to the 20 returned, and diversity caps limit per-source and per-category dominance. Signals are implicit: clicks, scroll-past, and dwell time. Users are modelled with a nightly long-term vector and a short-term vector updated after clicks. Scoring takes about 5 ms because features are precomputed.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · How do you balance freshness against relevance in ranking?</summary>
+
+Pure chronological order over-rewards recency, and pure relevance can surface stale news. The rank is a product of an exponential-decay `freshness_score` (half-life about 4 hours for general news, shorter for sports or markets) with source authority, personalization and topic importance. The half-life is tunable per category. A 2-hour-old article on a major story can then outrank a 5-minute-old minor one.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · Breaking news multiplies traffic 10 to 50x. Everyone requests the same cluster. What do you do?</summary>
+
+Defend in layers. The edge CDN caches cluster detail for 10 to 30 seconds so every POP absorbs most of the load. **Request coalescing** at the feed service turns N concurrent misses into one DB read. The feed service autoscales on request rate, not CPU, since it mostly serves cache reads, and the breaking-news detector pre-warms capacity. The clusterer shards ownership by `clusterId` hash so a hot cluster is pinned to a worker with an in-process fingerprint cache. Availability over consistency lets you serve slightly stale pages.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · How do you invalidate cached feed pages when new articles arrive?</summary>
+
+Not TTL alone. A "new articles" Kafka topic feeds a side process that invalidates cached pages when a cluster's hotness changes materially (new members or a click-velocity spike). The global hot list has a short TTL of 30 to 60 seconds as a backstop, and personalized pages use 2 to 5 minutes since a user's re-rank is stable over that window. Cache keys include a `contentVersion` stamp so a new version is written and old keys simply expire, with no blocking deletes.
+
+</details>
 
 ---
 

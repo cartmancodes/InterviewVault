@@ -17,11 +17,20 @@
 
 ## 🧒 Layman's Explanation
 
-Imagine a matchmaker standing at the door of a huge party. Before you walk in, you tell them the kind of person you're hoping to meet (age range, interests) and that you only care about people who live nearby. The matchmaker hands you a small stack of cards, one person per card, already filtered to your taste and neighborhood — so you never waste time flipping through the whole room.
+A **matchmaker** at the door of a huge party hands you a small stack of cards, one person per card, already filtered to your taste and neighborhood (the **feed**, built ahead of time and topped up when it runs low). You flip right for "interested" or left for "no thanks", and the matchmaker writes every choice in one **notebook page per pair of people**. If you flip right on someone who already flipped right on you, the matchmaker taps you both on the shoulder, even if they left hours ago (a **push notification**).
 
-You flip each card left ("no thanks") or right ("I'm interested"). The matchmaker quietly writes down every choice. Here's the clever part: if you flip right on someone who *already* flipped right on you earlier that evening, the matchmaker taps you both on the shoulder right away and says "you two should talk!" — even if the other person left the party hours ago (that's the push notification). To make this feel instant and never re-hand you a card you've already seen, the matchmaker keeps your recent choices in their pocket and pre-builds your next stack while you're still flipping the current one.
-
----
+```mermaid
+flowchart LR
+  A["Your preferences<br/>(profile service)"] --> B["Stack of cards<br/>(cached feed plus search index)"]
+  B --> C["Flip left or right<br/>(swipe service)"]
+  C --> D["One page per pair<br/>(atomic swipe store)"]
+  D --> E["Tap on the shoulder<br/>(push notification)"]
+  style A fill:#FFE4B5
+  style B fill:#e1f5ff
+  style C fill:#90EE90
+  style D fill:#f3e5f5
+  style E fill:#FFF6C9
+```
 
 ## 🎯 Understand the Problem
 
@@ -578,6 +587,107 @@ Answer the question below to find your gaps.
 - **Guard against stale feeds with tunable knobs.** Short TTLs (< 1h), warming only active users, and background refreshes on filter/location changes keep cached profiles relevant, TTL, cache size, and warmed-user set are all tunable without reworking the system.
 - **Avoid re-showing swiped profiles cheaply.** Filter with a client-side cache of recent swipes (single-device assumption), and for users with huge swipe histories, use a bloom filter, no false negatives means never re-showing a profile, at the cost of rare false positives.
 - **Notify the offline matcher via native push.** Person B sees the match instantly, Person A is reached later through APNS or FCM.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧭 Requirements and Data Model
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the core requirements, and which non-functional one drives the hardest problem?</summary>
+
+Core features are profile with preferences, a stack of nearby matching profiles, swiping yes or no, and a match notification on mutual yes. The non-functional needs are strong consistency for swiping, 20M daily actives with about 100 swipes per user per day, a stack that loads under 300ms, and never re-showing swiped profiles. Strong consistency on swipes is what makes match detection hard.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Estimate the swipe write volume, and say what it implies for the design.</summary>
+
+20M daily users at about 100 swipes a day is about 2B swipes a day. That is far too much for one database partition, and swipes are far more frequent than profile edits. So swipes get their own service and their own store, which scales independently and is partitioned. (Some estimates use 200 swipes a day and 4B for the same math. Use the figure you stated up front and stay consistent.)
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · A user swipes right on someone who swiped right on them weeks ago. Who gets notified, and how?</summary>
+
+The second swiper (Person B) is told immediately, since the swipe request finds the inverse swipe and returns a match, and the app shows "You matched!". The first swiper (Person A) may be offline, so they get a **push notification** through APNS or FCM. The design assumes an external service handles push delivery, which is worth confirming with the interviewer.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Why a database like Cassandra for swipes, and what key would you partition on in the first design?</summary>
+
+Swipes are a huge, write-heavy dataset, and Cassandra handles massive writes through its write-optimized storage. In the first design, swipes are partitioned by `swiping_user_id`, so the question "did A swipe on B" hits one partition. That key works for lookups but does not put A's swipe on B and B's swipe on A in the same place, which is the root of the consistency problem.
+
+</details>
+
+### 💞 Swipe Consistency
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Two users swipe right on each other at nearly the same time. What goes wrong with a naive design?</summary>
+
+Both requests check for an inverse swipe and find nothing, then both swipes are saved. The match is missed and neither user is told, so they may never learn they matched. Because the last swiper must be notified immediately, the check and the write must be atomic. A reconciliation job could repair missed matches later and send both users a notice, which is a valid fallback if consistency is relaxed.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Why do polling and Cassandra lightweight transactions both fall short for match detection?</summary>
+
+Polling for reciprocal swipes cannot notify the swiper immediately, so it fails the requirement. LWTs use Paxos for linearizable operations, but only within one partition, with high overhead, and with no multi-partition atomicity. At 2B swipes a day, reciprocal swipes for a pair land in different partitions when partitioned by user, so LWTs cannot cover them.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · How do you put both swipes of a pair in one place, and what are the costs?</summary>
+
+Build a pair key by sorting the two user IDs, such as `smaller_id:larger_id`, and use it as the partition key. Both directions of a pair then share a partition. That alone does not make "write my swipe, read theirs" atomic: a CQL batch can only hold writes, so a `SELECT` inside a batch is not valid CQL. Once the pair lives in one partition, a **lightweight transaction** works, because LWTs are limited to a single partition. Another option is to write your swipe and then read the partition, both at `QUORUM`: a later reader always sees the earlier write, so a match is never missed, though both sides may detect it, so match creation must be idempotent. The costs are partitions that grow as histories accumulate and hot partitions for very active users.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Staff</strong> · Why add Redis in front of Cassandra for swipes, and what happens if Redis loses data?</summary>
+
+The same sorted-pair idea gives a key like `swipes:123:456` holding both users' decisions in a hash. A **Lua script** runs the write and the read of the other user's swipe as one atomic step, in memory and so with low latency. Cassandra remains the durable store and Redis holds only recent swipes. Two details matter. If the other user's swipe is not in Redis because it is old, fall back to Cassandra. That is safe, because the race only involves near-simultaneous swipes, and both of those are in Redis. And if swipes reach Cassandra only by a periodic flush, a Redis node failure loses the unflushed swipes themselves, not just match detection, so also write each swipe durably (to Cassandra or a log) before acknowledging it. The operational cost is managing the cluster and rebalancing.
+
+</details>
+
+### 🃏 Feed Generation
+
+<details>
+<summary><strong>Q9 · Mid</strong> · Why is the simple SQL query for the feed too slow, and what is the first improvement?</summary>
+
+It filters on age, preference and a latitude and longitude box on every request, so location searches scan too much data even with basic indexes. The first improvement is an indexed or search-optimized database, such as Elasticsearch or OpenSearch with a geospatial index, which returns filtered results in real time. A change data capture pipeline keeps it synced with the primary database.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · Compare querying a search index per request, pre-computing feeds, and the hybrid. Which would you choose?</summary>
+
+Real-time index queries are fresh but heavy per request. Pre-computed, cached feeds open instantly, but active users can exhaust them, and the cached profiles can go stale. The hybrid serves the cached feed first, then falls back to Elasticsearch when the cache runs low, and triggers a refresh when a few profiles remain so the stack seems endless. The hybrid keeps latency low throughout a session.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · A cached feed contains a profile that moved away or changed interests. How do you handle stale feeds?</summary>
+
+Use a strict TTL under an hour and recompute with a background job on a schedule. Pre-compute only for truly active users. Also refresh in the background when the user changes filters or moves significantly, so the new feed is ready when they start swiping. Keep these parameters tunable, so operators can adjust them without changing the system's logic.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · How do you avoid re-showing profiles the user already swiped on?</summary>
+
+Filter the feed against the swipe database using a contains check, which is efficient when swipes are partitioned by `swiping_user_id`. If you re-keyed swipes by user pair for match detection, "everyone A swiped on" is no longer one partition, so keep a second table keyed by swiping user for this read. Two problems follow. Replicas may lag, so recent swipes can be missed, and large histories make the check slow. The fix for lag is a client-side cache of the K most recent swipes, which works because the user is assumed to use one device. The client also filters newly fetched feeds.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · The user has a very large swipe history. When would you use a Bloom filter, and what are its trade-offs?</summary>
+
+For users with swipe histories too large for a cache or contains check, store a **Bloom filter** of swiped IDs. It may report a false positive, so you might hide a profile the user never swiped on. It never produces a false negative, so a swiped profile is never shown again. The cost is managing it. It must be updated, and rebuilding it from swipe data after a cache outage is expensive at scale. It is somewhat over-engineered but valid.
+
+</details>
 
 ## 📚 Related Concepts
 

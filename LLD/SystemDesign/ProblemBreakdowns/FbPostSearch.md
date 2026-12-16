@@ -15,9 +15,23 @@
 
 ## 🧒 Layman's Explanation
 
-Imagine a giant library where trillions of notes are pinned to the walls, and someone asks: "Show me every note that mentions *Taylor*." Reading every single note to check (the naive `SELECT ... LIKE '%Taylor%'` scan) would take forever. Instead, the librarian keeps a **card catalog**: one card per word, and on the back of each card is the list of every note that contains that word. Looking up "Taylor" is now instant — you just read that one card. That card catalog is an **inverted index**, and Facebook post search builds exactly this, but in fast memory (Redis) instead of on paper.
+Imagine a library with trillions of notes pinned to the walls, and someone asks for every note mentioning "Taylor". Reading every note (a `LIKE` scan) takes forever. So the librarian keeps a **card catalog** with one card per word, and each card lists every note containing that word (an **inverted index**, kept in fast Redis memory). There are two catalogs per word, one newest-first and one most-liked-first. Common searches are kept by the front door (**cache** and **CDN**), and rarely used cards go to a cheap archive (**blob storage**).
 
-There's a twist: the library keeps *two* catalogs for every word. One orders the notes newest-first (sort by recency), the other orders them by how many "likes" they have (sort by popularity), so you can answer either kind of question without re-reading everything. And because a wildly popular word like "Taylor" would have a card too long to carry, the librarians trim the lists to a manageable length, keep stacks of the most common searches right by the front door (a **cache** + **CDN**), and file rarely-touched cards away in a cheap back-room archive (**blob storage**).
+```mermaid
+flowchart LR
+    A["Visitor asks about a word<br/>(search query)"] --> B["Front door stack of common answers<br/>(CDN and search cache)"]
+    B --> C["Card for the word<br/>(inverted index in Redis)"]
+    C --> D["Newest-first list<br/>(creation index)"]
+    C --> E["Most-liked-first list<br/>(likes index)"]
+    C --> F["Back-room archive of rare cards<br/>(blob storage)"]
+
+    style A fill:#f3e5f5
+    style B fill:#FFE4B5
+    style C fill:#e1f5ff
+    style D fill:#e1f5ff
+    style E fill:#e1f5ff
+    style F fill:#90EE90
+```
 
 ## 🎯 Understanding the Problem
 
@@ -404,6 +418,109 @@ Answer the question below to find your gaps.
 - **De-scoped personalization + a 1-minute staleness SLA make caching very effective.** A distributed search cache with a sub-1-minute TTL, plus a CDN with `cache-control` headers, cut read latency to tens of milliseconds and shield the index from duplicate queries.
 - **Tame the write volume with batching, milestones, and a two-stage read.** Buffer ingestion through Kafka and shard indexes by keyword; batch likes over a window and only write at milestones (powers of 2/10) so the index is *approximately* ordered, then re-rank the top N×2 with fresh counts from the Like Service for a precise result.
 - **Constrain storage aggressively.** Cap each inverted index to ~1k–10k items, and tier rarely-searched keyword indexes out of Redis into cold blob storage (S3/R2), falling back to it only on a Redis miss.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 📐 Requirements and Estimates
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the requirements, and why does the "no search engine" constraint matter?</summary>
+
+Functional: create and like posts, search by keyword, and sort results by recency or like count. Non-functional: median queries under **500ms**, new posts searchable within **1 minute**, all posts discoverable (older ones may be slower) and high availability. The interviewer disallows Elasticsearch or built-in full-text indexes to test whether you understand data layout and indexing fundamentals. Personalization, privacy, fuzzy matching and ranking are out of scope, and dropping personalization makes caching far more effective.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Estimate the read and write load and the storage. What does it tell you?</summary>
+
+With 1B users, 1 post per day on average and 10 likes per day, using 100k seconds per day: **10k posts per second, 100k likes per second and 10k searches per second**. The system is write-heavy, and likes outnumber posts. Storage is 1B posts per day * 365 * 10 years = 3.6T posts, at 1KB each is **3.6PB**. That forces you to constrain what the search index holds.
+
+</details>
+
+### 🔎 Index Design
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Why not <code>SELECT ... LIKE '%keyword%'</code> on a sharded database?</summary>
+
+It checks every post at query time. Sharding over M nodes only cuts the work from N posts to N/M per node, which is still dramatically too slow at petabyte scale. It is a dead end. The right structure is an **inverted index**, which maps each keyword to the posts that contain it, so a search is a single key lookup.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Describe the inverted index design and its main risks.</summary>
+
+The Ingestion Service tokenizes each post into keywords and appends the post ID to a **Redis list per keyword**, so lookups are served from memory. Risks: durability, since Redis is in memory, which can be handled with a durable option like MemoryDB. Lists for common keywords grow huge. And a post with 10-1,000 keywords means many writes per post.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · How do you support sorting by recency or by likes without sorting at request time?</summary>
+
+Sorting at request time means fetching all post IDs, looking up each timestamp or like count, and sorting. For a word like "Taylor" with tens of millions of results that means payloads of hundreds of megabytes and tens of millions of lookups. Keep **two indexes per keyword**. The creation index is a Redis list that is only appended to and read from the end. The likes index is a **Redis sorted set** scored by like count. This doubles index storage in exchange for a large query speedup, and every like must update scores.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Staff</strong> · How do you answer a phrase query such as "Taylor Swift"?</summary>
+
+First option: intersect the post ID lists for "Taylor" and "Swift", fetch the contents and filter to the true phrase, which rules out text like "My friend Taylor made a swift exit". With millions of posts per word, moving and intersecting those sets is hard to do inside 500ms. Second option: index **bigrams** (shingles), so "Taylor Swift" is its own key. That makes indexes much bigger, since bigrams are far more unique, going from perhaps 10m keys to 100m+. A remedy is to index only likely-searched bigrams, found with a count-min sketch, and fall back to intersection.
+
+</details>
+
+### ⚡ Read and Write Scale
+
+<details>
+<summary><strong>Q7 · Senior</strong> · How do you serve 10k searches per second, with bursts above that?</summary>
+
+Use caching, because there is no personalization (same query, same results) and a 1 minute freshness allowance. Put a distributed cache next to the search service storing results per query, with a **TTL under 1 minute** so cached results cannot hide new posts for longer than the freshness SLA. Add a CDN using `cache-control` headers, so a hit returns in tens of milliseconds instead of hundreds through the gateway, search service and cache.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Ingestion through Kafka takes up to 20 seconds, the search cache TTL is 55 seconds and the CDN also caches. Does a new post meet the 1-minute searchability SLA?</summary>
+
+No. The delays **add up**. In the worst case the post reaches the index after 20 seconds, just after a result was cached, and that stale result is served for another 55 seconds, which is already past a minute before the CDN adds its own TTL. Treat 1 minute as a budget shared by ingestion lag, the search cache TTL and the CDN TTL, for example about 20 seconds each. Shorter TTLs lower the hit rate, so measure ingestion lag under burst load before deciding how much of the budget caching can have.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · How do you absorb the high post-creation write volume?</summary>
+
+A post with 100 words causes 100+ index writes, and a burst can overwhelm ingestion and even lose posts. Put a log such as **Kafka** in front, so creation requests fan out to many ingestion instances and bursts are buffered. Scale ingestion by partitioning requests, and **shard the index by keyword** so writes spread over many Redis instances.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · Likes are 100k per second. How do you cut the index write volume?</summary>
+
+Writing every like updates many sorted-set scores. **Batch** likes per post over about 30 seconds in a batcher service, so 500 likes become one increment of 500. That helps viral posts, but a post with 1 like per minute gets no benefit and the batcher only adds overhead. The stronger option is to write only at **milestones** such as powers of 2 or 10, so 1,000 likes cost about 10 writes.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · Milestone writes make the like count stale. How do you still return correctly ordered results?</summary>
+
+The index is inherently stale, but its **ordering is approximately correct**, since a post with 10k likes still outranks one with 0 or 1. Use a two-stage design. To return N posts, take the top N*2 from the likes index, ask the **Like Service** for each fresh count and sort on those. Storage is approximate but the final result is precise. The costs are more engineering effort and changed semantics for the stored value, so name it something like `approxLikes`.
+
+</details>
+
+### 💾 Storage
+
+<details>
+<summary><strong>Q12 · Senior</strong> · 3.6PB of posts is too much to index in memory. How do you shrink it?</summary>
+
+Users care about a tiny slice. First, **cap the in-memory part of every inverted index** at 1k-10k items, since nobody pages through all 10M posts containing "Mark", which saves orders of magnitude. Simply dropping the tail would break the requirement that every post stays discoverable, so spill the older entries to cheaper storage instead of deleting them. Second, a batch job uses search analytics to find keywords not searched in the past month and moves their indexes from Redis to **blob storage** such as S3 or R2. A query tries Redis first and falls back to blob storage with a small latency penalty. This matches the requirement that old or unpopular posts may take longer.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · The inverted index lives in Redis memory. A shard holding thousands of keywords is lost. How do you recover, and what do you design for up front?</summary>
+
+The index is **derived data**: posts are the source of truth, so it can always be rebuilt by re-tokenizing posts. Up front, either use a durable Redis-compatible store such as MemoryDB, or run replicas with persistence so a failover loses little. For a full rebuild, replay recent post events from Kafka if retention covers them, and backfill older keywords from the post store in a batch job, starting with the most searched keywords. Cold keywords already in blob storage are unaffected. While the shard rebuilds, searches on its keywords return partial results, which an available-over-consistent design can accept for a short window. Name that trade-off to the interviewer.
+
+</details>
 
 ## 📚 Related Concepts
 

@@ -14,9 +14,22 @@
 
 ## 🧒 Layman's Explanation
 
-Imagine you're keeping a weather journal, writing down the temperature every 10 seconds. A normal database is like a filing cabinet where, to add a reading, you find the right folder, pull it out, edit it, and put it back — slow when you're doing it thousands of times a second. A time-series database instead treats your journal like a notebook you only ever **add to the bottom of** (append-only storage): no flipping around, just keep writing at the end.
+Imagine keeping a weather journal where you note the temperature every 10 seconds. A normal database is a filing cabinet: to add a reading you find the folder, pull it out, edit it and put it back, which is painfully slow thousands of times a second. A time-series database treats the journal as a notebook you only ever add to at the bottom (**append-only storage**). To save paper you write only how much each reading changed from the last one (**delta encoding**). You start a fresh page each day (**time-based partitions**), so finding yesterday afternoon means opening one page, and tearing out old pages deletes old data. Small tab stickers mark what you search by, like the room (**tags**), but you never make a sticker for every visitor's name, or you drown in stickers (the **cardinality problem**).
 
-To save paper, instead of writing "45.2, 45.3, 45.1" in full, you note only how much each reading **changed** from the last one — "+0.1, -0.2" (delta encoding). Because you take readings on a perfectly regular schedule, you barely need to write the times down at all. You start a **fresh page each day** (time-based partitioning), so finding "yesterday afternoon" means grabbing one page instead of skimming the whole book — and throwing away old data is just tearing out old pages. Finally, you put little **tab stickers** on things you'll want to search by, like which room the reading came from (tags) — but you'd never put a sticker on something with millions of unique values (like every visitor's name), or you'd drown in stickers (the cardinality problem).
+```mermaid
+flowchart LR
+  A["Temperature readings<br/>(metric data points)"] --> B["Notebook, add at the bottom only<br/>(append-only storage)"]
+  B --> C["Write only the change<br/>(delta encoding)"]
+  B --> D["Fresh page each day<br/>(time-based partitions)"]
+  D --> E["Tab stickers for rooms<br/>(tags)"]
+  style A fill:#f3e5f5
+  style B fill:#FFE4B5
+  style C fill:#90EE90
+  style D fill:#e1f5ff
+  style E fill:#FFB6C1
+```
+
+## 🧭 Why Time-Series Data Needs Its Own Engine
 
 Watch the author walk through the problem step-by-step
 
@@ -500,6 +513,107 @@ Answer the question below to find your gaps.
 - **Cardinality is the cliff.** A time-series DB keeps an in-memory index of every unique tag combination; high-cardinality tags (user_id, request_id) blow up memory and slow queries — store those as fields, not tags.
 - **Downsampling is both a storage technique and an interview move.** Rolling old data to coarser resolution (min/max/sum/count) slashes read cost, and proactively negotiating retention/resolution signals staff+ thinking.
 - **Don't reach for a TSDB reflexively.** When your data violates the assumptions (low cardinality, regular intervals, small deltas), a general-purpose store like Postgres or DynamoDB is often the better fit — stretch it until you hit a true bottleneck.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧭 Why and When to Use One
+
+<details>
+<summary><strong>Q1 · Senior</strong> · You're designing monitoring for 100,000 servers, each sending 5 metrics every 10 seconds. Why not just use Postgres?</summary>
+
+That's 50,000 writes per second, or about **4.3 billion points per day** and roughly 30 billion rows per week. Postgres struggles because every extra index slows writes, a single instance can't absorb 50,000 writes a second with bursts, and a plain row stores the host and metric name repeatedly, costing 50 to 100 bytes per point when the real data (a timestamp and a float) is 16 bytes. A time-series database avoids this with append-only writes, compression, time partitioning and series-oriented storage, and is claimed to be 10 to 100 times better for this workload.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Staff</strong> · Does "I have time-series data" mean you should pick a time-series database? Give an example where it hurts.</summary>
+
+No. A TSDB exploits assumptions about the data: low-cardinality tags, regular intervals and small deltas. The Top-K problem is the example where it makes things harder, because you must sort and aggregate across a huge number of series, which most TSDBs aren't built for. The advice is to stretch a general-purpose store like Postgres or DynamoDB and move to a TSDB only when you hit a bottleneck you can't solve another way. When the assumptions are violated, a TSDB can be worse than a general-purpose database.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Why is append-only storage good for write-heavy workloads?</summary>
+
+An in-place update means finding the row, reading it, changing it and writing it back, which is **random I/O**. Spinning disks manage only 100 to 200 such operations a second, and even SSDs do better with sequential access. Appending to the end of a file is sequential, so SSDs can do hundreds of thousands of writes per second and spinning disks tens of thousands. The cost is that you must organize data for reads separately, which is what LSM trees do.
+
+</details>
+
+### ⚙️ Storage Engine Mechanics
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Explain how an LSM tree handles writes and what it costs you.</summary>
+
+Writes go into a sorted in-memory **memtable**. When it fills, it is flushed to disk as an immutable sorted **SSTable** with one sequential write, and background **compaction** merges small SSTables into larger ones and removes duplicates and tombstones. Writes never block on reads, which gives sustained high throughput. The trade-offs are slower reads, since several SSTables may need checking, and **write amplification**, because data is rewritten during compaction.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · A time-series node crashes just after acknowledging a write. How is that write not lost?</summary>
+
+A typical engine writes each point first to a **write-ahead log** for durability and also to the in-memory buffer (the memtable). If the node crashes before the buffer is flushed to disk as an immutable compressed file, it recovers the buffered data by replaying the WAL. This is the same pattern as an LSM tree's write path.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · How do time-series databases compress timestamps and float values so well?</summary>
+
+Adjacent values are similar, so they store differences. Timestamps use **delta-of-delta** encoding: a regular 10-second cadence gives deltas of 10 and delta-of-deltas of 0, so millions of timestamps cost almost nothing (Gorilla reports about 1 bit each). Floats use **XOR** compression: XOR of two similar floats has mostly zero bits, so you store only the meaningful bits, about 1.37 bytes per value on average versus 8 for a raw double. Variable-length integers make small deltas cost only one or two bytes. Don't memorize the numbers, but know the idea.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · What does time-based partitioning buy you, and why is retention "trivial"?</summary>
+
+Writes are **localized** because all new data goes to the current time partition. Reads are efficient because a query for the last hour touches only the relevant partitions and skips last month. Retention becomes dropping old partitions or files instead of running a huge `DELETE` over a massive table. The partitions need not be on different machines, but they can be when you need to scale. TimescaleDB calls them chunks.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · How do Bloom filters speed up reads, and what do they cost?</summary>
+
+Each SSTable keeps a **Bloom filter** of its keys. Before reading a file for a series, the database checks the filter: "not here" means skip the file with certainty and no disk I/O, while "maybe here" means check it. False positives happen but false negatives never do. About 10 bits per key gives roughly a 1% false positive rate, which can turn dozens of disk reads into one or two. The cost is memory for the filters and the occasional wasted read.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · The interviewer says to store 10-second samples for a year. How do you respond?</summary>
+
+Negotiate: anticipate the problem, explain it, and offer an alternative. Propose full resolution for a short window and **downsampling** beyond it, for example full resolution for 24 hours, 1-minute averages for 7 days, 5-minute averages for 30 days and 1-hour averages for a year. A day is 8,640 raw points but only 288 at 5 minutes and 24 at one hour. Store min, max, sum and count in the rollups so most queries never touch raw data. The cost is lost precision for old data and extra background computation and storage for the rollups.
+
+</details>
+
+### 🔎 Queries, Modeling and Limits
+
+<details>
+<summary><strong>Q10 · Mid</strong> · What is the difference between a tag and a field, and why does it matter?</summary>
+
+**Tags** are indexed metadata you filter by (host, region, service), so tag queries are fast. **Fields** are the measured values and are not indexed. Putting a filter dimension in a field makes queries slow, while putting a high-cardinality value in a tag causes the cardinality explosion. Use tags for low-cardinality filters, fields for the data itself.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · Walk me through how the database answers "average CPU for prod servers in us-west over the last hour".</summary>
+
+First it picks the partitions overlapping the time range. Then it looks up `region=us-west` and `env=prod` in the in-memory **tag index** (an inverted index) and intersects the series sets. It uses the file index to find each series' blocks, reads only those blocks plus the memory buffer for recent data, applies the time filter, and computes the mean in a streaming fashion. For example, it may read only 2 of 4 blocks because each series is stored together, whereas Postgres would fetch scattered rows.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · An engineer adds <code>user_id</code> as a tag with 10 million users. What happens and what do you do?</summary>
+
+**Cardinality** explodes. A series exists for every unique tag combination, so 1,000 hosts and 50 metrics is 50,000 series, but adding 10 million users makes up to about 500 billion potential series. The engine keeps an in-memory index of all series, so memory runs out and queries slow down. Store user_id as a field instead, which means you can write it but not filter by it cheaply, or keep per-user analysis in a different system better suited to it.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · Walk me through the end-to-end storage design for the 100,000-server metrics system, and why each piece is there.</summary>
+
+Points land in a **WAL** and an in-memory buffer, then flush as immutable compressed files in a time-partitioned layout (LSM-style, with background compaction). Timestamps use delta-of-delta and values use XOR compression, which attacks the 50 to 100 bytes per row problem. Blocks are grouped by series with a file index, a tag index finds series and block metadata allows pruning, and Bloom filters skip files. Rollups handle old data and dropping partitions handles retention. The design relies on low-cardinality tags and regular data, so I'd state those assumptions out loud.
+
+</details>
 
 ## 📚 Related Concepts
 

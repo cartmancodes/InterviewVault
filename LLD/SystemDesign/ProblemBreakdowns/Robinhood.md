@@ -18,9 +18,23 @@ Practice with guided hints and real-time feedback
 
 ## 🧒 Layman's Explanation
 
-Imagine you want to buy something at a giant auction house, but you're not allowed on the trading floor yourself. Instead, you hire a **broker** who stands on the floor for you. You tell the broker "buy 10 shares of META at this price," and they walk your order to the floor, hand it over, and come back to tell you the ticket number. That broker is Robinhood — it never *is* the auction, it just talks to the auction on your behalf.
+Robinhood is a **broker** at a giant auction house. You are not allowed on the floor, so you hand your order to the broker. The broker writes it in a **ledger** first, then walks it to the auction floor, so a trip on the way never loses your trade. Many customers want the scoreboard prices too. Instead of everyone phoning the auction house, one **listener** on the floor shouts changes into a **loudspeaker**, and everyone hears them at once.
 
-Two things are happening at once. First, a giant scoreboard shows constantly-changing prices, and thousands of customers want to watch it. Rather than have every customer phone the auction house separately (wasteful and slow), the broker keeps *one* person listening to the floor and shouting price changes down a loudspeaker so everyone hears them at the same instant — that's **Server-Sent Events plus Redis pub/sub**. Second, when you place an order, the broker writes it in their own ledger *before* walking it to the floor, so that if they trip on the way, they still know they owe you a trade — that's the **write-first, then-submit** ordering workflow that keeps everything consistent even when something fails.
+```mermaid
+flowchart LR
+  A["You<br/>(client app)"] --> B["Broker<br/>(order service)"]
+  B --> C["Ledger<br/>(order database)"]
+  B --> D["Auction floor<br/>(exchange)"]
+  D --> E["One listener<br/>(price processor)"]
+  E --> F["Loudspeaker<br/>(Redis pub/sub plus SSE)"]
+  F --> A
+  style A fill:#FFE4B5
+  style B fill:#e1f5ff
+  style C fill:#f3e5f5
+  style D fill:#FFE4B5
+  style E fill:#e1f5ff
+  style F fill:#90EE90
+```
 
 ## 🎯 Understanding the Problem
 
@@ -396,6 +410,112 @@ Answer the question below to find your gaps.
 - **Orders go through a gateway, not a queue** — a queued dispatcher can violate the tight order SLA during traffic spikes before it autoscales, so orders flow from the order service through a NAT/elastic-IP gateway so the exchange sees a small set of IPs.
 - **Consistency comes from write-first ordering** — the order is stored as `pending` *before* it hits the exchange, so a crash never loses an outstanding order. A background clean-up job reconciles stuck `pending` / `pending_cancel` orders via the exchange's `clientOrderId`.
 - **A separate key-value store maps `externalOrderId -> (orderId, userId)`** — because the order DB is partitioned by `userId`, the trade processor needs this index to look up which order a trade belongs to and update it.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧭 Requirements and Scope
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Robinhood is a brokerage, not an exchange. What does that change about the design?</summary>
+
+We are not matching orders. We **proxy** an external exchange that places and cancels orders synchronously over request/response and pushes a trade feed. So the hard problems are streaming prices out to many users and dispatching orders in, while keeping the number of exchange connections small, because exchange feeds and client connections are expensive.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is the difference between a market order and a limit order, and why does the API send <code>priceInCents</code>?</summary>
+
+A **market order** buys or sells immediately at the current price and only specifies a number of shares. A **limit order** specifies a target price and can sit on the exchange until it fills or the user cancels it. The API uses integer cents, not a decimal price, to avoid floating point errors, which matter most in a financial system.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Estimate the order load from the stated scale, and which requirement is the real difficulty?</summary>
+
+20M daily active users at 5 trades a day is about 100M trades a day, roughly 1,200 per second on average, with sharp bursts at market events. The scale alone is manageable. The difficulty is the combination of strong consistency for orders, under 200ms latency for prices and orders, and few exchange connections.
+
+</details>
+
+### 📡 Live Prices
+
+<details>
+<summary><strong>Q4 · Mid</strong> · How would you deliver live prices to clients? Compare polling the exchange, polling a cache, and SSE.</summary>
+
+Polling the exchange makes thousands of identical calls (5000 clients means 5000 calls for the same price) and cannot hit 200ms. Polling an internal cache fixes the exchange load, but clients still poll when nothing changed, and the polling interval is the worst-case delay. **SSE** keeps a one-way connection open over HTTP and pushes changes instantly. It beats WebSockets here because the client never sends data. The cost is sticky sessions and reconnect handling.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Many symbol service servers each hold SSE connections. How does a price change reach exactly the servers whose users care?</summary>
+
+Use **Redis pub/sub** with one channel per symbol. Each server keeps a `Symbol -> Set<userId>` map and subscribes to a symbol's channel only while it has at least one user for it. The price processor publishes each update once, every subscribed server receives it, and each fans it out to its own users over SSE. When the last user leaves a symbol, the server unsubscribes. This spreads load evenly and regulates itself.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · A client's SSE connection drops, or a user closes the app. What must the system handle?</summary>
+
+Heartbeats detect the dead connection. The server then removes that user from every symbol set and unsubscribes from channels that have no users left. On reconnect, the client calls `/subscribe` again and gets an initial list of prices from the cache, then continues with live pushes. The load balancer needs **sticky sessions** so a user stays on the server holding their connection.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · A few symbols produce a flood of price updates and overwhelm clients. What would you do?</summary>
+
+There is no single right answer here. A reasonable approach is to **throttle or coalesce** updates per symbol before fan-out, so a client gets the latest price at a bounded rate instead of every tick. The trade-off is freshness against client and bandwidth load. Say that out loud, and confirm with the interviewer what update rate users really need.
+
+</details>
+
+### 🧾 Orders and Consistency
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Why not put a queue and a dispatch service between the order service and the exchange?</summary>
+
+A queue does protect the dispatcher and gives a metric to autoscale on. But during a burst, orders wait in the queue until the dispatcher scales up, which can break the 200ms order target. That hurts most when a user wants to buy or cancel quickly. The chosen design sends orders straight from the order service through a **NAT gateway** with a small set of elastic IPs, so the exchange sees few addresses. The trade-off is that the order service must be efficient for both clients and the exchange, and scaled sensitively or over-provisioned for spikes.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · The order database is partitioned by <code>userId</code>. How does the trade processor find the order a trade belongs to?</summary>
+
+Partitioning by `userId` makes a user's reads and writes hit one node, but a trade only carries the exchange's `externalOrderId`. So a separate key-value store (for example RocksDB) maps `externalOrderId` to `(orderId, userId)`. The order service fills it after the synchronous exchange submission. The trade processor looks up the key, goes to the right shard, and updates the order. A miss means the trade is not ours.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · Walk me through creating an order. Why is the order stored before it goes to the exchange?</summary>
+
+1. Store the order as `pending`.
+2. Submit it to the exchange and get `externalOrderId` back.
+3. Write the key-value mapping and mark the order `submitted`.
+4. Respond to the client.
+
+Storing first matters because if we submitted first and then crashed, an order would be live on the exchange with no record on our side. A failed store means we stop and return an error. A failed exchange call means we mark it `failed`.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · The service crashes right after the exchange accepted the order but before the database update. How do you recover?</summary>
+
+The order is stuck as `pending`. A background **clean-up job** scans old pending orders and asks the exchange whether each one went through, using the `clientOrderId` we sent with the submission. If it did, it records the `externalOrderId`. If not, it marks the order `failed`. A timeout on the exchange call is ambiguous in the same way, so leave that order `pending` for the job rather than marking it `failed` straight away. This only works because the intent was recorded first and the exchange lets us look an order up by our own id.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · How does cancellation stay consistent, and what states can an order be stuck in?</summary>
+
+Set the status to `pending_cancel` first, call the exchange to cancel, then record `cancelled`. If the exchange call or the final write fails, the order stays in `pending_cancel`, and the clean-up job rechecks it. If the exchange already cancelled it, the job just updates the status. Writing the intent first is what makes every failure recoverable.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · The exchange charges per client connection. Which levers keep exchange traffic low, and what does each cost?</summary>
+
+For prices, one price processor listens to the exchange, writes the cache and publishes to Redis, so thousands of users cost one feed. For orders, the NAT gateway makes all traffic appear from a few IPs, and batching orders into single requests is another option. The costs are that the processor is a critical component to keep highly available, and the order service carries more logic and must be scaled or over-provisioned for bursts.
+
+</details>
 
 ## 📚 Related Concepts
 

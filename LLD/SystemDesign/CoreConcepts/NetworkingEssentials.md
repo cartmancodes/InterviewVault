@@ -30,11 +30,22 @@ To do this, we'll start with the fundamentals of how networks operate, then exam
 
 ## 🧒 Layman's Explanation
 
-Think of sending a package across the country. You never drive it yourself — you hand it to a postal system organized in layers, so you never worry about the details below you. You write down a name and street address (a **domain name**), and a lookup service turns that into exact coordinates (**DNS** turning `hellointerview.com` into an IP address). The delivery network then figures out which trucks, planes, and sorting centers move your box toward that address (**IP routing**) — nobody promises a specific truck makes it, just best-effort delivery.
+Think of sending a package across the country. You hand it to a postal system built in layers, so you never worry about the details below you. You write a name and street address (a **domain name**), and a lookup service turns it into exact coordinates (**DNS** returning an **IP address**). **TCP** is certified mail with tracking: every handoff is acknowledged and anything lost is re-sent. **UDP** is tossing postcards out the window: fast and cheap, but some blow away and nobody retries. When one clerk cannot handle all the mail, a **front desk** (a **load balancer**) sends each visitor to a free clerk, and quietly stops sending work to any clerk who has gone home sick (a failed **health check**).
 
-How you send it is a tradeoff. **TCP** is like certified mail with tracking: every handoff is acknowledged, anything lost is re-sent, and pages arrive in order — reliable, but with paperwork overhead. **UDP** is like tossing postcards out the window: blazing fast and cheap, but some blow away and you never retry — perfect for a live phone call where one dropped word doesn't matter. On top of that, the **application protocols** are the kinds of correspondence: a letter-and-reply (HTTP request/response), a subscription that keeps mailing you updates (SSE), or an open phone line where both sides talk at once (WebSockets).
-
-Finally, when one clerk can't handle all the mail, you put a **front desk** (a **load balancer**) that routes each visitor to whichever clerk is free — and quietly stops sending work to any clerk who has gone home sick (**health checks**). That is networking for system design in a nutshell.
+```mermaid
+flowchart LR
+    N["Name and street address<br/>(domain name)"] --> L["Lookup service<br/>(DNS)"]
+    L --> F["Front desk<br/>(load balancer)"]
+    M["Certified mail or postcard<br/>(TCP or UDP)"] --> F
+    F -->|"free clerk"| C1["Clerk A<br/>(healthy server)"]
+    F -.->|"skips the sick clerk"| C2["Clerk B, gone home<br/>(failed health check)"]
+    style N fill:#f3e5f5
+    style L fill:#FFE4B5
+    style M fill:#FFE4B5
+    style F fill:#e1f5ff
+    style C1 fill:#90EE90
+    style C2 fill:#FFB6C1
+```
 
 ## 🎯 Networking 101
 
@@ -803,6 +814,158 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 - **Load balancing scales horizontally**: choose client-side load balancing for controllable internal clients (or DNS-style slow updates), L4 for persistent connections like WebSockets, and L7 for content-aware HTTP routing — with health checks enabling automatic failover.
 - **Physics sets the floor on latency**: geographic distance is unavoidable (New York↔London is ~56ms just from signal propagation), so push data close to users with CDNs and regional partitioning.
 - **Design for failure**: never assume the network is reliable — use timeouts, retries with exponential backoff and jitter, idempotency keys to make retries safe, and circuit breakers to stop cascading failures.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧱 Layers, TCP and UDP
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Walk me through what happens when a browser loads a page over HTTP, and where the latency comes from.</summary>
+
+**DNS** resolves the domain to an IP address. Then the client opens a **TCP connection** with a three-way handshake (SYN, SYN-ACK, ACK), sends the HTTP request, the server processes it and responds, and the connection is torn down with a four-way FIN/ACK exchange. Server processing is usually the only latency most engineers control, but every extra packet exchange adds latency, and the higher in the stack you go the more processing there is. The connection is also **state** both sides must keep. Without HTTP keep-alive or HTTP/2 multiplexing you repeat the setup for every request, which matters for persistent-connection designs.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · TCP or UDP: which do you default to, and when do you pick UDP?</summary>
+
+Default to **TCP**: it gives reliable, ordered delivery with flow control and congestion control, and interviewers assume it. Pick **UDP** when low latency matters more than reliability and occasional loss is acceptable: live video, online gaming, VoIP, DNS lookups, or high-volume telemetry. For a VoIP call, dropping a packet causes a small hiccup, which is better than retransmitting and clogging the network with ACKs. UDP is connectionless with no delivery, ordering or duplicate guarantees. Many apps use both, such as TCP/HTTP for signaling and auth with UDP/WebRTC for the media.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · You want to stream a flood of hearts and reactions for a live video feature using UDP. What is the catch?</summary>
+
+Browsers do not have widespread UDP support outside of **WebRTC**, so a pure UDP design leaves browser users out. A good compromise is a split: app users get a real-time UDP stream of reactions, while browser users get a slower, batched HTTP stream spread out over time in the UI. Always say what the fallback is for clients that cannot speak your protocol.
+
+</details>
+
+### 🔌 Application Protocols
+
+<details>
+<summary><strong>Q4 · Mid</strong> · How do you turn operations like <code>updateUser</code> and <code>startGame</code> into REST?</summary>
+
+REST models **resources**, not operations. `updateUser` becomes `PUT /users/{id}`, and `startGame` can become `PATCH /games` with `{ "status": "started" }`. Create with `POST /users` (the server assigns the ID), and nest relationships like `GET /users/{id}/posts`. Your core entities usually map directly to resources. REST is the default for interviews because it is well understood, though JSON is inefficient and REST is not the most performant option for very high-throughput services.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · HTTPS encrypts the traffic. Can you trust the user ID in the request body?</summary>
+
+No. HTTPS protects contents in transit from eavesdropping and man-in-the-middle attacks, but it does not guarantee the request was generated by your client. If an attacker changes the user ID in the body and you use it for a database call, they can read arbitrary user data. Validate on the server and do not ask for anything you cannot trust, for example by deriving identity from the authenticated session.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · When do you bring up GraphQL, and when is it just in the way?</summary>
+
+GraphQL solves **under-fetching** (many round trips, such as 1 call for users and 10 for their details) and **over-fetching** (huge responses that guard against future needs), without building new APIs for every page. It suits complex clients and multiple teams iterating quickly on overlapping data. In an interview the requirements are fixed, and interviewers want to see query-pattern optimization, so GraphQL is frequently in the way. Raise it when the problem stresses flexibility or deliberately uncertain requirements, and note that executing queries can add backend latency and complexity.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Why not use gRPC for everything, and where do you use it?</summary>
+
+gRPC uses HTTP/2 and Protocol Buffers, a binary encoding. For example, a user object that is 40 bytes as JSON can be 15 bytes in protobuf, with less CPU to parse. You get streaming, deadlines, client-side load balancing and compile-time type safety from generated stubs, and some benchmarks show up to 10x throughput. But tooling is less mature than JSON over HTTP, and browsers do not support gRPC, so it is a poor fit for public-facing APIs. Use **REST externally and gRPC for internal service-to-service calls**, especially when performance matters. Do not hyperoptimize the protocol before handling bigger bottlenecks.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Clients need live price updates on an auction. SSE or WebSockets?</summary>
+
+**SSE** if the server only needs to push. It is a spec on top of HTTP that streams many messages over time in one response, and it fits notifications such as auction prices. Known limits: servers, load balancers or proxies close long connections, so the `EventSource` automatically reconnects with the ID of the last message received, and the server must track and resend missed messages. Some misbehaving networks also batch SSE responses into one. Use **WebSockets** only when you need bidirectional, high-frequency communication. If SSE is enough, WebSockets are overkill.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · What does choosing WebSockets cost you at scale?</summary>
+
+WebSockets give a persistent, bidirectional channel with broad browser support, started with an HTTP upgrade. But every piece of infrastructure between client and server (firewalls, proxies, load balancers) must support them. They also create **stateful connections**, which need significant accommodation in the design, and the supporting infra can be expensive. They use no fixed application protocol, so you define the messages (JSON is common). Launching into WebSockets without justifying why they are needed is a good way to get a thumbs down.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · How does WebRTC establish a peer-to-peer connection, and when would you actually use it?</summary>
+
+Clients connect to a central **signaling server** to find peers, ask a **STUN** server for their public IP and port (NAT traversal, such as hole punching), share that information via the signaling server, then connect directly. Because most users are behind a NAT, the direct connection sometimes fails, so **TURN** relays traffic through a central server as a fallback. WebRTC uses UDP and is ideal for audio/video calling. For collaborative editors prefer WebSockets plus a central server (as in a typical Google Docs design), since you usually need a server to store the document anyway. A peer-to-peer alternative uses WebRTC with CRDTs.
+
+</details>
+
+### 📈 Load Balancing
+
+<details>
+<summary><strong>Q11 · Mid</strong> · Compare client-side load balancing with a dedicated load balancer.</summary>
+
+With **client-side** balancing, the client asks a registry for the server list and picks one itself, so there is no extra hop. Examples: the Redis Cluster client (hashes the key, uses local node info, and a wrong node replies `MOVED`), gRPC's built-in client-side balancing, and DNS returning a rotated list of IPs. It works when you have few clients you control or can tolerate slow updates. A **dedicated load balancer** adds a hop on each request but gives fast server-list updates and fine-grained routing control for clients you do not control.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · L4 or L7 load balancer? Which do you use for WebSockets, and which for path-based routing?</summary>
+
+**L4** works on TCP/UDP using IPs and ports without inspecting content. It is fast, keeps a persistent connection to the same server, and suits **WebSockets** and raw performance. **L7** understands HTTP, terminates connections and opens new ones to backends, and can route by URL, headers or cookies (for example API requests to one fleet and web pages to another, or sticky routing by cookie). It costs more CPU but is more flexible and suits HTTP traffic. Some L7 balancers support WebSockets, but L4 is generally better for them.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Senior</strong> · Which load-balancing algorithm do you pick, and how does the load balancer know a server is down?</summary>
+
+Round robin or random is usually fine for stateless apps, and a new server automatically starts receiving traffic. For long-lived SSE or WebSocket connections, use **least connections**, so one server does not slowly accumulate all active connections. Other options are least response time and IP hash (for session persistence). **Health checks** detect failures: a TCP check confirms the server accepts connections, and an L7 check makes an HTTP request and expects, for example, a 200 rather than a 500 or no response. Unhealthy servers are skipped until they recover.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · Isn't the load balancer itself a single point of failure? How do you scale it?</summary>
+
+Run **two load balancers**, in different data centers or regions, and use **DNS** to rotate between them. If one goes down, clients start trying the other. For throughput, load balancers come as hardware (F5 BIG-IP), software (HAProxy, NGINX, Envoy) or cloud (AWS ELB/ALB/NLB). Enterprise hardware load balancers can support hundreds of millions of requests per second, while software ones are more limited, so mention hardware if the load is huge. Scaling load balancers is rarely part of a software design interview.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Staff</strong> · Why does DNS-based load balancing react slowly to server changes, and when is that acceptable?</summary>
+
+DNS entries have a **TTL**, which lets far-flung resolvers cache entries for their own clients, so updates cannot propagate faster than the TTL. The time to notify clients scales with how many you have. That is fine when you have a large number of clients but can tolerate slow updates, or when you have few clients you control and can push updates to. When you need quick changes for clients you do not control, use a dedicated load balancer.
+
+</details>
+
+### 🌍 Latency and Failure Handling
+
+<details>
+<summary><strong>Q16 · Senior</strong> · Users in London are slow when your servers are in New York. What can you do, and what can't you fix?</summary>
+
+Physics sets a floor: light in fiber travels at roughly 200,000 km/s, and New York and London are roughly 5,600 km apart, so a round trip (about 11,200 km) has a theoretical minimum of about 56 ms before any processing, versus under 1 ms to a nearby server. You cannot beat that, so move data closer. Use a **CDN** of edge locations to cache cacheable content near users, **regional partitioning** to keep data and servers co-located by geography, and keep the data a query needs together and close to the user. The data locality principle applies: the closer data is to the computation, the faster it is.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Staff</strong> · How would you apply regional partitioning to a ride-hailing app like Uber?</summary>
+
+A rider in Miami never books a driver in New York, and within one city there are only a few thousand riders and drivers even if there are millions overall. So bundle nearby cities into regions (such as "Northeast US"), give each region its own database on servers in that geography, and co-locate the request-serving services with their database. Booking and status queries are answered by regional services against a local database, which is fast. The trade-off is that data for a different region is not locally available.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Mid</strong> · What is retry with exponential backoff, and why add jitter?</summary>
+
+Set a **timeout**, then retry failed requests, which handles transient failures. Retrying immediately can make an overloaded server worse, so wait a short time, then longer after each failure (**exponential backoff**). Add randomness (**jitter**) so clients do not all retry at the same moment, like a jackhammer. Retries need **idempotent APIs**. "Retry with exponential backoff" is the phrase interviewers look for, and seniors may be asked to elaborate on jitter.
+
+</details>
+
+<details>
+<summary><strong>Q19 · Senior</strong> · A payment request times out and the client retries. How do you avoid charging the user twice?</summary>
+
+Make the write idempotent with an **idempotency key**: a unique identifier for the request. The server checks whether it has already processed, or is processing, a request with that key and handles it only once. For a user who may buy one item per day, for example, the key can be made of the user ID and the current date. A friendly API waits for the in-flight request and returns the result to all requesters, while a less friendly one returns an error saying the request already exists. Both avoid a double charge.
+
+</details>
+
+<details>
+<summary><strong>Q20 · Staff</strong> · Your database goes down and clients keep retrying, so it cannot come back up. How do you prevent this cascade?</summary>
+
+Use a **circuit breaker**. It monitors failures calling a dependency. When failures pass a threshold the circuit **opens** and requests fail fast without making the call, which stops a thundering herd from pinning down a recovering instance. After a timeout it goes **half-open** and lets a test request through. If that succeeds the circuit closes, and if it fails the circuit opens again. Benefits are fail fast, reduced load, self-healing and system stability. Apply it to external APIs, database calls and service-to-service calls, and pair it with fallbacks.
+
+</details>
 
 ## 📚 Related Concepts
 

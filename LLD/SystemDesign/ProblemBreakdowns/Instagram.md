@@ -18,9 +18,26 @@ Practice with guided hints and real-time feedback
 
 ## 🧒 Layman's Explanation
 
-Imagine a giant neighborhood bulletin board where you only care about the flyers posted by friends you've chosen to follow. The naive way to read your board is to run to each friend's house, ask "posted anything new?", collect all their flyers, and sort them by date. That works when you follow a handful of people, but if you follow a thousand friends, you'd spend all day running around — this is **fan-out on read**.
+Imagine a neighborhood bulletin board where you only want flyers from friends you follow. Running to every friend's house to ask "anything new?" is slow when you follow a thousand people (**fan-out on read**). So when someone posts, a helper drops a copy of the flyer into each follower's **mailbox**, and your board is already full when you look (**fan-out on write**). A celebrity with millions of followers would need millions of mailboxes filled, so you visit their single house at read time instead. The photos sit in a **warehouse** (S3) with copies in **local lockers** (a CDN).
 
-A smarter approach: every time someone posts a flyer, a helper immediately walks to the mailbox of each of their followers and drops a copy in. Now when you check your board, everything is already waiting in your mailbox — one quick look (**fan-out on write**). The catch is a celebrity with millions of followers: their helper would have to fill millions of mailboxes for a single flyer. So Instagram uses a **hybrid** — regular people get copies pushed to mailboxes, but for celebrities you just run to their (single) house at read time and mix their latest flyers in. Meanwhile the actual photos and videos live in a warehouse (S3), and copies are kept in neighborhood lockers around the world (a CDN) so nobody waits for them to ship across the globe.
+```mermaid
+flowchart LR
+    A["Regular friend posts<br/>(post created)"] --> B["Helper fills mailboxes<br/>(feed fan-out service)"]
+    B --> C["Your mailbox<br/>(precomputed feed in Redis)"]
+    D["Celebrity posts<br/>(over 100,000 followers)"] --> E["Celebrity's single house<br/>(Posts table)"]
+    C --> F["Your bulletin board<br/>(merged feed)"]
+    E --> F
+    G["Photo warehouse<br/>(S3)"] --> H["Local lockers<br/>(CDN)"]
+
+    style A fill:#f3e5f5
+    style B fill:#FFE4B5
+    style C fill:#e1f5ff
+    style D fill:#FFB6C1
+    style E fill:#e1f5ff
+    style F fill:#90EE90
+    style G fill:#e1f5ff
+    style H fill:#FFE4B5
+```
 
 ## 🎯 Understanding the Problem
 
@@ -486,6 +503,116 @@ Answer the question below to find your gaps.
 - **Media needs its own pipeline.** Presigned URLs + S3 multipart (chunked) uploads handle large files (photos up to 8MB, videos up to 4GB); server-driven completion (S3 events) keeps metadata consistent.
 - **A CDN with dynamic media optimization is essential** for global, low-latency delivery — serve device- and network-appropriate variants (resolution, WebP, adaptive streaming) from edge locations instead of hitting S3 directly.
 - **Scale with the right primitives:** shard by user ID, index carefully (partition + sort keys), horizontally scale stateless services behind load balancers, and tier cold media/metadata down to cheaper storage (Glacier, S3) to control cost.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 📐 Requirements and Data Model
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the requirements and scale for an Instagram design?</summary>
+
+Functional: create posts with photos or videos and a caption, follow users, and see a chronological feed of posts from people you follow. Non-functional: availability over consistency (eventual consistency up to **2 minutes**), feed responses under **500ms**, instant media rendering and **500M DAU** with 100M posts per day. Likes, comments, search, stories and live are out of scope.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What are the core entities, and how do you key the tables?</summary>
+
+User, Post (one entity for photos and videos), Media (the bytes in S3) and Follow (one-directional). In DynamoDB, the Follow table uses `followerId` as partition key and `followedId` as sort key, to list who a user follows. The Post table uses `userId` as partition key and a composite of `createdAt` and `postId` as sort key, for chronological order and uniqueness. A GSI on Follow with `followedId` as partition key and `followerId` as sort key finds followers. Instagram itself uses PostgreSQL for post metadata, so SQL can scale to this.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Should the Post Service and the Follow Service share a database?</summary>
+
+It is a trade-off. Separate databases give isolation, independent scaling and technology freedom, but need distributed transactions or eventual consistency and add operations. A shared one gives simpler transactions and integrity, but tighter coupling and the risk that one service's queries hurt the other. Many production systems start shared and separate later. Here sharing is fine, since the domains are related. Note that separate services do not require separate databases: the Follow Service is split out because following happens less often than posting and viewing, so each service scales on its own while both use one store.
+
+</details>
+
+### 📰 Feed Generation
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Why does fan-out on read fail at 500M DAU?</summary>
+
+Following 1,000+ accounts means 1,000+ queries per feed. DynamoDB batches are limited to 100 items and 16MB, so 1,000 accounts needs at least 10 batch operations. Problems: **read amplification** on every refresh, **repeated work** since users share followees, and **unpredictable latency** depending on follow count. The numbers: 500M DAU refreshing 5 times a day is **2.5 billion feed generations per day**, peaking above 150,000 requests per second. You would either overprovision hugely or break the 500ms target.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · A cache in front of the Posts table seems easy. Why isn't it enough?</summary>
+
+You can key it as `feed:{user_id}:{cursor}` to a list of post IDs. But the cache must be massive to get a good hit rate at this scale, and misses still do the expensive fan-out reads over all followed users. It treats the symptom, not the cause, which is doing the work at read time, when users expect immediate results.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Walk me through fan-out on write, including the Redis data model.</summary>
+
+When a post is created, store its metadata and media as before, and put the `postId` on a **queue**. The Feed Fan-out Service reads the Follows table (using the GSI on `followedId`) and prepends the postId to each follower's feed. Each feed is a Redis **sorted set** at `feed:{user_id}`, with `postId` members scored by timestamp. A feed read becomes one fast Redis read. The cost is write amplification and extra storage.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · How do you turn the list of postIds into a full feed response?</summary>
+
+Three options. Fetch each post from DynamoDB, which adds a query per feed request. Cache full metadata in the feed, which is faster but uses more memory and causes consistency issues. Or a **hybrid**: feed IDs in a ZSET plus a short-lived post metadata cache in a Redis HASH. Read metadata from Redis, batch-fetch the misses from DynamoDB with `BatchGetItem` and update the cache. That balances performance and memory. If a caption changes, invalidate that post's cache entry.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Staff</strong> · How do you handle celebrities, and how do you pick the threshold?</summary>
+
+A post by an account with millions of followers triggers millions of Redis writes. Use a **hybrid**. Above a threshold such as **100,000 followers**, do not fan out. Just store the post in the Posts table. On a feed read, take the precomputed feed from Redis, query the Posts table for recent posts from the celebrities this user follows, merge chronologically and return. Tuning cuts both ways. Set the threshold too high and few accounts are skipped, so large accounts still cause heavy write amplification. Set it too low and many accounts are merged at read time, which slows feeds for too many users. Users who follow many celebrities get slower feeds, so set SLAs per segment and consider extra caching for celebrity posts.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · An interviewer asks what happens if your Redis feed store goes down.</summary>
+
+State it before being asked. Without persistence you could lose all feed data and degrade the service. Use **Redis Sentinel** for failover, **Redis Cluster** to shard across nodes and persistence with AOF or RDB snapshots to recover. Because a feed is a precomputed view over the Posts and Follows tables, the fallback is the slower fan-out on read.
+
+</details>
+
+### 🖼️ Media
+
+<details>
+<summary><strong>Q10 · Senior</strong> · How do you upload a 4GB video?</summary>
+
+One HTTP request is usually capped below 2GB, and big uploads are fragile. Call `POST /posts` to create the metadata with an upload status of `pending`, and return a **pre-signed URL**, valid for a limited time such as 1 hour. The client uses S3's **multipart upload** to send chunks straight to S3, and S3 reassembles them. The same approach is used in the Dropbox and YouTube breakdowns.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · Who marks the upload complete, the client or the server?</summary>
+
+A client PATCH is simple but less reliable, since you trust the client to report completion. The better choice is **server-driven**. Configure S3 event notifications to trigger a Lambda or background job on multipart completion, which writes the `object_key` and sets the status to `complete`. It is more complex but gives stronger consistency, and most production systems choose it.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · How do you make photos and videos render instantly worldwide?</summary>
+
+Serving directly from S3 is slow for distant users (for example Singapore versus us-east-1), expensive and sends the same huge file to every device. Put a **CDN** such as CloudFront in front so media is cached at the nearest edge. Better, run a media processing service on upload to create variants, such as different resolutions and WebP for images and multiple quality levels with adaptive streaming for video. The CDN serves the variant that fits the device and network. The cost is more storage and upload-pipeline latency. For viral content, warm caches ahead of time in regions where you predict high viewership.
+
+</details>
+
+### 📈 Capacity and Evolution
+
+<details>
+<summary><strong>Q13 · Senior</strong> · Estimate the storage you need.</summary>
+
+Media: 100M posts per day * ~2MB = **200TB per day**, about **750PB over 10 years**. S3 can hold it, but it is expensive, so move rarely accessed media to cheaper storage such as Glacier. Metadata: 100M * 1KB = **100GB per day**, and cold data can move to S3 if DynamoDB cost is a concern. The general rule is that warmer storage costs more, so move infrequently used data down a level.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · You would not build all of this on day one. How does the design evolve from 1M to 500M DAU, and what tells you it is time for each step?</summary>
+
+Start simple: fan-out on read over well-indexed tables in one database (Instagram itself runs post metadata on PostgreSQL), S3 for media behind a CDN, and presigned uploads. Add **precomputed Redis feeds** when feed latency or read cost from fan-out on read threatens the 500ms target. Add the **celebrity hybrid** when large accounts make fan-out writes spike and fall behind the 2-minute freshness window. Add **media variants** and adaptive streaming when mobile and distant users dominate traffic and bandwidth cost. Tier cold media to Glacier once storage cost matters, at about 200TB of new media a day. Each step adds operational cost, so tie it to a measured symptom rather than adding it up front.
+
+</details>
 
 ## 📚 Related Concepts
 

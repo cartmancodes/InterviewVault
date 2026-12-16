@@ -16,11 +16,25 @@
 
 ## 🧒 Layman's Explanation
 
-Imagine every person has a **mailbox** (their feed). When you post, one option is to immediately drop a copy of your post into the mailbox of every follower — so when they open their mailbox it's already full and instant to read. This is **fan-out on write**. The other option is to leave your posts on your own shelf, and when a follower wants to read, they run around collecting the latest from everyone they follow and sort it all by time. This is **fan-out on read**.
+Imagine everyone has a **mailbox** (their feed). When you post, a helper drops a copy into each follower's mailbox, so it is already full when they open it (**fan-out on write**). A celebrity with 90+ million followers would take forever to deliver, so their posts stay on their own **shelf** (the post table). Each reader's feed then grabs the latest from the shelf when they open it and merges it in (**fan-out on read**). Normal accounts are delivered, celebrities are fetched, and that **hybrid** is the heart of the design.
 
-Stuffing mailboxes is great until someone like a celebrity has 90+ million followers — you'd spend forever delivering copies every time they post. So we use a **hybrid**: deliver copies to mailboxes for normal accounts, but for celebrities leave posts on the shelf and let each reader grab them at read time and merge them in. That single idea — choosing per-account whether to fan out on read or on write — is the heart of this design.
+```mermaid
+flowchart LR
+    A["Normal friend posts<br/>(post created)"] --> B["Helpers deliver copies<br/>(queue and feed workers)"]
+    B --> C["Follower mailbox<br/>(precomputed feed table)"]
+    D["Celebrity posts<br/>(high-follow account)"] --> E["Celebrity shelf<br/>(post table and cache)"]
+    C --> F["Reader opens mailbox<br/>(feed service merges and sorts)"]
+    E --> F
 
----
+    style A fill:#f3e5f5
+    style B fill:#FFE4B5
+    style C fill:#e1f5ff
+    style D fill:#FFB6C1
+    style E fill:#e1f5ff
+    style F fill:#90EE90
+```
+
+## 🧭 Overview
 
 Practice with guided hints and real-time feedback
 
@@ -389,6 +403,107 @@ Answer the question below to find your gaps.
 - **Go hybrid per-account.** Flag high-follow accounts (e.g. Justin Bieber's 90M+) as *not precomputed*, skip them in the workers, and merge their recent posts in at read time. Choosing read-vs-write fan-out per account is the heart of the design.
 - **Hot posts break even caches.** A viral post creates a hot key; a *replicated* post cache (every instance serves any post behind a load balancer) beats a *sharded* one because a single shard can't absorb the traffic — N instances give N× throughput with no coordination.
 - **Lean on eventual consistency.** Prioritizing availability and tolerating up to 1 minute of staleness is what makes precomputation, queued fan-out, and aggressive caching viable.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 📐 Requirements and Data Model
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the requirements for a news feed, and which numbers matter?</summary>
+
+Functional: create posts, follow people (one-directional), view a feed of posts from people you follow in reverse chronological order, and page through it. Non-functional: **availability over consistency** with up to 1 minute of staleness, feed and post in under 500ms, 2B users, and unlimited follows and followers. The quantities matter, because a single-digit-millisecond system looks very different from one that may take a second.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · How do you model follows, and why not a graph database?</summary>
+
+A `Follow` table with `userFollowing` as partition key and `userFollowed` as sort key, plus a **GSI** with the reverse key. That answers three queries: is A following B (exact key lookup), who does A follow (range on partition key), and who follows B (range on the GSI). Graph databases earn their keep for traversals such as friends of friends, and we only have simple requirements. It also avoids questions like how to scale Neo4j.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Walk me through the naive feed and how you page through it.</summary>
+
+Get the users the person follows, get their posts from the `Post` table through a GSI with `creatorID` as partition key and `createdAt` as sort key, then sort by time. For paging, the cursor is **the timestamp of the oldest post seen**, and each page asks for posts older than it. This works for small cases but breaks when users follow many accounts or those accounts have many posts, which motivates the deep dives.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Why is a key-value store like DynamoDB a good fit for posts and follows, and what must be true for it to scale?</summary>
+
+Every access pattern is a key lookup or a range on a key: a post by ID, follows by follower, followers through the GSI, and a user's posts by `creatorID` and `createdAt`. There are no joins or multi-row transactions to need a relational database. DynamoDB can provide very high throughput **provided load is spread evenly across partitions**. That condition is exactly what viral posts break, which is why hot posts get their own cache later.
+
+</details>
+
+### 🔀 Fan-Out Strategies
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Why is fan-out on read a problem, and what do you do about it?</summary>
+
+A single feed request becomes one `Follow` query plus many `Post` queries, one per followed user. Tens or hundreds of requests per call is common, but thousands is rare and bad for low latency. Move the work to write time with **fan-out on write** and a `PrecomputedFeed` table keyed by `userId`, holding a list of post IDs in reverse chronological order, capped at about 200. A product answer also helps, for example capping follows, since Facebook limits friends to 5,000.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Estimate the storage for precomputed feeds. Is it reasonable?</summary>
+
+Assume 10 bytes per post ID, so 200 posts is 2KB per user. For 2B users that is **4TB**, which is quite reasonable. A useful framing is what a user costs in dollars. 2KB is a fraction of a cent per month, against something like $100 a year of revenue for a US user. Users who page past 200 can fall back to the naive query over `Follow` and `Post`.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · A user with millions of followers posts. How do you write to all their feeds?</summary>
+
+Blasting the writes from the Post Service fails. It hits connection limits and latency, and load becomes uneven across hosts. Put an **SQS queue** (at-least-once, highly scalable) between post creation and a fleet of async workers. The queue entry carries the post ID and creator ID, and a worker looks up the followers and prepends the post to each feed. Staleness up to 1 minute is allowed, which makes this safe. Work per entry varies a lot (1M followers versus 1k), so break large tasks up.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Staff</strong> · What do you do for celebrity accounts with 90+ million followers?</summary>
+
+Don't precompute them. Flag the follow as **not precomputed** on the `Follow` table and have the workers ignore those accounts. At read time the Feed Service takes the partially precomputed feed and **merges** in recent posts from the flagged accounts, so fan-out is chosen per account. The cost is more computation at read time in the Feed Service. The threshold for ignoring an account can be tuned.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · Why not use one strategy for everyone? What are the failure modes of each?</summary>
+
+Pure fan-out on write breaks for huge accounts, since one post means millions of feed writes inside a 1 minute window. Pure fan-out on read breaks for users who follow many accounts, since each feed request becomes thousands of queries. Each failure is on a different side, so the hybrid is a general lesson. Don't pick a one-size-fits-all approach when different cases can be handled differently and combined.
+
+</details>
+
+### 🔥 Hot Posts and Caching
+
+<details>
+<summary><strong>Q10 · Senior</strong> · Why do hot posts hurt DynamoDB, and how do you cache them?</summary>
+
+Key-value stores scale only when load is even across the keyspace. If one post gets 500 requests per second and others get none, that partition is hot. Most posts are read for a few days and never again, while viral ones get massive reads in the first hours. Insert a **distributed cache** such as Redis keyed by post ID. Posts rarely change, so use a long TTL with LRU eviction, and invalidate the entry when a post is edited.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · A sharded cache still has hot-key shards for viral posts. What would you do?</summary>
+
+Sharding by post ID puts all traffic for a viral post on one node and underuses the rest. Use **replicated** cache instances behind a load balancer, where each can serve any post and they do not coordinate. A viral post's reads spread across all N instances, giving N times the throughput for that key. The cost is more cache misses at first, as up to N requests may reach the database instead of 1, and fewer distinct posts fit across the cache. That is small compared with millions of reads without a cache, and DynamoDB tolerates some variability.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · A user opens the feed. Walk through the read path in the final design.</summary>
+
+The Feed Service reads the user's `PrecomputedFeed` row, which has about 200 post IDs. It merges recent posts from flagged high-follow accounts through the Post table's `creatorID` + `createdAt` GSI, sorts in reverse chronological order, and hydrates the posts through the cache before hitting DynamoDB. The cursor timestamp drives the next page.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · The queue delivers at-least-once. What does that mean for feed writes?</summary>
+
+A worker may process the same post twice, so prepending must not leave **duplicate entries** in a feed. Make the write idempotent by skipping a post ID that is already anywhere in the list. Other posts may have been prepended since the first attempt, so checking only the front is not enough. The feed is a bounded list of about 200 IDs, so the check is cheap. Several workers may also update the same feed at once, so use a conditional write (a version check) and retry, or a lost update silently drops a post. At-least-once delivery is fine here because the system tolerates delay and the writes are repeat-safe.
+
+</details>
 
 ## 📚 Related Concepts
 

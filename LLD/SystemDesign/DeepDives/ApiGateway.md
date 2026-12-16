@@ -22,9 +22,19 @@ Watch the author walk through the problem step-by-step
 
 ## 🧒 Layman's Explanation
 
-Think of a luxury hotel's **front desk**. Guests don't wander the building hunting for the housekeeping office or the maintenance room — they walk up to one counter that handles check-ins, room assignments, and every request, then quietly dispatches the work to the right department behind the scenes.
+Think of a luxury hotel's **front desk** (the **API Gateway**). Guests never wander the building looking for housekeeping or maintenance. They walk up to one counter, which checks who they are, applies the house rules (**authentication** and **rate limiting**), and sends the request to the right department (a **backend service**). The desk can also keep answers to common questions on the counter (**caching**), so it does not have to ask the same department twice.
 
-An API Gateway is that front desk for your system. Clients talk to one address instead of memorizing where the user service, order service, and payment service each live. The gateway checks that each request is well-formed (is the guest actually a guest?), applies house rules like authentication and rate limiting, then routes the request to the correct backend and hands the response back — sometimes keeping a copy of common answers on the counter (caching) so it doesn't have to ask the same department twice.
+```mermaid
+flowchart LR
+    A["Guests<br/>(clients)"] --> B["Front desk<br/>(API Gateway)"]
+    B --> C["House rules<br/>(auth and rate limits)"]
+    C --> D["Departments<br/>(backend services)"]
+    B --> E["Notes on the counter<br/>(response cache)"]
+    style B fill:#90EE90
+    style C fill:#FFE4B5
+    style D fill:#e1f5ff
+    style E fill:#e1f5ff
+```
 
 ## 🎯 What is an API Gateway?
 
@@ -268,6 +278,86 @@ Answer the question below to find your gaps.
 - **Scale it two ways:** horizontally behind a load balancer (gateways are stateless), and globally via regional deployments with GeoDNS routing and synchronized config — much like a CDN.
 - **Use it for microservices, skip it for monoliths.** A gateway gives clean separation between internal services and your external API surface; on a simple single-client app it's just added complexity.
 - **Don't over-invest in the interview.** Say "I'll add an API Gateway for routing and basic middleware" and move on — spending too long here is the more common mistake.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🚪 Role and Request Flow
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is an API Gateway for, and what is its core job?</summary>
+
+It is a single entry point that **routes** each client request to the right backend service. Routing is the core reason it exists. Authentication, rate limiting, SSL termination and caching are middleware layered on top. Candidates often list the middleware and forget to say that routing is the point.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Walk me through what happens to a request that reaches the gateway.</summary>
+
+The gateway validates the request (URL, headers, body format), applies middleware such as auth and rate limiting, and routes it to a backend service using its routing table. The service responds, the gateway transforms the response if needed, and it can optionally cache the result. Validating first matters because a malformed request is rejected cheaply and never reaches the backend.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · How does the gateway decide which service gets a request?</summary>
+
+It keeps a **routing table** that maps requests to services, typically by URL path, HTTP method, query parameters and headers. For example, `/users/*` goes to the user service and `/orders/*` goes to the order service. The lookup is a quick match, so it adds little latency.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Clients speak HTTP and JSON, but an internal service speaks gRPC. Where does the translation happen?</summary>
+
+In the gateway. It turns the client's HTTP request into the internal gRPC call, then turns the gRPC response back into JSON. Services can then use whatever protocol is most efficient, and clients never need to know. The trade-off is that the gateway now holds mapping logic that must change whenever the service contract changes. In practice this translation is relatively uncommon.
+
+</details>
+
+### 📈 Caching and Scaling
+
+<details>
+<summary><strong>Q5 · Senior</strong> · What responses should the gateway cache, and what should it not?</summary>
+
+Cache frequently accessed data that changes rarely and is **not user specific**, where the same input gives the same result. Do not cache per-user responses, because one user could be served another user's data. Invalidate with a TTL or with events, and keep the cache in memory or in a shared store such as Redis. A per-instance in-memory cache is simple but each gateway instance holds its own copy, while Redis is shared at the cost of an extra network hop.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Traffic doubles. How do you scale the gateway, and why is that easy?</summary>
+
+Add more gateway instances behind a load balancer. Gateways are typically **stateless**, so any instance can serve any request and no state has to move. Keep shared state, such as a response cache or rate-limit counters, outside the instance. A dedicated load balancer such as AWS ELB or NGINX usually handles client-to-gateway balancing, while the gateway balances across backend instances.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · Your users are spread across the world and latency to a single-region gateway is too high. What do you do?</summary>
+
+Deploy gateways in several regions, like a CDN, and use **GeoDNS** to send users to the nearest one. The hard part is **configuration synchronization**: routing rules and policies must stay consistent across regions, or users in different regions get different behaviour. Plan how config is rolled out and what happens when a region has a stale routing table.
+
+</details>
+
+### 🎤 Design Judgment
+
+<details>
+<summary><strong>Q8 · Senior</strong> · When would you add an API Gateway to a design, and when would you leave it out?</summary>
+
+Add one with a **microservices** architecture. Without it, clients must know about and call many services directly, which couples them to the internal layout and complicates client code. Leave it out for a simple monolith or a system with a single client type, where it only adds a component and complexity.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · The gateway is on every request path. What risks does that create, and how do you address them?</summary>
+
+It becomes a single point of failure and a possible bottleneck, since every request passes through it. Mitigate this by running it stateless on many instances behind a load balancer, and by deploying it in multiple regions. Keep the gateway thin: heavy business logic and slow middleware there add latency to every call and make it harder to scale.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · Which concerns belong in the gateway, and which should stay in the services?</summary>
+
+Put cross-cutting, request-level concerns that are the same for every service in the gateway: **authentication**, **rate limiting**, SSL termination, IP allow or deny lists and request validation. Then each team does not reimplement them slightly differently. Keep business logic and fine-grained **authorization** (may this user edit this order?) in the service that owns the data needed to decide. Rate-limit counters must live in a shared store such as Redis, because gateway instances are stateless. The trade-off: every rule moved into the gateway is one more thing a shared team must change and redeploy, and a gateway full of business logic becomes a bottleneck for both traffic and teams.
+
+</details>
 
 ## 📚 Related Concepts
 

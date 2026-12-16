@@ -63,23 +63,20 @@ A distributed cache stores key-value pairs in memory across many machines, servi
 
 ## 🧒 Layman's Explanation
 
-Think of a distributed cache as a **neighborhood network of pantries**. Instead of every house sprinting to the supermarket every time someone needs flour, a few neighbors keep popular items stocked at home. When you need flour, you check your own pantry first, then a neighbor's, and only if both are empty do you make the long trip to the store. That's exactly how a multi-tier cache works — fast, local, and shared.
+Picture a neighborhood of pantries. Instead of every house driving to the supermarket (the **database**) for flour, neighbors keep popular items stocked at home (the **cache nodes**). A fixed rule says which pantry holds which item (**consistent hashing**), so everyone knows where to look. When a pantry fills up, the least-used items go first (**LRU eviction**). Important items are also kept in a second pantry (**replication**), so one closure does not strand you.
 
-Or picture a **library branch network**: rather than one giant central library, the city has many small branches, each holding the slice of the catalog its neighborhood actually reads. Your local branch is fast; rare books require an inter-branch loan. A distributed cache is the same — data lives close to who asks for it.
-
-**Why distribute it?** Two reasons. First, the catalog doesn't fit on one machine — flour, sugar, eggs, and a thousand other ingredients can't all sit in one pantry. Second, redundancy: if a single pantry burns down, you don't want to lose every bag of flour in the neighborhood.
-
-**Consistent hashing** is the rule that says "ingredient X always lives in pantry Y," so everyone knows exactly where to look. The clever part: when a new pantry opens, only a small slice of items moves — you don't reshuffle the whole neighborhood.
-
-**Eviction** handles the awkward truth that pantries are finite. When yours fills up, the items you haven't touched in weeks get tossed first (LRU — least recently used).
-
-**Replication** keeps important items in two pantries at once, so a closure doesn't strand you.
-
-**Hot keys** are the chaos scenario: if everyone in the neighborhood wants flour at the same instant, the flour-pantry gets mobbed. The fix is to stock flour in several pantries, or for each house to keep a small jar on its own counter.
-
-### When the analogy breaks down
-
-Real Memcached and Redis clusters serve **millions of operations per second**, not a handful of weekly grocery runs. They face problems no neighborhood does: **cache stampedes** where thousands of clients miss the same key in the same millisecond, **TTL-based expiry running alongside LRU eviction** as two simultaneous reclamation policies, and **probabilistic early refresh** to dodge synchronized expiry spikes. The "neighborhood" in production is actually a **globally distributed Redis cluster spanning regions and continents**, with cross-region replication lag, edge CDN tiers in front of it, and CDC pipelines tailing database binlogs to invalidate stale entries — a level of coordination no real pantry network would ever attempt.
+```mermaid
+flowchart LR
+    A["Household<br/>(app server)"] -->|"which pantry has flour?"| B["House rule book<br/>(consistent hash ring)"]
+    B --> C["Neighbor pantry<br/>(cache node)"]
+    C -->|"copy kept next door"| D["Backup pantry<br/>(replica)"]
+    C -->|"shelf empty"| E["Supermarket<br/>(database)"]
+    style A fill:#EAF5FD
+    style B fill:#FFF6C9
+    style C fill:#DDF3EC
+    style D fill:#DDF3EC
+    style E fill:#EAF5FD
+```
 
 ---
 
@@ -470,6 +467,125 @@ An in-process L1 cache (a small LRU map in the application server, ~50–500MB, 
 | **Mid** | Knows cache-aside vs. write-through, LRU mechanics (hash map + DLL), and can draw a single-region Redis cluster with replicas. Can discuss TTL-based invalidation. May handwave sharding. |
 | **Senior** | Can derive consistent hashing from first principles, explain why virtual nodes matter, reason about replication factor vs. quorum, and articulate hot-key trade-offs (replication, client-local caching, request coalescing). Knows when to pick LRU vs LFU vs TTL. Discusses failure detection and graceful degradation. |
 | **Staff** | Designs multi-tier (L1 in-process + L2 distributed) and multi-region topologies; reasons precisely about consistency models (eventual, quorum, CAS, CRDTs); discusses CDC-based invalidation vs. TTL trade-offs; quantifies hit rate, memory budget, and NIC/CPU saturation per node; addresses operational concerns like rolling upgrades, key migration during scale-out, and chaos testing. Can name concrete systems (Dynamo, Cassandra, Redis Cluster, mcrouter, Twemproxy) and articulate why each made the choices it did. |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 📐 Requirements and Core Design
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the requirements and scale for the distributed cache, and what do they imply?</summary>
+
+Operations are `SET`, `GET` and `DELETE`, with per-key TTL and LRU eviction. The targets are p99 under 10 ms, roughly **1 TB of data and 100K RPS**, high availability with eventual consistency acceptable, and even key distribution. Durability across restarts and strong consistency are out of scope. 1 TB cannot fit on one machine's memory, so the cache must be sharded, and availability forces replication.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why not shard with <code>hash(key) % N</code>?</summary>
+
+When `N` changes, nearly every key maps to a different node. At 1 TB that means hours of rewarming and a thundering herd on the origin. **Consistent hashing** places nodes and keys on a ring, and a key belongs to the nearest node clockwise. Adding or removing a node moves only about `1/N` of the keys.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What are virtual nodes and how many do you use?</summary>
+
+Each physical node is placed at many positions on the ring. With 3 nodes and 3 vnodes each, the ring can still be badly unbalanced. With 100-300 vnodes per node it becomes near-uniform. A good sweet spot is **150 vnodes per node for about 10 nodes**, which gives a 1,500-entry sorted array and a binary search of about 11 comparisons. The trade-off is a larger routing table and more, smaller arcs to hand off on join or leave, so profile real access patterns.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Smart client or proxy? Which do you pick?</summary>
+
+A smart client library holds the ring, hashes the key and calls the owning node directly. That saves a hop but couples every application to the ring topology. A proxy such as Twemproxy or mcrouter centralizes topology at the cost of one extra network hop. A membership service (gossip, etcd or Zookeeper) keeps ring views consistent either way.
+
+</details>
+
+### 🧠 Eviction and Expiry
+
+<details>
+<summary><strong>Q5 · Mid</strong> · How do you implement LRU with O(1) operations?</summary>
+
+Use a **hash map pointing into a doubly linked list**. On access, move the node to the head. On eviction, pop the tail. Both are O(1). Real systems often approximate this, since maintaining a true list means a write on every GET.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · How does Redis evict, and what does that mean for a key accessed 55 seconds ago?</summary>
+
+With an LRU `maxmemory-policy` set (the default policy is `noeviction`, which rejects writes when memory is full), Redis uses **approximate LRU**. When it needs to evict, it samples a number of keys (default 5, set by `maxmemory-samples`) and evicts the least recently used among them. A key accessed 55 seconds ago may be evicted while one accessed 60 seconds ago survives, purely by sampling luck. Raising samples to 10 gets closer to true LRU at more CPU per decision.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · A GET misses. List every reason, and how TTL and LRU interact.</summary>
+
+The key was never set, its TTL elapsed, it was LRU-evicted under memory pressure, or it was explicitly deleted. TTL expiry and LRU eviction are **independent mechanisms**. A key can be evicted before its TTL, or sit in memory past its TTL until it is lazily reclaimed on the next access or by the active sampler. Redis does both lazy and active expiry.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Staff</strong> · A full-table scan wipes out your cache hit rate. Why, and what do you change?</summary>
+
+Pure LRU treats every scanned item as recently used, pushing the stable working set out. Use a scan-resistant policy: **LRU-K** evicts by the K-th most recent access, **2Q** puts new entries in a probationary queue first, and **ARC** adapts between recency and frequency. LFU is also an option for skewed popularity with a long tail.
+
+</details>
+
+### 🔁 Replication and Failure
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Compare async, sync quorum and chain replication for a cache.</summary>
+
+**Async** acks the write immediately and replicates in the background. It is the lowest latency, but a crash after the ack and before replication loses that write. **Sync quorum** acks after `W` of the `N` replicas respond. With `W + R > N` (where `R` is the number of replicas a read consults) every read overlaps the latest acknowledged write, at higher latency. **Chain replication** gives strong consistency by reading from the tail, but one slow middle node stalls all writes, so keep chains to 2-3 nodes. For a latency-sensitive cache, async or a small quorum fits best.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · Replication is on and writes are 100K/sec. What do you worry about?</summary>
+
+**Write amplification**. With R=3 and 1 KB values, 100K SET/s becomes 300K write operations/sec and about 300 MB/s of write traffic. Write-heavy loads can saturate the primary's outbound NIC before its CPU. Benchmark the write path and not just reads. For counters and session updates, coalesce writes (for example client-side increments flushed with `INCRBY`) at the cost of slightly stale intermediate values.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · A node dies, then a new node joins. Walk through failure detection and rebalancing without a miss storm.</summary>
+
+Nodes gossip heartbeats. After `T` missed beats a node is marked down and its arc goes to replicas. Tuning `T` trades false positives and flapping against detection latency. When a new node joins, the arc is marked "join in progress", both the old owner and new node serve reads, and the old owner streams the arc's keys in the background. After handoff is confirmed, the old owner releases the arc. Diverged replicas after a partition can be reconciled with **Merkle trees**.
+
+</details>
+
+### 🔥 Hot Keys and Consistency
+
+<details>
+<summary><strong>Q12 · Staff</strong> · One key gets a huge share of traffic. How do you handle reads and writes?</summary>
+
+For reads: raise the replication factor for that key or replicate it to every node, add a small client-local L1 cache, and use **single-flight** so one loader hits the origin on a miss. For example, an L1 with ~70% hits and an L2 catching 90% of the rest, leaving about `(1 - 0.7) × (1 - 0.9) = 3%` of raw traffic at the origin. For writes: split the key into `K` sub-keys and aggregate on read, batch with `INCRBY`, or give it a dedicated shard. Detect hot keys with a frequency sketch, and HeavyKeeper over-counts less than Count-Min.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Senior</strong> · A hot key expires and 1,000 clients miss at once. What do you do?</summary>
+
+This is a **cache stampede**. With single-flight, one loader fetches from the origin while the others wait on its result. Alternatively, **XFetch** (probabilistic early expiration) refreshes the entry slightly before the TTL, with higher probability as expiry nears. XFetch avoids a lock across processes, which is hard to coordinate in a distributed setting.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · How can cache-aside leave a stale entry even though you delete the key on every write?</summary>
+
+Thread A reads the old value from the DB. Thread B writes the new value and deletes the cache entry. Then A, slow to finish, `SET`s the old value, which now survives until TTL. TTL bounds the staleness. To close the race itself, make the fill conditional: **lease tokens** (as in Facebook's memcache, where a `DELETE` invalidates the lease so A's late `SET` is rejected) or a version check so an older value cannot overwrite a newer one. **CDC** (tailing the binlog or logical replication) solves a different problem: invalidations are derived from the durable commit record, so they are never missed because of app bugs or direct DB writes. It adds pipeline complexity and a row-to-key mapping, and on its own it does not stop a slow reader's stale fill.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Mid</strong> · Cache-aside, write-through or write-behind: which do you use here, and why?</summary>
+
+**Cache-aside** is the default: the app reads the cache, loads from the DB on a miss and fills the cache, so only data that is actually read takes up memory. Its weakness is staleness until TTL or an explicit delete. **Write-through** writes the cache and DB together, so reads stay fresh at the cost of slower writes and caching data nobody reads. **Write-behind** writes only the cache and flushes to the DB later, which is fast but loses writes if a cache node dies first. Because this cache is ephemeral and eventual consistency is acceptable, cache-aside with TTLs fits, and write-behind is ruled out for anything that must not be lost.
+
+</details>
 
 ---
 

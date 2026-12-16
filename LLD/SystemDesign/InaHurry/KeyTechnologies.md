@@ -22,9 +22,24 @@
 
 ## 🧒 Layman's Explanation
 
-Designing a system is like outfitting a professional kitchen before a dinner rush. You don't need to own every gadget on the market, but you'd better have at least one of each essential type: somewhere to keep your ingredients (a **core database**), a big walk-in freezer for the bulky stuff like whole sides of beef (**blob storage**), a labeled recipe card box so you can find any dish instantly (a **search index**), a host at the door directing guests to the right table (an **API gateway**), extra cooks so no single station gets swamped (a **load balancer** spreading work across machines), a ticket rail where orders line up when the rush hits (a **queue**), a running order-history log you can replay to reconstruct the night (a **stream / event sourcing**), a "reserved" sign so two waiters don't sell the same table (a **distributed lock**), a warming tray of popular dishes ready to serve instantly (a **cache**), and satellite pickup counters around the city so nobody drives downtown for takeout (a **CDN**).
+Designing a system is like outfitting a professional kitchen before the dinner rush. You need at least one of each essential tool: a pantry (the **core database**), a walk-in freezer for bulky goods (**blob storage**), a host at the door (an **API gateway**), an expediter who hands each order to a free cook so no station is swamped (a **load balancer**), a ticket rail where orders line up in a rush (a **queue**), and a warming tray of popular dishes (a **cache**). The interviewer cares that you have a tool for each job. The danger is not picking the wrong freezer, it is not knowing you need one.
 
-An interviewer mostly cares that you have *a* tool for each job — the danger isn't picking the "wrong" freezer, it's not knowing you need a freezer at all.
+```mermaid
+flowchart LR
+    A["Host at the door<br/>(API gateway)"] --> B["Expediter splitting orders<br/>(load balancer)"]
+    B --> C["Warming tray<br/>(cache)"]
+    C --> D["Pantry<br/>(core database)"]
+    B --> E["Ticket rail<br/>(queue)"]
+    D --> F["Walk-in freezer<br/>(blob storage)"]
+    style A fill:#EAF5FD
+    style B fill:#FFF6C9
+    style C fill:#EDE8FA
+    style D fill:#DDF3EC
+    style E fill:#EDE8FA
+    style F fill:#FFF6C9
+```
+
+## 🧭 Overview
 
 System design involves assembling the most effective building blocks to solve a problem, so it's crucial to have a good understanding of the most commonly used building blocks. Most interviewers aren't going to care whether you know about a particular (e.g.) queueing solution so long as you have one you can use. However, if you don't know about **any** queueing solutions, you're going to have a hard time designing a system that requires one!
 
@@ -313,6 +328,109 @@ Some of the most popular CDNs are [Cloudflare](https://www.cloudflare.com/), [Ak
 - **Match the tool to the access pattern.** Full-text search wants an inverted-index engine like Elasticsearch; global static/dynamic content wants a CDN edge cache; expensive-to-compute or hot data wants a distributed cache like Redis.
 - **Queues vs. streams.** Queues buffer bursty work and decouple producers/consumers (watch out for backpressure and added latency in synchronous paths); streams retain data for replay, support multiple consumer groups, and enable event sourcing.
 - **Locks and caches carry sharp edges.** Distributed locks (Redis/Redlock, ZooKeeper) need expiry to survive crashes and careful design to avoid deadlocks; caches need explicit eviction, invalidation, and write strategies — and be specific about the data structure you're storing.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🗄️ Storage and Search
+
+<details>
+<summary><strong>Q1 · Mid</strong> · The interviewer asks 'SQL or NoSQL?' How do you answer without stepping into the trap?</summary>
+
+Don't give a broad comparison. Statements like 'relational because I have relationships' or 'NoSQL because I need scale' are yellow flags, since both technologies overlap heavily. **Pick one you know and tie it to the problem**: 'I'm using Postgres here because its ACID properties let me maintain data integrity.' Relational leans toward product design, NoSQL (DynamoDB, Cassandra) toward infrastructure design. Cassandra suits write-heavy workloads thanks to its append-only storage model, with trade-offs in functionality.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Where do you store videos or images in a YouTube- or Instagram-style design?</summary>
+
+In **blob storage** such as S3, with metadata in a core database. Storing large blobs in a database is expensive and inefficient. The database keeps a pointer (just a URL), so you can query and index with low latency while paying cheap blob-storage prices. Put a CDN in front for fast downloads worldwide. Avoid using S3 as your primary database without a very good reason.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · Walk me through uploading and downloading a large file with presigned URLs.</summary>
+
+**Upload:** the client asks the server for a presigned URL, the server records it in the database and returns it, the client uploads directly to blob storage, and storage notifies the server so the status is updated. **Download:** the client asks for the file, gets a presigned URL, and downloads through the CDN, which proxies to blob storage. For big files use **chunking** (S3 multipart upload) so a failed upload can resume and pieces upload in parallel.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Why is <code>LIKE '%term%'</code> a bad way to do full-text search, and what do you use instead?</summary>
+
+It forces a **full table scan**, testing every record against the predicate with no index. A search-optimized database such as **Elasticsearch** builds an **inverted index** mapping words to the documents containing them, plus tokenization, stemming, and optional fuzzy search. A lighter option is the full-text support in your existing database, such as Postgres GIN indexes, which reduces the footprint of your design. It scales like other databases, by adding nodes and sharding.
+
+</details>
+
+### 🚪 Traffic Handling
+
+<details>
+<summary><strong>Q5 · Mid</strong> · Do you pick an L4 or L7 load balancer, and do you draw one in front of every service?</summary>
+
+Rule of thumb: **persistent connections like WebSockets suggest L4**, because an L4 balancer just pipes long-lived TCP connections with little per-connection work. It is a preference, not a requirement: L7 balancers such as NGINX or AWS ALB also proxy WebSockets. Otherwise **L7** gives flexible routing to different services by inspecting the HTTP request, and keeps the connection load downstream lower. In the diagram, either omit load balancers and say the services are horizontally scaled, or draw one only at the front as an abstraction. Drawing one before every service is redundant. An API gateway usually sits first and handles routing, authentication, rate limiting, and logging, but interviewers rarely go deep on it.
+
+</details>
+
+### 📬 Queues and Streams
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Traffic spikes to 1,000 requests, but the service handles 200 per second. What does a queue do for you, and what if the overload is sustained?</summary>
+
+The queue **smooths the load**. The spike waits and is processed at the workers' pace, so 800 requests wait but none are dropped, and producers and consumers scale independently. But if the system supports 200 per second and receives 300, it never catches up. The queue is only hiding a capacity problem. The answer is **backpressure**: reject new messages or slow producers when the queue is full, possibly returning an error. Also avoid a queue on a synchronous path with strong latency needs such as 500ms, since you nearly guarantee breaking it.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · When do you choose a stream over a queue?</summary>
+
+Choose a **stream** when you need data **retained and replayable**, **multiple independent consumer groups**, or event sourcing. A queue hands each message to a worker for processing, while a stream keeps data for a configurable period, so consumers can re-read from a position or a past time. Examples are real-time engagement analytics with Flink or Spark Streaming, and a chat room where every participant consumes the same messages. Both scale by partitioning with a partition key so related events stay together. In Kafka, ordering is guaranteed only **within a partition**, so pick the key (for example, a user or account ID) so that events that must stay in order share a partition.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Staff</strong> · How would event sourcing with Kafka work for a banking system, and what do you gain?</summary>
+
+Each deposit, withdrawal, and transfer is stored as an **event in a stream**, not as an overwritten balance. You can replay the events to **reconstruct any account's state at any point in time**, audit transactions, and reverse mistakes by appending compensating events (the log is never edited), while still processing them in real time. Using the account ID as the partition key keeps one account's events together and in order, and replication across servers protects against failure. The cost is that current state is derived, so you replay from periodic snapshots or maintain read views. A transfer touches two accounts that may sit in different partitions, so it needs its own coordination.
+
+</details>
+
+### 🔒 Locks and Caches
+
+<details>
+<summary><strong>Q9 · Senior</strong> · How do you hold a concert ticket for about 10 minutes while a user pays, and why not a database transaction lock?</summary>
+
+Use a **distributed lock**, typically in Redis or ZooKeeper. Acquire a key such as `ticket-123` with one atomic **set-if-not-exists** that also sets the **expiry** (about 10 minutes here), so only one process can acquire it and a crashed process cannot leave it locked forever. A separate check-then-set is not safe, because two processes can both see the key free. Database transaction locks keep records consistent during an update but are not designed for longer-term locking across systems. The same idea fits cart holds, driver matching, and running a cron job on only one server.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · What can go wrong with that lock, and what do you mention in an interview?</summary>
+
+**Expiry** frees a lock if a process crashes, which is the point, but it cuts both ways. If a holder pauses (a long GC or network stall) past the expiry, another process acquires the lock and two holders act at once. Only a **fencing token** fixes that: the lock hands out an increasing number, and the guarded resource rejects writes carrying an older one. Release needs care too: store a unique owner ID as the value and delete the key only if it still matches, so a slow holder cannot release someone else's lock. **Deadlocks**, where two processes each hold one lock and wait for the other's, are prevented by acquiring locks in a consistent order and not pulling locks from far-flung parts of the infrastructure.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · What goes in the cache, and what do you say beyond 'I'll store it in a cache'?</summary>
+
+Be explicit about **what data and which data structure**. Redis supports strings, hashes, lists, sets, sorted sets, bitmaps, and hyperloglogs, so a list of popular events might be a **sorted set**. Good candidates are aggregated metrics computed by a background job, user sessions to cut database queries, and expensive query results such as a feed. Say the eviction policy (LRU, FIFO, LFU) and an invalidation strategy, for example invalidating a cached event when its venue changes.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · Compare write-through, write-around, and write-back. Which would you pick and what is the risk?</summary>
+
+**Write-through** writes to the cache and datastore together. It keeps them consistent but makes writes slower. **Write-around** writes only to the datastore, which avoids cache pollution but can make the next read slower. **Write-back** writes to the cache and persists asynchronously, which is fast but **loses data if the cache fails before the flush**. Choose by what you can lose: write-back only for data that tolerates it, and write-through or write-around where durability matters.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · Design the caching layers for a read-heavy global event site. What goes where?</summary>
+
+Layer by what changes and who needs it. A **CDN** at the edge caches static media and also dynamic content that is hit often but changes rarely, including API responses and a blog post updated once a day. Control freshness with TTLs and invalidation when content changes. **Redis** is the default for core application data such as hot events, with invalidation when an event changes (for example, the venue). Use **in-process caches** only for small, rarely changing values like feature flags. Say how each layer is invalidated, since stale data is the price.
+
+</details>
 
 ## 📚 Related Concepts
 

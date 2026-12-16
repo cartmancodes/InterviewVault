@@ -59,14 +59,20 @@ Uber is a two-sided marketplace that pairs nearby drivers with riders in under a
 
 ## 🧒 Layman's Explanation
 
-Picture old-school NYC taxi dispatch: a wall-sized street map, a magnet for every cab, and a chain-smoking dispatcher who slaps a magnet on the caller's address and radios the closest driver. Uber is exactly that dispatcher, except the wall is the size of the planet, there are 10 million magnets, and every magnet repaints itself every 4 seconds. No human can scan that wall, so the system slices each city into a honeycomb of small hexagons (the H3 grid). When you tap "Request," the matcher only has to look inside your hex and the six neighbors touching it — that is the entire geo-search trick.
+Picture an old taxi dispatcher with a wall-sized city map and a magnet for every cab. A caller gives an address, and the dispatcher radios the closest free driver. **Uber** is that dispatcher at planet size: about 10 million magnets, each repainting itself every 4 seconds. Nobody can scan that wall, so each city is cut into small hexagons (the **H3 grid**), and the matcher only looks in your hex and its neighbours. The dispatcher offers the ride to one driver at a time, and if that driver says no or stays silent for about 10 seconds, the offer moves to the next closest (**dispatch**).
 
-Think of it as a speed-dating event for cars and people. Every minute the matchmaker pairs the closest available driver with the closest waiting rider and slides a card across the table. The driver has roughly 15 seconds to swipe yes. If they swipe no — or just stare at their phone — the matchmaker quietly walks the offer to the next closest driver. It is the same move a school principal makes at 7 AM when a teacher calls in sick: she works down a list of substitutes by who lives nearest, never two at once, until somebody says yes.
-
-When a neighborhood empties of drivers (a concert lets out, it starts pouring), Uber has exactly one lever that physically pulls more cars in: surge pricing. Higher fares are a flare gun telling drivers two miles away "come now." It also gently nudges price-sensitive riders to wait, which is admission control dressed up as a dollar sign. ETAs are the other hard part — the app cannot just draw a straight line, because one-way streets and real traffic mean a "0.3 mile" car may be 8 minutes away. So the ETA is a real routing computation plus a model of how this specific driver tends to behave.
-
-### When the analogy breaks down
-Real Uber routes around live traffic on an actual road graph, uses ML to predict which drivers will accept which offers (and pre-filters dispatch accordingly), batches strangers into shared Pool rides whose pickup order is a small optimization problem, runs special FIFO queues at airports so drivers don't game the system, complies with distinct rules in 70+ countries (data residency, driver classification, surge caps), and serves billions of trips a year while keeping p99 dispatch latency under a second. No magnet board, no principal, and no speed-dating night ever had to do any of that.
+```mermaid
+flowchart LR
+    A["Magnets repainting<br/>(driver location pings)"] --> B["Wall map of hexagons<br/>(Redis geo index)"]
+    C["Caller with an address<br/>(ride request)"] --> D["Dispatcher<br/>(match service)"]
+    D -->|"looks nearby"| B
+    D -->|"one offer at a time"| E["Radio to closest driver<br/>(offer with 10s lock)"]
+    style A fill:#FCE5EA
+    style B fill:#EAF5FD
+    style C fill:#FFF6C9
+    style D fill:#DDF3EC
+    style E fill:#EDE8FA
+```
 
 ---
 
@@ -441,6 +447,111 @@ A single dispatch service for all 8 billion people on Earth is impractical. Shar
 | **Mid (E4)** | 80 / 20 | Clean entities and APIs. A working high-level design with one DB and a separate geo index. Recognize that plain Postgres will not scale location writes. At least a "good" answer to driver exclusivity (DB status column + timeout). | Naming a specific geospatial tech (PostGIS, Redis geo). |
 | **Senior (E5)** | 60 / 40 | Move fast through the basics. Deep-dive two of: Redis geohash vs PostGIS vs H3, the distributed-lock dispatch pattern, the Kafka + Temporal durable workflow for offer timeouts. Articulate trade-offs out loud (durability vs latency, strong vs eventual consistency). Proactively spot the 2M/sec write problem and propose adaptive pings + batching. | Progressive radius expansion, city-level sharding. |
 | **Staff+ (L7+)** | 40 / 60 | Drive the conversation. Three or more deep dives with original angles: H3 hex adjacency properties, hot-cell partition autoscaling, surge zone ML feedback loop, data-residency-driven cell architecture, failure modes at the driver-app side (flaky LTE, background throttling). Show calibrated opinions from real experience. The interviewer should leave having learned something. | Cross-region handoff, chaos/evacuation strategy, observability for match latency SLOs. |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🎯 Requirements and Estimates
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Estimate the location write load for a ride-hailing system.</summary>
+
+About 10M active drivers pinging every 4 seconds gives roughly 2.5M location writes per second on the hot path. Peak local density can reach 100K ride requests per city cell during an event. The match SLO is under 1 minute end to end with a driver accept window of about 10 seconds. These numbers drive the choice of an in-memory geo index and Kafka in front of matching.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is the core correctness invariant, and what is explicitly out of scope?</summary>
+
+A driver can hold at most one active ride, so there is no double-booking even under racing requests. Scope out ratings, scheduled rides, ride categories, driver onboarding and payouts, plus multi-region failover and observability. In scope are fare estimate with ETA, request and match, driver accept or decline within a window, and trip tracking through pickup, en route and completion.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Why is the driver location sent over a persistent WebSocket, and is it okay to lose some updates?</summary>
+
+A persistent connection avoids the overhead of 2.5M HTTPS posts per second. Losing an update is fine because the next one arrives within about 4 seconds, so the system uses the last known position for ETAs and interpolates the car icon between updates. The client also adapts its ping rate: stationary drivers drop to 30 seconds while fast-moving ones stay at 2 to 4 seconds, because 1-second pings drain 30 to 40 percent of battery per hour of driving.
+
+</details>
+
+### 📍 Geo Index and Matching
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Why not store driver locations in Postgres with a B-tree on (lat, lng)?</summary>
+
+Write amplification from millions of pings kills the database, and a B-tree cannot efficiently answer "drivers within 3 km of this point". Redis `GEOADD` stores locations in a sorted set (a 52-bit geohash) and `GEOSEARCH ... BYRADIUS` costs O(N + log M), where N is the number of drivers in the searched box, so it depends on local density rather than fleet size. Losing a few seconds of Redis state is acceptable because drivers re-ping within 4 seconds, with AOF and Sentinel as backup. PostGIS with GiST R-tree indexes is great at low scale but struggles at 2M+ writes per second on hot cells.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Compare PostGIS, Redis geohash, H3 or S2, and a quadtree. Which do you recommend?</summary>
+
+Start with PostGIS for ergonomics, move to Redis geohash at scale because it is in-memory, simple and city-shardable, and mention H3 for the globally sharded version. H3 hexagons have equidistant neighbors, while square grids have two distances (1 and 1.41 units) that skew proximity math. Its hierarchy allows variable-resolution search, for example resolution 9 (cells about 174 m across an edge) falling back to resolution 7 (about 1.2 km edge, about 5 km² in area). Uber uses H3 for surge cells and fleet balancing. A quadtree is the textbook answer but rarely chosen in practice.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Walk me through the matching pipeline. Why not just pick the nearest driver?</summary>
+
+`GEOSEARCH` returns the N closest drivers within about 3 km, filter by `available` and vehicle class, score by road-graph time-to-pickup, offer the top candidate and move on if they decline or time out, and refresh ETA every 30 seconds. Straight-line distance causes the "phantom car" problem: a car 0.3 miles away may need 1.5 miles of driving because of one-way streets, and showing "2 minutes" destroys trust. A good score also blends acceptance rate and current demand. Search neighboring cells too, so a driver 200 m away across a cell boundary is not missed.
+
+</details>
+
+### 🔒 Dispatch Consistency
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Two match workers read the same available driver. How do you stop a double offer?</summary>
+
+Use two mechanisms that guard different objects. A Redis lock on `driverId` (`SET NX PX 10000`, 10 second TTL) is the dispatch mutex on the driver, and it auto-expires if the matcher crashes. Postgres compare-and-swap, `UPDATE rides SET status='ACCEPTED' WHERE rideId=? AND status='OFFERED'`, gives linearizability on the ride row. You need both, because the lock does not protect the ride and the ride row does not protect the driver. Postgres is the system of record and Redis is only the mutex.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · How do you keep a retried "accept" or state transition safe?</summary>
+
+Make every transition a conditional update on the expected source state, and make duplicates a no-op. If zero rows change, the caller reads the current state and returns it instead of a 500. The same idempotency idea applies to `POST /rides`, which carries an idempotency key header to guard retries.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · How do you shard dispatch, and why not by user ID?</summary>
+
+Shard by city or metro region, with one dispatch writer owning each cell (or a per-rider lock before assignment), so any rider's assignment is processed by exactly one writer. Sharding by `userId` balances users but puts New York and Tokyo drivers in one shard where they can never be matched. Cross-region trips such as airport to a neighboring city go through a special inter-region coordinator, not the normal dispatch path.
+
+</details>
+
+### ⏱ Failures and Surges
+
+<details>
+<summary><strong>Q10 · Staff</strong> · The match service crashes in the middle of an offer loop. How do you avoid dropping the rider's request?</summary>
+
+Encode the loop "offer A, wait 10 seconds, offer B, wait 10 seconds" as a durable workflow in Temporal (or AWS Step Functions) so a pod restart resumes it, since otherwise the request silently disappears. The workflow must also check for a rider cancellation before each new offer. The driver lock TTL already guarantees a crashed matcher does not leave a driver locked forever.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Mid</strong> · A driver goes through a tunnel and GPS drops for 2 minutes. What should happen to the trip?</summary>
+
+Do not cancel. After 30 seconds without an update, mark the driver "location unknown", keep the trip alive and show the rider "driver location temporarily unavailable". Escalate to auto-cancel and re-queue only after an extended blackout (for example 15 minutes) with no other driver activity. Cancelling on short GPS loss would cost drivers income constantly in cities.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · A concert lets out and 100K requests hit one cell in 60 seconds. How does the system cope?</summary>
+
+Put Kafka in front of the Match Service and partition by geohash prefix so one city's surge does not starve others, scaling consumers on lag. Expand the search radius progressively (3 km, 5 km, 8 km) as queue depth grows, and autoscale pods for the hot cell only. Treat surge pricing as an admission-control feedback loop: higher prices pull drivers in and make price-sensitive riders defer, which keeps the queue from growing without bound. It is not just a revenue feature.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · What data-retention issue appears with location history, and how do you design for it?</summary>
+
+Trip data (route, fare, timestamps) may be kept for years for billing and disputes, but precise driver location history is PII under GDPR and CCPA, often with retention near 30 days. Keep them in separate systems with different retention, access controls and deletion workflows, and build TTLs and data-class tags into the ingest pipeline from day one so compliance tooling does not require a rewrite later.
+
+</details>
 
 ---
 

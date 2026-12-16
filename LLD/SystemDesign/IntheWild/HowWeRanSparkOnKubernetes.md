@@ -6,13 +6,23 @@
 
 ## 🧒 Layman's Explanation
 
-Imagine one very strong worker who has to carry every box in a warehouse, and a desk big enough to lay out everything they are working on at once. That is Spark in local mode: one machine, one JVM, and a desk that has to be as large as the largest job. As the shipments grew we kept buying a bigger desk — 10 GB, then 20 GB, then 60 GB — and at half a million boxes there was no desk in the building big enough.
+Imagine one strong worker carrying every box in a warehouse, with a desk big enough to lay out the whole job (**Spark in local mode**: one JVM). As shipments grew we kept buying a bigger desk until none in the building was big enough. The fix was to hire a crew. A **foreman (driver)** holds the plan and hands out work, and the crew (**executors**) each get a smaller desk on their own floor. The **building manager (Kubernetes)** finds floors with space. Where the foreman stands matters. Inside with the crew is **cluster mode**, so the dispatcher outside cannot easily tell whether the job worked. At the dispatcher's own desk is **client mode**, so the result is right there.
 
-The fix is to hire a crew. One person becomes the foreman (the *driver*): they hold the plan, hand out work and collect results. Everyone else (the *executors*) gets their own smaller desk on their own floor. Total desk space goes *up*, not down — but no single desk has to be enormous any more, and that was the binding constraint. Kubernetes is the building manager: the foreman phones it to ask for more crew, it finds floors with space, and it evicts anyone who spills past their allotted desk.
+```mermaid
+flowchart LR
+    D["Dispatcher<br/>(Argo workflow step)"] --> F["Foreman<br/>(Spark driver)"]
+    F -->|"asks for crew"| M["Building manager<br/>(Kubernetes)"]
+    M --> C1["Crew desk 1<br/>(executor pod)"]
+    M --> C2["Crew desk N<br/>(executor pod)"]
+    C1 --> F
+    C2 --> F
 
-Where you put the foreman turns out to matter enormously. **Cluster mode** sends the foreman into the building with the crew: clean and isolated, but now the person who dispatched the job is standing outside with no phone line — they cannot read the foreman's notes and cannot tell whether the job succeeded. **Client mode** keeps the foreman at the front desk where the dispatcher already sits: the notes are right there, "did it work" is answered by the foreman going home, and when the dispatcher's shift ends the crew is sent home automatically. The cost is that the foreman is now sharing the dispatcher's small office.
-
-Two things followed that the analogy predicts. First, hiring a crew takes time regardless of how many boxes there are, so tiny jobs got no faster. Second, once the crew could move boxes quickly, the queue moved to the loading dock — the database — which was still accepting one enormous pallet at a time.
+    style D fill:#EDE8FA
+    style F fill:#FFF6C9
+    style M fill:#EAF5FD
+    style C1 fill:#DDF3EC
+    style C2 fill:#DDF3EC
+```
 
 ## 🎯 The TLDR
 
@@ -738,6 +748,165 @@ Ordered by value returned: make status propagation correct (client mode, or `wai
 - **Dynamic allocation on Kubernetes requires `shuffleTracking.enabled=true`** — there is no external shuffle service to hold shuffle files after an executor goes away. Also check `schedulerBacklogTimeout` (default **1 second**, not a minute) and remember that `cachedExecutorIdleTimeout` exempts any executor holding cached or shuffle data from the idle rule.
 - **Pod templates fill the gap Spark's configuration leaves — but Spark overwrites its own fields.** Name, namespace, image and cpu/memory come from `spark.*` properties no matter what the YAML says. Volumes, `securityContext`, `nodeSelector`, `env` and `ephemeral-storage` are yours. Render them from one parameterized source with `${VAR:-default}` defaults rather than maintaining a copy per environment.
 - **Scaling one stage relocates the bottleneck.** Once Spark could produce a million rows, a single-transaction `MERGE` over plain JDBC became the ceiling. Chunk it, index the staging table after loading, bound write concurrency — and expect the next limit to be somewhere new.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧭 Why Distribute, and What It Buys
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Why did the trade-reporting ETL have to leave local mode, and did distribution reduce the memory it needed?</summary>
+
+Local mode runs driver and executors as threads in one JVM, so everything is bounded by one process's heap and one node. The job needed 10 GB for 10k records, 20 GB for 100k, 60 GB for 200k, and would not complete 500k. Distribution did not reduce total memory. It reduced the **largest single allocation**. 200k needed 60 GB in one JVM or 6 × 25 GB across nodes, which is 150 GB in aggregate but far easier to schedule, because a node must satisfy the largest request, not the sum.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · A 10k-record run took 15 minutes in both local and cluster mode. Why, and when does distribution start to pay off?</summary>
+
+There is a volume-independent floor of roughly a quarter-hour. It covers image pull, executor scheduling, Kerberos and credential setup, plan compilation, and JDBC connection setup. Distribution pays back only past about 100k records, and below that it is overhead. The same effect appears in client mode, where startup doubles from 30–45 s to 60–90 s. That is irrelevant for a 12-minute job and decisive for a 30-second one, which is why local mode stays the development default.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · Latency went from 16 to 36 minutes when data grew from 100k to 500k. How do you read that, and what does it hide?</summary>
+
+5× the data for 2.25× the wall clock is sub-linear, which is the shape you want. It also hides skew, because a job finishes when its slowest task finishes and averages do not show that. At 500k, the stage with 12% more input (505k against 450k rows) actually finished faster, 35 minutes against 42, so wall clock was not tracking volume, and neither stage improved proportionally when executors were added. Look at per-task durations in a stage, not totals.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Estimate the CPU-hour saving of moving the reference-data job from local to client mode. What caveats apply?</summary>
+
+Local mode held 8 CPU for the full 60 minutes, which is 8 CPU-hours. Client mode ran a 4-CPU driver for 12 minutes (0.8) plus two 4-CPU executors for 12 minutes (1.6), so 2.4 CPU-hours. That is a 70% cut, 5.6 of 8 CPU-hours saved per job. The caveats: the estimate assumes two executors, and with `maxExecutors=20` a busy stage can request far more, so the saving depends on how far allocation actually scales. Startup also doubles, which matters only for very short jobs.
+
+</details>
+
+### 🔌 Cluster Mode vs Client Mode
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What is the difference between client and cluster deploy mode for Spark on Kubernetes?</summary>
+
+In **cluster mode** the driver runs as its own pod, with independent resources and a separate failure domain, and Spark creates its headless service. In **client mode** the driver runs inside the submitting process, here the Argo workflow pod. Executors are separate pods in both modes, so scalability is the same. The difference is integration. Client mode gives direct exit codes and logs in the workflow pod, but you build the driver service yourself and the driver shares the workflow pod's limits.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Why did both projects use <code>spark-submit</code> instead of the Spark Operator?</summary>
+
+Argo Workflows was already the orchestration layer and the operator was not deployed. A `spark-submit` step inherits retries, artifacts, parameters, and the audit trail. The operator would add a second control plane, so Argo creates an object another controller reconciles, and the workflow's idea of "done" decouples from the application's. The trade-off is that owner references, cleanup, and status are yours to do, which created the ownership problem in project A. The operator would have set owner references for you.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Your orchestrator (Argo) is the system of record for whether a job succeeded. Which Spark deploy mode do you pick, and what does it cost?</summary>
+
+Client mode, which is what Project B chose. The driver is the container's main process, so its exit code is the step's outcome with no polling window. Logs are already in the pod Argo streams. Ownership forms a complete chain from the Argo Workflow to the workflow pod to the executors, so deleting the workflow cascades. A silent green on a failed run is a correctness bug that propagates into data nobody wrote. The price is losing driver isolation and building the driver's networking yourself.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · In cluster mode, how can a failed Spark application leave its Argo step green, and how do you close the gap?</summary>
+
+Spark sets owner references from the driver down to executors but nothing above the driver, because the driver pod is meant to survive as the record of the run. If the client does not wait on the driver, or its exit code cannot be trusted, the step passes while the application failed. Keep `spark.kubernetes.submission.waitAppCompletion=true`, and prove it by deliberately failing a job and asserting the step goes red. You can also check the driver pod's terminal phase after submit, and give the driver pod an owner in the same namespace. Cross-namespace owners are treated as invalid.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · In client mode the executors start but cannot reach the driver. What do you check?</summary>
+
+Spark creates no driver service in client mode, so you must build a headless service (`clusterIP: None`) that selects the driver's labels. Then check four properties. `spark.driver.host` must be the service's fully-qualified DNS name, which is what executors dial. `spark.driver.bindAddress` must be set separately, such as `0.0.0.0`, because it is what the driver listens on. `spark.driver.port` and `spark.blockManager.port` must be pinned, because their default of `0` picks a random port that nothing routes to. Also rule out a NetworkPolicy blocking pod-to-pod traffic.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · Why is <code>spark.kubernetes.driver.pod.name</code> essential in client mode but harmful when pinned in cluster mode?</summary>
+
+In client mode the driver runs inside a pod it did not create, so it cannot know its own identity. Setting the property, from the downward API `POD_NAME` and never hardcoded, makes the workflow pod the owner of its executors. In cluster mode Spark creates the driver pod and knows its name, so pinning a constant buys nothing. It costs you: overlapping runs collide at pod creation, and a `Completed` driver pod keeps the name, so the next run cannot start until it is deleted.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · When would you still choose cluster mode over client mode?</summary>
+
+Choose cluster mode when the driver needs a resource envelope the workflow pod cannot give. In client mode the driver is capped by the workflow pod's limits, shared with Argo's sidecars, and you cannot ask the scheduler for a 60 GB driver. Also choose it when driver isolation matters, since in client mode an evicted or preempted workflow pod kills the application, a real risk on spot capacity. In cluster mode, budget the work to close the ownership and status gaps, or adopt the Spark Operator.
+
+</details>
+
+### 🧮 Memory and Resources
+
+<details>
+<summary><strong>Q12 · Mid</strong> · An executor disappears with exit code 137 and no stack trace. How is that different from a <code>java.lang.OutOfMemoryError</code>, and what do you change?</summary>
+
+An `OutOfMemoryError` means the JVM heap is too small for what a task or the driver holds. Exit 137 or `OOMKilled` means the container exceeded its memory limit while the heap was fine. Off-heap users such as native Kerberos or GSS libraries and the AWS SDK sit outside `spark.executor.memory`. Raise `spark.executor.memoryOverhead` first, because raising the heap on an OOMKill makes the pod larger without making it less likely to be killed.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Senior</strong> · What does a 48 GB executor actually request from the scheduler, and how much of it is usable for shuffles and caching?</summary>
+
+The pod request is `spark.executor.memory` plus overhead, which defaults to max(384M, 10% of memory), so roughly 53 GB. Inside the heap Spark reserves 300 MB, gives `spark.memory.fraction` (0.6) of the rest to the unified execution and storage region, and leaves the remainder for user objects. That is about 28 GB for shuffles and caching, not 48. Size namespace quota and node shape against the 53 GB request, and size partitions and caches against the 28 GB.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · Why does Project B budget memory down from the pod limit instead of up from the heap, and what is different for PySpark?</summary>
+
+The Kubernetes limit is the constraint that will OOMKill you, so make it the input: `heap = total / (1 + overheadFactor)` and overhead is the rest. Spark's own model builds up from the heap and leaves the pod request as a derived number you must reconcile against quota and node shape. An 8 GB budget becomes about 7.2 GB heap and 0.8 GB overhead. PySpark uses a factor of 0.4 instead of 0.1, because Python worker processes live outside the JVM heap, and a PySpark job at 10% is the textbook OOMKill.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Mid</strong> · Executors are being lost for no stated reason and driver logs show nothing. What limit might be involved?</summary>
+
+`ephemeral-storage`, a third limit besides heap and overhead. Shuffle spill and local checkpoint data go to the executor's local directories, which default to an `emptyDir` counted against it. Exceed it and the kubelet evicts the pod, which looks like an executor lost for no reason. Project A's 6 GiB was the least-examined number in its configuration, and that is where local checkpoints landed. Project B used 10–20 GiB with explicit defaults.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Staff</strong> · What must you configure for dynamic allocation on Kubernetes, and what cost surprises should you expect?</summary>
+
+Set `spark.dynamicAllocation.shuffleTracking.enabled=true`. Kubernetes has no external shuffle service, so Spark must track which executors hold shuffle data and refuse to reclaim them, otherwise allocation fails or forces recomputation. Two surprises cost money. Scale-up is eager, since `schedulerBacklogTimeout` defaults to 1 second and requests double afterwards. And `cachedExecutorIdleTimeout=7200s` exempts executors holding cached or shuffle data from the 120-second idle rule, so they can be held for hours. If jobs cost more than the arithmetic predicts, look there first.
+
+</details>
+
+### 🗄️ Bottlenecks and Failure Modes
+
+<details>
+<summary><strong>Q17 · Mid</strong> · Executors never appear and the driver hangs. How do you triage?</summary>
+
+Check pod state first. Executors `Pending` means Spark asked and Kubernetes could not place them: namespace quota, a node selector that matches nothing, or capacity. `ImagePullBackOff` is the registry or credentials. No pods at all means Spark never asked, which is RBAC, a 403 in the driver log, or a driver that failed earlier. Verify with `kubectl auth can-i` as the actual service account, not yourself. Also confirm cluster DNS, since executors resolve the driver by name.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Staff</strong> · Adding executors no longer shortens the run. Where do you look, and what did the two projects teach about this?</summary>
+
+Flat wall clock as executors increase means the bottleneck is not in Spark. Look downstream at the database, an external API, or a single-threaded final step. Project B was compute-bound ingestion and got about 5× faster. Project A's heavy stage ended in a database write and got 2.25× faster for 5× the data, then stopped. Same platform and modes, opposite returns, because the bottleneck was in a different place. Scaling one stage relocates the bottleneck rather than removing it. Also check for one pinned executor, which signals skew.
+
+</details>
+
+<details>
+<summary><strong>Q19 · Staff</strong> · The final step of Project A merges a staging table into the destination in one transaction and becomes unstable past about 800k rows. How would you fix it?</summary>
+
+Spark's partitioned JDBC write is fine, but the single `MERGE` asks one database transaction to hold every changed row, keep the undo and redo record until commit, and escalate locks. Fixes in order: index the staging table after the bulk load on the merge keys, chunk the merge by key range (about 25–50k rows) and commit per chunk so it is bounded and restartable, and bound the write side with `coalesce`, a larger `batchsize`, and the driver's batch-rewrite flag. A failure at 90% currently discards everything.
+
+</details>
+
+<details>
+<summary><strong>Q20 · Senior</strong> · Why is <code>localCheckpoint()</code> risky once the job is distributed, and what are the alternatives?</summary>
+
+It truncates lineage and writes to the executor's local disk. That is fast but unrecoverable, because a lost executor takes data that cannot be recomputed and the job fails instead of retrying. With many executors that can be preempted or evicted, the risk is larger. It also consumes `ephemeral-storage`. Alternatives, increasing in durability: `persist(DISK_ONLY)` keeps lineage, a reliable `checkpoint()` to S3 survives executor loss at the cost of a distributed write, and writing intermediates to Parquet makes each stage independently restartable from Argo.
+
+</details>
+
+<details>
+<summary><strong>Q21 · Staff</strong> · One stage stays slow even with more executors, and you suspect skew. What does Spark do on its own, and when do you salt?</summary>
+
+Adaptive Query Execution (on by default in Spark 3.3) coalesces small shuffle partitions and splits skewed partitions in sort-merge joins when a partition exceeds both 5× the median and 256 MB. It does not help with skew in a `groupBy`, a partition large but under 5× the median, or a key so dominant that splitting still leaves one huge side. Then salt: widen the hot key across buckets, join on the widened key, and drop the salt. The cost is replicating the dimension side once per salt bucket, so use it only for measured keys. Check `spark.sql.shuffle.partitions` first.
+
+</details>
 
 ## 📚 Related Concepts
 

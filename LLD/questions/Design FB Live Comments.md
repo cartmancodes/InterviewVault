@@ -59,21 +59,23 @@ Facebook Live Comments is the stream of chat that floats over a live video while
 
 ## 🧒 Layman's Explanation
 
-Picture a **stadium crowd cheering during a touchdown**: 80,000 people are simultaneously yelling reactions. The whole stadium hears the rumble — but you can't transcribe every individual scream. The system has to figure out which voices to amplify and which to merge into background noise. FB Live Comments works the same way: you can't show every comment from a million viewers, so you sample, prioritize, and let the rest blur into the crowd.
+Picture a live concert with a giant **LED wall** behind the band. Fans text messages and the wall scrolls them in near real time. A comment from five seconds ago is stale, so speed matters more than keeping every message. Messages go into a **guest book** (the comments database) so latecomers can read earlier ones. A **loudspeaker** (pub/sub with SSE) sends each new message to everyone watching. When the crowd gets huge, a **producer** (sampling) shows only a slice, because no one can read a million messages a second.
 
-Or think of a **live concert with a digital wall behind the stage**: as fans tweet, their messages scroll on a giant LED wall behind the band. Latency matters — a comment from 5 seconds ago is stale because the band has already moved on to the next chorus. The chat needs to feel like it's *in the moment*, not a delayed transcript.
-
-Or a **radio talk show with a phone-in line**: only a handful of callers actually get on the air, but tens of thousands try. The producer (a combination of rate limiter and ranking algorithm) decides who speaks. That gatekeeping is not a bug — it's the only way the show stays watchable.
-
-The hard parts behind this:
-- **Massive write fan-out**: one celebrity Live stream might have a million viewers. If everyone comments, that's a million writes per second to one stream's comment list — the classic "hot key" problem. One row, one shard, all the heat.
-- **Real-time delivery to viewers**: WebSockets push comments to viewers instantly — but you can't show a million comments per second on a phone screen. The client samples, or shows only the most-liked, because human eyeballs cap out far below the firehose rate.
-- **Ordering**: if Alice comments at the same instant as Bob, who appears first? The server timestamp wins — there's no global truth, just a referee that picks one.
-- **Slow viewers**: if your phone is on 3G, you can't keep up with the comment firehose. The server coalesces — drops older comments and sends only the latest, so you see "now" instead of falling further and further behind.
-
-### When the analogy breaks down
-
-Real Facebook Live is messier than a stadium. It handles dozens of languages simultaneously, ranks comments by author popularity (verified users, friends, broadcasters surface above strangers), suppresses spam and abuse in real time with ML classifiers, and the "stadium" is actually a globally distributed pool of WebSocket gateways with cross-region replication — so the cheering in Tokyo, São Paulo, and Berlin is all stitched together into one feed without any single building being big enough to hold the crowd.
+```mermaid
+flowchart LR
+    A["Fan texts a message<br/>(POST comment)"] --> B["Guest book<br/>(DynamoDB, durable)"]
+    B --> C["Loudspeaker<br/>(pub/sub broker)"]
+    C --> D["Wall operators<br/>(realtime SSE servers)"]
+    D --> E["Viewers' screens<br/>(SSE clients)"]
+    D -.->|"huge crowd"| F["Producer shows a slice<br/>(sampling or CDN snapshot)"]
+    F -.-> E
+    style A fill:#EAF5FD
+    style B fill:#EAF5FD
+    style C fill:#FFF6C9
+    style D fill:#DDF3EC
+    style E fill:#EAF5FD
+    style F fill:#EDE8FA
+```
 
 ---
 
@@ -488,6 +490,123 @@ With comments arriving from millions of clients across multiple regions with var
 | Thundering herd | Does not raise the problem. | Raises mass reconnect scenario; proposes backoff. | Covers both stream-start and mass-reconnect scenarios; specifies jitter formula, admission control, pre-scaling hooks, and graceful rolling deploys. |
 | Connection cost | Does not quantify. | Estimates rough connection count. | Derives the 64 GB socket-buffer number, uses it to argue for a dedicated connection tier, and connects it to why regional PoP servers are necessary. |
 | Time budget | 80% breadth, 20% depth. Usually stalls in the scaling deep dive. | 60% breadth, 40% depth. Leads the scaling discussion. | 40% breadth, 60% depth. Interviewer steers topics, not the design. |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 📐 Requirements and Core Design
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the requirements for live comments, and which trade-off do you state first?</summary>
+
+Viewers post comments, all concurrent viewers see them in near real time (under about **200 ms**), and late joiners can backfill history. The workload is read-heavy and fan-out shaped: one write becomes tens or hundreds of thousands of reads. State **availability over consistency**: dropping a rare comment is acceptable, freezing the chat is not, and eventual ordering is fine. Comments are still persisted so history survives.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Describe the end-to-end write and delivery path.</summary>
+
+The commenter POSTs to the Comment Service, which writes to **DynamoDB** (`PK=liveVideoId`, `SK=commentId`, append-only) and only after that publishes to a broker channel for `liveVideoId`. Realtime servers subscribed to that channel push the event over open SSE connections. Publishing after the durable write means the broker can be fire-and-forget. Late joiners call `GET /comments` to backfill and then open the stream.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Why cursor pagination for backfill instead of offsets?</summary>
+
+New comments keep arriving while the user scrolls. With an offset, inserts shift every page and cause duplicates or gaps. A cursor on `commentId` anchors the page to a stable position.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Why DynamoDB for comments?</summary>
+
+The access pattern is "by `liveVideoId`, ordered by time". Writes are append-only, and the store needs elastic horizontal scale without relational joins. The key schema matches the query directly, so there are no secondary lookups on the hot path. The catch is a hot stream: one partition key takes roughly 1,000 writes/sec, so a mega-stream with thousands of comments/sec needs a bucketed key (`liveVideoId#n`) or persisting only a sample.
+
+</details>
+
+### 📡 Transport and Fan-Out
+
+<details>
+<summary><strong>Q5 · Senior</strong> · SSE or WebSockets for delivering comments?</summary>
+
+**SSE.** The stream is one-way: comments are posted with a plain POST, and downstream events are continuous. SSE runs over plain HTTP/2 with no upgrade, passes proxies that break WebSocket upgrades, and gives automatic reconnect with `Last-Event-ID` built into browsers. WebSockets are full-duplex, which this problem does not need. Gotchas: disable proxy buffering (`X-Accel-Buffering: no` on NGINX) and use HTTP/2, because HTTP/1.1 browsers cap about 6 SSE connections per origin.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · Why not poll?</summary>
+
+Polling either wastes bandwidth with mostly empty responses or misses the latency target. Hitting sub-200 ms would mean polling about every 50 ms, which is 20 requests/sec per viewer, or **20M requests/sec** for 1M viewers, almost all returning nothing. Push sends one message per new comment instead.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · One process cannot hold 10M sockets. How do you shard the realtime tier?</summary>
+
+Route `/stream` connections through an L7 load balancer using **consistent hashing on `liveVideoId`**, so viewers of one stream cluster on a small set of servers. Partition broker channels by `hash(liveVideoId) % N`, and each server subscribes only to partitions it has viewers for. Consistent hashing remaps only `1/N` of streams on topology change, which matters for rolling deploys. A hot stream spills only new connections to a sibling server. An alternative is a dispatcher service holding a `liveVideoId -> servers` map in etcd or Zookeeper, which is worth it at hyperscale but premature earlier.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Redis Pub/Sub or Kafka for the fan-out hop?</summary>
+
+**Redis Pub/Sub** for the final hop: sub-millisecond, free channel creation, easy dynamic subscription, and fire-and-forget fits because comments are already in DynamoDB. Kafka topics are heavyweight, since one per `liveVideoId` means millions of topics, and short-lived subscribers leave consumer state to clean up. Kafka does belong in the write path as the event bus, keyed by `streamId`, for durability, ordering within a stream and cross-region replay. Shard Redis by `hash(liveVideoId) % M`, and use regional Redis plus a replication worker or NATS JetStream across regions.
+
+</details>
+
+### 🔥 Mega-Streams and Failure Handling
+
+<details>
+<summary><strong>Q9 · Staff</strong> · A stream has 1M viewers and 10K comments/sec. Why can you not fan out everything, and what do you do?</summary>
+
+10K events times 1M connections is **10B pushes/sec**. By bytes, 100 bytes per comment is 1 MB/sec, and fanned out to 1M viewers that is about 1 TB/sec of egress. Nobody can read that either. Use tiered delivery: **sampling** above about 200 comments/sec, biased toward followed, verified or broadcaster comments. For the biggest streams, keep a ~200-comment ring buffer in Redis, flush a snapshot to the **CDN** every 1 second and let viewers poll it, trading 1-2 s of latency for near-zero origin cost. The server tells clients which mode to use, with hysteresis so modes do not flap.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · What is slow mode and where must it be enforced?</summary>
+
+Slow mode is a per-user rate limit keyed by `(userId, streamId)` in Redis with a TTL such as 30 seconds. A user who posted inside the window gets a **429**. Enforce it at write time, before the broker, so it cuts volume at the source. Dropping comments after they are published wastes all the downstream work.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · A viewer's connection drops for 30 seconds. How do they catch up without gaps or duplicates?</summary>
+
+Every comment carries a monotonic `eventId` sent as the SSE `id:`. On reconnect the browser sends `Last-Event-ID: N`, and the server replays events greater than N from a **Redis recent-events list**. Keeping the buffer in Redis, not per-server memory, means a reconnect landing on a different server still works. The client also stores the last `commentId` and can bridge with `GET /comments?since=`. Cap replay at about 5 minutes and dedup on the client with a ring buffer or a bloom filter.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · Do all viewers see comments in the same order?</summary>
+
+No, and that is a deliberate trade-off. Keying the Kafka topic by `streamId` puts a stream's comments in one partition, so they are ordered within a region. Comments posted in different regions are merged best-effort, and delivery paths can reorder, so two viewers may see slightly different sequences. Total order needs a central sequencer, which becomes a bottleneck and single point of failure. For a live chat that over-delivers on a guarantee nobody needs.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · One slow client sits on a 10K comments/sec stream. What happens to the server?</summary>
+
+Its send buffer grows without bound. At 10K comments/sec and 100 bytes each, that is about 1 MB/sec, or 60 MB per minute for one client. Thousands of them OOM the process. Comments are ephemeral, so **drop, never block**. Use a bounded per-client channel (for example 512 events), do non-blocking sends from the pub/sub reader, and close persistently lagging connections so the client reconnects and catches up. The producer must never wait on a slow consumer.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · A big streamer goes live and millions of clients connect in seconds. What protects you?</summary>
+
+This is a **thundering herd**, as is a mass reconnect after a deploy. Mitigations: client **exponential backoff with full jitter**, connection admission control returning 503 with `Retry-After`, pre-scaling the connection tier 10-15 minutes before scheduled streams, staggered acceptance after a restart, and rolling deploys with connection draining. Also do not reshuffle the hash ring during a surge: keep the hot stream where it is and add servers for new connections only.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Staff</strong> · How do you size the connection tier?</summary>
+
+Each connection costs about 64 KB of kernel socket buffer, so 1M connections is about **64 GB of RAM** before any app state. A 256 GB box holds about 3M in theory and 1-1.5M in practice. Run a dedicated stateless connection tier that only multiplexes pub/sub channels to sockets, scaled on connection count, separate from application servers scaled on request rate. Use regional connection servers, because a Tokyo viewer reaching us-east-1 pays about 150 ms per round trip, most of the 200 ms budget.
+
+</details>
 
 ---
 
