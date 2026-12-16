@@ -16,13 +16,23 @@
 
 ## 🧒 Layman's Explanation
 
-Imagine you record a huge home movie and want friends around the world to watch it on all kinds of devices — phones, laptops, TVs. Handing each friend the entire multi-gigabyte file is a nightmare: the download takes forever, and if their internet hiccups halfway, they start over from scratch. So YouTube does two clever things.
+Imagine sharing a huge home movie with friends on phones, laptops and TVs. Sending the whole file is slow, and one dropped connection ruins it. So when you upload, the movie is chopped into thousands of few-second **clips**, each re-recorded at several quality levels, and an **index card** lists where every clip lives (the manifest). When a friend presses play, their app reads the card, grabs the first clips at a quality that fits the connection and keeps fetching, dropping to lower quality if the internet slows down.
 
-First, when you upload, it chops your movie into thousands of tiny few-second clips and re-records each clip at several quality levels (crisp HD, medium, low). It also writes an "index card" (a *manifest*) listing where every clip lives.
+```mermaid
+flowchart LR
+  A["Home movie<br/>(original upload)"] --> B["Chopped into clips<br/>(segments in several formats)"]
+  B --> C["Index card<br/>(manifest file)"]
+  B --> D["Clip shelf<br/>(S3 behind a CDN)"]
+  C --> E["Friend's app picks quality<br/>(adaptive bitrate player)"]
+  D --> E
+  style A fill:#FFE4B5
+  style B fill:#e1f5ff
+  style C fill:#f3e5f5
+  style D fill:#FFF6C9
+  style E fill:#90EE90
+```
 
-Second, when a friend hits play, their app reads the index card, grabs just the first few seconds at a quality that matches their connection, and starts playing immediately while quietly fetching the next clips — automatically dropping to lower quality if their WiFi gets shaky and climbing back up when it recovers. Copies of the popular clips are also kept in a warehouse near each viewer (a **CDN**) so the data doesn't have to travel across the world. That's the whole trick: split, re-encode, index, and stream adaptively from a nearby copy.
-
----
+## 🧭 Overview
 
 Practice with guided hints and real-time feedback
 
@@ -398,6 +408,100 @@ Answer the question below to find your gaps.
 - **Post-processing is a DAG.** Split → transcode each segment (plus audio/transcript) → generate manifest files → mark complete. Segment transcoding is CPU-bound and parallelized across workers, orchestrated by a system like Temporal, with S3 holding intermediate files.
 - **Streaming is adaptive and client-driven.** The client reads a manifest file (an index of every segment in every format) and switches segment quality up or down as network conditions change, avoiding buffering.
 - **Scale for an extreme read skew.** Guard against hot video partitions with replication plus an LRU metadata cache partitioned by `videoId`, and push popular segments and manifest files to CDN edges so streams are served close to viewers.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧭 Requirements and Storage
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the core requirements and scale for a YouTube design?</summary>
+
+Core features are uploading videos and streaming them. Non-functional needs are high availability over consistency, large videos (tens of GB), low-latency streaming even on low bandwidth, resumable uploads, and scale of about 1M uploads and 100M watches a day. Search, comments, recommendations and view counts are out of scope. With so few features, the non-functional requirements carry the complexity.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Where do you store video metadata and the video bytes, and why?</summary>
+
+At about 1M uploads a day, there are about 365M metadata records a year, so use a horizontally partitionable store such as Cassandra, partitioned by `videoId`. Video bytes go in blob storage like S3. The client uploads directly using a **presigned URL**, so the API becomes `POST /presigned_url` with only metadata in the request, and multi-GB files never pass through application servers.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Define codec, container, bitrate and manifest file in one line each.</summary>
+
+A **codec** compresses and decompresses video. A **container** is a file format that holds the video, audio and metadata. **Bitrate** is bits transmitted per unit time and rises with resolution and frame rate. A **manifest** is a text file describing the streams, with a primary manifest listing all versions of a video and media manifests listing segments. The page uses "video format" for a container and codec combination.
+
+</details>
+
+### 🎞️ Processing and Streaming
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Compare storing the raw file, storing converted whole files, and storing converted segments.</summary>
+
+The raw file alone fails because devices need different formats. Converted whole files fix format but a client cannot fetch just part of a video. Splitting into short segments and converting each into several formats is strictly better and enables efficient streaming. The cost is a more complex processing pipeline and the need to store references to every segment.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · Why not let the player download the whole video before playing?</summary>
+
+A 10GB video takes 13 or more minutes on a 100 Mbps connection, and a network drop in a single request loses all the progress. Streaming segments lets playback start in seconds and failures cost one segment.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Walk me through how adaptive bitrate streaming works from the client's side.</summary>
+
+The client fetches `VideoMetadata`, which points to the manifest in S3. It downloads the manifest, chooses a format based on network and settings, and downloads the first segment in that format. It plays while fetching more. If bandwidth drops, it switches to lower-resolution segments to avoid stalls, and back up when it improves. This needs segments in several formats and a manifest created at upload time. The client becomes an active participant.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · Design the video post-processing pipeline. What runs in parallel and what orchestrates it?</summary>
+
+The outputs are segment files in several formats and manifest files in S3. Steps: split the original into segments (for example with ffmpeg), transcode each segment and process audio and transcripts, create manifests, then mark the upload complete. It is a **DAG** of work. Segments are independent, so transcoding, the CPU-bound expensive step, runs in parallel across many workers. An orchestrator such as Temporal assigns work, and S3 holds intermediate files so workers pass URLs, not files. A queue absorbs upload bursts.
+
+</details>
+
+### ⬆️ Uploads and Scale
+
+<details>
+<summary><strong>Q8 · Senior</strong> · How do you make large uploads resumable?</summary>
+
+The client splits the file into chunks of about 5 to 10MB, each with a fingerprint hash, and posts `VideoMetadata` with a `chunks` list marked `NotUploaded`. It uploads each chunk to S3, which returns a part number and ETag. The client relays that to the backend, which verifies it and marks the chunk `Uploaded`. After `CompleteMultipartUpload`, S3 emits one event that starts processing. To resume, the client reads the metadata and skips uploaded chunks. In practice, S3 multipart upload handles this.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Walk through how each component scales for 1M uploads and 100M views a day.</summary>
+
+The Video Service is stateless, so scale it horizontally behind a load balancer. Cassandra scales through leaderless replication and consistent hashing, partitioned by `videoId`. The processing service scales with internal queueing and workers. S3 scales elastically within a region, but needs cross-region replication or a CDN for geo-distributed users. The risks are hot videos on one metadata node and distance between viewers and S3.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · A video goes viral. What gets hot, and what do you do about it?</summary>
+
+The node holding that video's metadata can become hot. Replicate it to a few nodes through Cassandra tuning and add a cache for popular metadata. For the video bytes, use a **CDN** to cache popular segments and manifest files at edge servers near users, which cuts travel distance and latency. Reads vastly outnumber writes, so aggressive caching is the main lever.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · How could you speed up the time from upload to playable?</summary>
+
+The base design uploads the whole file before processing. To speed it up, pipeline upload and processing: the client segments the video and uploads segments, and the backend begins processing them before the upload finishes. The cost is more client logic and handling partial uploads.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · What would you add to resume watching where the user left off, or to count views?</summary>
+
+Resuming needs more data stored per user per video, such as the last position. View counts can be a dedicated deep dive, choosing between exact and estimated counts. Both are out of scope in the base design, so call out the extra storage and write load, and confirm with the interviewer before designing them.
+
+</details>
 
 ## 📚 Related Concepts
 

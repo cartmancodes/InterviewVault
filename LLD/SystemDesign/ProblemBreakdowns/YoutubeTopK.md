@@ -19,9 +19,20 @@ Watch the author walk through the problem step-by-step
 
 ## 🧒 Layman's Explanation
 
-Imagine YouTube as a stadium with billions of turnstiles clicking every second, and you run the giant scoreboard that shows the "most-watched videos." Someone can walk up at any moment and ask for the top 100 videos of the last hour, the last day, the last month, or of all time — and they want the answer instantly. If you tried to recount every click each time someone asked, you'd never finish before the next person asked. So instead you keep a running leaderboard that's always up to date, and hand it out the moment it's requested.
+Imagine YouTube as a stadium with billions of **turnstiles** clicking every second, and you run the giant **scoreboard** of the most-watched videos. Someone can ask for the top ten at any moment. You cannot re-count the whole stadium each time. Instead, a team **tallies clicks in small batches** (per video, per hour), and a runner keeps one **ready-made scoreboard** per time window: last hour, day, month and all-time. Anyone asking just reads the latest board, which is at most a minute out of date.
 
-The tricky parts are all about scale and time. Because so many clicks come in at once (about 700,000 per second), you don't scribble each one into the ledger individually — you group clicks for the same popular video together and write them in batches. Because people ask about *windows* of time, you keep a separate scoreboard for each window and slide the boundaries as the clock ticks. And if being roughly right is good enough (the #1 video usually beats #2 by thousands of views, not one), you can use a clever memory-saving trick called a Count-Min Sketch that remembers *how many times* it has seen something without remembering *what* it saw — shrinking the scoreboard from tens of gigabytes down to hundreds of megabytes.
+```mermaid
+flowchart LR
+  A["Turnstile clicks<br/>(view events in Kafka)"] --> B["Tally team, batches per video<br/>(Flink hourly aggregation)"]
+  B --> C["Per-window tallies<br/>(window tables in the database)"]
+  C --> D["Ready-made scoreboards<br/>(precomputed top K cache)"]
+  D --> E["Fan asks for top ten<br/>(top K service)"]
+  style A fill:#FFE4B5
+  style B fill:#e1f5ff
+  style C fill:#f3e5f5
+  style D fill:#FFF6C9
+  style E fill:#90EE90
+```
 
 ## 🎯 Understanding the Problem
 
@@ -636,6 +647,125 @@ Answer the question below to find your gaps.
 - **Keep one indexed aggregate table per window.** Maintaining `VideoViewsLastHour/Day/Month` (plus all-time) with an index on `views` makes top-K reads an `O(k)` index read — you push complexity onto the writes (4 tables instead of 1).
 - **Flink-native state can remove Postgres entirely.** Aggregation, rolling windows, and the top-K heap can all live in Flink's checkpointed state, writing results straight to Redis — elegant, but it leans heavily on the interviewer's Flink familiarity.
 - **Approximation buys huge memory savings.** When precision isn't required, a Count-Min Sketch plus a sorted set trimmed to 1000 entries cuts memory from ~64GB+ full hash tables to hundreds of megabytes — at the cost of durability concerns and losing exactness.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧭 Requirements and Estimation
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What requirements would you clarify first for a top-K views system?</summary>
+
+The time windows, the window type, how big K can be, late-event tolerance, precision and latency. The page settles on tumbling windows of 1 hour, 1 day and 1 month plus all-time, K up to 1,000, results at most 1 minute behind, precise (no approximation), and responses in tens of milliseconds. Arbitrary time periods are out of scope. Small changes to these requirements change the design a lot.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Explain sliding versus tumbling windows with an example at 10:06.</summary>
+
+A **sliding** last-hour window at 10:06 covers 9:06 to 10:06. A **tumbling** window covers the last full hour on boundaries, 9:00 to 10:00. Tumbling windows are much easier, so propose them first and let the interviewer object. Sliding windows require removing old views as new ones arrive.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · Estimate the write rate and storage for this system.</summary>
+
+70B views a day over about 100k seconds is about 700k writes a second, far beyond the 10k or so writes a second a relational node handles. Video count: about 1M new videos a day over 10 years is about 3.6B videos. An ID and count at 8 bytes each is about 16 bytes, so about 64GB for a table of all videos and counts. That 64GB is a useful number to remember for any full counter set.
+
+</details>
+
+### 🧱 The Base Design and Reads
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Walk me through the simplest all-time top-K design and its obvious problems.</summary>
+
+Consume view events from a Kafka topic partitioned by video ID, increment each video's counter in Postgres, and query `ORDER BY views DESC LIMIT k` using an index on `views`. The problem is writes: every view updates the table and the index, taking writes from O(1) to O(log n), and one Postgres instance cannot take 700k writes a second. Flag it and move on.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · How do you extend the table for time windows, and why does that query hurt?</summary>
+
+Add an hour-grain timestamp column, with one row per video per hour. Windowed queries then `SUM(views)` with `GROUP BY videoId` over the window and `ORDER BY` the sum. This forces scans over billions of rows, so it is slow. The number of rows also grows because each video has many rows.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · How do you serve top-K reads in tens of milliseconds? Compare a cache with precomputation.</summary>
+
+The 1 minute freshness allowance makes caching and precomputation possible. A cache keyed `top-k:{window}:{truncated_timestamp}` with a TTL of a couple of hours gives sub-millisecond hits. When an entry expires, requests flood the database and miss the SLA, which request coalescing only partly fixes. A cron that precomputes each window's top K and warms the cache fixes that, so requests only read the cache. The cost is operating the cron. Keeping entries for a couple of hours allows serving stale data if the job is late.
+
+</details>
+
+### ✍️ Scaling Writes
+
+<details>
+<summary><strong>Q7 · Senior</strong> · How would you shard ingestion, and how do you compute a global top K across shards?</summary>
+
+The topic is already partitioned by video ID, so run a consumer per partition and shard the database the same way. To get about 10k writes a second per shard from 700k, you need about 70 shards. The global top K is the merge of each shard's top K, which is guaranteed to contain the true top K. The cron queries each shard and merges.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · 70 database instances is wasteful. How does batching with Flink help?</summary>
+
+Many views hit a small set of popular videos, so aggregate before writing. A Flink job sums views per video over a 1 hour tumbling window and writes one row per video per hour. Writes shrink by roughly 2 to 100 times and arrive as a big batch, which databases handle well. Shard count can drop to about 5 to 10. The page also uses `BoundedOutOfOrdernessWatermarkStrategy` with about 30 seconds of lateness (under the 1 minute limit), and Flink checkpoints with Kafka offsets so it can rewind after a failure.
+
+</details>
+
+### 🏆 Optimizing Top-K Queries
+
+<details>
+<summary><strong>Q9 · Staff</strong> · A month-long top-K query scans hundreds of gigabytes. How do you fix it?</summary>
+
+Two options. Coarser granularity: also store daily and monthly aggregates by cron, so large windows sum fewer rows, but the cron adds database load and is still slow. Better: maintain a table per window, such as `VideoViewsLastHour`, with an index on `views`, so the query is a simple index read. The cost is moving complexity to writes: each hourly flush now updates four tables. Bulk-write tuning such as unlogged tables and batch sizes helps.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · Could you drop the database and do top K inside Flink? When would you not?</summary>
+
+Yes. Keep window counts in Flink state (RocksDB moves state to disk), have a rolling-window aggregator emit counts, a top-K aggregator keep a heap per window, and write the result straight to Redis every minute, with no cron. Kafka offsets and checkpoints give recovery. The page warns that it relies on the interviewer and candidate knowing Flink well and generally does not recommend it for interviews.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · How would you support sliding windows, and what is the product-level shortcut?</summary>
+
+Aggregate at minute grain. Each minute, read the minute that is exactly 60 minutes old as the decrement, write the new minute's views, and apply increment minus decrement to the window table. This is complex: you now read as well as write, and minute-grain data must be kept for a month. A smart alternative is sliding for the last hour and tumbling for day and month, since long windows change slowly. Another option is a second consumer group that decrements on a lag, needing a month or more of Kafka retention. Flink native sliding windows with a 1 minute slide multiply memory by 43,200.
+
+</details>
+
+### 🎯 Approximation and Specialized Stores
+
+<details>
+<summary><strong>Q12 · Staff</strong> · How can approximation make this cheaper, and what are the risks?</summary>
+
+Top videos usually differ by large margins, so a **Count-Min Sketch** can estimate counts in far less memory than a full table. A sketch only supports `add` and `estimate`, so pair it with a trimmed sorted list or heap of 1,000 entries. On each view, add, estimate, and update the sorted list. Do this per window. In Redis you get CMS commands and sorted sets, but a crash between steps can lose data, and rebuilding from Kafka is slow. In Flink, the state is checkpointed, which is more resilient. Plain sketches do not handle sliding windows, since you must remove old views.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · Would InfluxDB or Prometheus suit this problem?</summary>
+
+No. They are good at querying one series at a time, such as a single video's graph. With billions of distinct `videoId` series, a `top()` query has to scan everything, and they cannot handle that cardinality. A time-series database that leans analytic, such as TimescaleDB, fits better.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · How would TimescaleDB or a real-time OLAP store fit?</summary>
+
+TimescaleDB is Postgres with hypertables partitioned by time. Model hourly aggregates as a hypertable and use continuous aggregates to maintain last hour, day and month rollups, indexed on `views`. This closely resembles the earlier design. OLAP stores (Druid, Pinot, ClickHouse) pre-aggregate on ingest, through rollups, star-tree indexes or materialized views. You still need a cache for the SLA and sharding for scale, and they can be flaky at scale from node outages and compaction. Use them only if you can explain how they work.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Senior</strong> · If the cron fails or Flink falls behind, what does the user see?</summary>
+
+Because cache entries live a couple of hours, the top-K service can keep serving slightly stale results instead of nothing, which fits the soft 1 minute freshness goal in degraded conditions. Monitor how far behind the precompute job is. For Flink, restart from the last checkpoint and replay from Kafka, so no views are lost, only delayed.
+
+</details>
 
 ## 📚 Related Concepts
 

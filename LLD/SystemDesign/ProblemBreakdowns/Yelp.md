@@ -17,9 +17,20 @@ Practice with guided hints and real-time feedback
 
 ## 🧒 Layman's Explanation
 
-Imagine a giant, well-organized phone book for every restaurant, bar, and shop in town — except this phone book can also tell you, at a glance, how good each place is. You can flip to it three ways: by name ("that coffee shop called Blue Bottle"), by where you are ("anything near me"), or by what kind of place it is ("pizza"). Once you find a spot, you can read what other people thought and add your own star rating and a short note.
+Picture a giant **phone book** for every restaurant, bar and shop in town, which also shows how good each place is. Millions of people flip through it every day, but only a handful write in it. So the book keeps separate **card catalogs** for names, for shelf locations and for kinds of place, so any lookup is fast. Each place's star rating is kept on its card and updated whenever someone writes a review, so nobody has to recount all the reviews. One review per person per place is enforced by the book's own binding rules.
 
-The tricky part is that millions of people are *flipping through the book* every day, but only a tiny handful actually *write in it*. So the whole system is built to make looking things up lightning-fast — the way a librarian keeps separate card catalogs for titles, for shelf locations, and for genres — while treating the rare act of leaving a review as something simple that just needs to stay honest (one review per person per place, and a star rating that updates the moment you vote).
+```mermaid
+flowchart LR
+  A["Reader looks up a place<br/>(search request)"] --> B["Three card catalogs<br/>(geo, text and category indexes)"]
+  B --> C["Place card with stars<br/>(business with average rating)"]
+  D["Rare writer<br/>(review request)"] --> E["Binding rule<br/>(unique user and business constraint)"]
+  E --> C
+  style A fill:#FFE4B5
+  style B fill:#e1f5ff
+  style C fill:#90EE90
+  style D fill:#FFE4B5
+  style E fill:#FFF6C9
+```
 
 ## 🎯 Understanding the Problem
 
@@ -562,6 +573,107 @@ Answer the question below to find your gaps.
 - **Geospatial search needs specialized indexes.** A plain B-tree on lat/long forces full scans; use geohashes, quadtrees, or R-trees for location, an inverted index for name, and a B-tree for category.
 - **Elasticsearch vs. Postgres extensions is a simplicity trade-off.** Elasticsearch covers all three index types but can't be a source of truth and needs CDC to stay in sync; PostGIS + pg_trgm avoid the consistency problem entirely for this small dataset (~10GB businesses, ~1TB reviews).
 - **Predefined locations mean polygons, not radii.** Map location names to polygons (GeoJSON) and pre-compute each business's encompassing `location_names` at creation so requests hit a simple inverted index instead of per-request bounding-box math.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧭 Requirements and Design Choices
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the core requirements and scale for Yelp, and what shapes the design?</summary>
+
+Search by name, location (lat/long) and category, view a business with its reviews, and leave a review with a mandatory 1 to 5 rating and optional text. The goals are search under 500ms, high availability where eventual consistency is fine, and 100M daily users with 10M businesses. The extra constraint is one review per user per business. The huge read to write imbalance (reads far outnumber reviews) shapes everything: reads need to be fast and the write path stays simple.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why is the Review Service separate from the Business Service, and does it need its own database?</summary>
+
+Separate services make sense when functionality is closely related and when read and write patterns differ. Users search and view constantly but rarely review, so they scale independently. A separate database is optional. The page says many systems share a database, so it is a "maybe", not a rule. State the trade-off either way.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · How would you size the data, and does it need a distributed store?</summary>
+
+10M businesses at about 1KB each is about 10GB. With 100 reviews each at 1KB, reviews are about 1TB. That is small enough for a single Postgres setup with extensions, so heavy sharding is not needed. Review writes are tiny too, about 1 a second at the page's read to write ratio, so no queue is needed on the write path.
+
+</details>
+
+### ⭐ Ratings and Review Constraints
+
+<details>
+<summary><strong>Q4 · Mid</strong> · How do you show an average rating in search results without recomputing it for every search?</summary>
+
+Computing `AVG` over a join on every search is too slow and wasteful at this scale. A daily or hourly cron job precomputes it, but then new reviews are not reflected, which feels wrong to the reviewer. The best approach is to store `num_reviews` and `average_rating` on the business and update them synchronously on each review with `(old_rating * num_reviews + new_rating) / (num_reviews + 1)`, which is cheap.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Two reviews arrive at the same time for the same business. What can go wrong and how do you fix it?</summary>
+
+A lost update. Both read `(100, 4.0)`, one writes `(101, 4.01)`, and the other overwrites it with `(101, 3.99)`. The correct result is about 4.00 over 102 reviews. Use **optimistic locking**: the update succeeds only if `num_reviews` still has the value read, and a failed writer re-reads and recomputes. The page prefers this over a message queue, which adds complexity the tiny write rate does not justify.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · How do you guarantee one review per user per business?</summary>
+
+Enforce it in the database with a unique constraint on `(user_id, business_id)`. An application-layer check breaks when other services or backfills write reviews, and it has a race where two simultaneous requests both pass. With the constraint, one insert wins and the other errors, and you return that error to the client. Constraints belong as close to the persistence layer as possible.
+
+</details>
+
+### 🔎 Search
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Why is a B-tree index on latitude and longitude not good enough for location search?</summary>
+
+A B-tree handles one-dimensional ranges well, but a bounding box is a range on two dimensions, and the index has no notion of spatial closeness. It treats the two columns as independent values. Use a geospatial index such as geohash, quadtree or R-tree. Combined with a `LIKE '%coffee%'` name filter, the query would still be very slow.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Which index does each search filter need?</summary>
+
+Location needs a geospatial index (geohash, quadtree or R-tree). Name needs a full-text index built on an inverted index. Category needs a plain B-tree. One search-optimized store that supports all three, such as Elasticsearch, can answer a combined query and return ranked results.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · How do you keep Elasticsearch consistent with the primary database?</summary>
+
+Never use Elasticsearch as the primary database, since it is not built for ACID transactions or strict integrity. Keep the primary store, such as Postgres, as the source of truth and use **change data capture**. Changes are written as events to a queue or stream, and a consumer applies them to Elasticsearch. The cost is a sync pipeline and a short lag.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · Would you use Elasticsearch or Postgres with extensions, given this data size?</summary>
+
+At about 1TB, Postgres with PostGIS for geospatial indexing and a text search extension is reasonable, and it avoids a second system and its consistency problems. Elasticsearch is stronger for full-text search at very large scale and for ranking. The page notes that staff candidates are expected to spot this simpler option because the write throughput is tiny. State the trade-off: simplicity and consistency versus search power at scale.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · The interviewer bans Elasticsearch. What do they want to hear?</summary>
+
+First, pick and justify a geospatial index, weighing geohash against quadtree (R-tree can be mentioned). Second, do **second-pass filtering**: the index returns approximate candidates, so compute the exact distance and drop those outside the radius. Third, sequence the phases to shrink the search space fast. Distance is usually the most restrictive filter, so apply it first, then name and category filters on the smaller set.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · How do you support searches like "Pizza in the Mission" or "NYC"?</summary>
+
+A radius around a point does not fit cities and neighborhoods, which have irregular shapes. Map each location name to a polygon, using a `locations` table with name, type and polygon sourced from public datasets such as GeoJSON data, and index the name. Then filter businesses inside the polygon, using PostGIS or the Elasticsearch `geo_shape` query.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · Filtering inside a polygon on every request is expensive. What is the better design?</summary>
+
+Precompute the areas for each business when it is created, and store them as a list of location identifiers such as `["bay_area", "san_francisco", "mission_district"]`. Index that field as a keyword in Elasticsearch, so a location search becomes a cheap inverted-index lookup. The geometry work happens once at creation. The cost is recomputing the list if polygons change.
+
+</details>
 
 ## 📚 Related Concepts
 

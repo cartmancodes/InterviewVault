@@ -17,9 +17,20 @@ Practice with guided hints and real-time feedback
 
 ## 🧒 Layman's Explanation
 
-Imagine you go for a run with a notebook in your pocket. Every few seconds you jot down exactly where you are. You don't phone a friend after every single step to tell them where you are — that would drain your phone battery and be pointless out in the woods where there's no signal anyway. Instead, you keep all your scribbles in your own notebook, and only when you get home and finish the run do you type the whole thing up and post it for your friends to see.
+Think of a run with a **notebook** in your pocket. Every few seconds you jot down where you are, and you add up your distance as you go. You do not phone a friend after every step, because that would drain your battery and the woods have no signal anyway. When you get home, you type the whole notebook up once and post it for friends. Your phone is the notebook and the **client does most of the work**. The server only receives the finished run.
 
-That is essentially how Strava works. Your phone is the notebook: it records your GPS coordinates locally, adds up the distance, and shows you your stats in real time — all without needing the internet. Once the run is done (and you have signal), it uploads everything in one go. The only time you'd want to "phone a friend" mid-run is if they're following along live — and even then, rather than a constant open call, they just check in every few seconds to see where you are. A leaderboard of who ran the farthest this week is like a scoreboard on the gym wall that gets updated as new results come in.
+```mermaid
+flowchart LR
+  A["Runner with notebook<br/>(phone app)"] --> B["Notes every few seconds<br/>(GPS buffer saved to local storage)"]
+  B --> C["Post once at the end<br/>(sync on completion)"]
+  C --> D["Club shelf<br/>(activity service and database)"]
+  D --> E["Friends read the shelf<br/>(activity list)"]
+  style A fill:#FFE4B5
+  style B fill:#e1f5ff
+  style C fill:#90EE90
+  style D fill:#f3e5f5
+  style E fill:#FFE4B5
+```
 
 ## 🎯 Understanding the Problem
 
@@ -485,6 +496,107 @@ Answer the question below to find your gaps.
 - **Storage is large but manageable (~547.5 TB/year).** Handle it with time-based sharding (recent activities are queried most), data tiering (hot → warm → cold/S3), and caching only if read latency becomes a problem.
 - **Realtime friend-following favors polling over WebSockets.** Updates are predictable (every 2-5s) and second-level staleness is acceptable, so polling with intentional 5-10s buffering gives a smooth "live" experience without the complexity of persistent connections.
 - **Leaderboards evolve naive → periodic aggregation → Redis Sorted Sets**, using `ZINCRBY`/`ZRANGE` for real-time ranking and separate sorted sets per country/time-range filter.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧭 Requirements and Data Model
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Which non-functional requirements shape the Strava design, and which one is surprising?</summary>
+
+High availability over consistency, working with no network in remote areas, accurate local stats during the run, and 10 million concurrent activities. The surprising one is offline support, because it moves the work to the phone. Tracking locally satisfies offline use, accuracy of local stats and much of the scale requirement in one move.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why track elapsed time as a log of status and timestamp pairs instead of one start timestamp?</summary>
+
+With only a start timestamp, elapsed time keeps growing during a pause, so the result is wrong. With a log of `STARTED`, `PAUSED`, `RESUMED` and `STOPPED` entries, you sum the durations between active pairs and skip pauses. The example in the page gives 15 minutes from 10 minutes plus 5. The log also unlocks "total time" versus "active time" and showing when and how long the athlete paused.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · How does the activity list for "me" and "friends" work, and how do you model friendships?</summary>
+
+Both modes query activities with state `COMPLETE`. The friends mode filters `userId IN` the user's friends. The friends table has `userId` and `friendId`, stored in both directions for each friendship, with a composite primary key on the pair and an index on `userId`. That makes a friend lookup efficient and prevents duplicates. The list returns partial activities, and the detail call loads the full route.
+
+</details>
+
+### 📴 Offline and Scale
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Walk me through how the app records an activity with no network. What happens if the phone dies mid-run?</summary>
+
+The app samples GPS at a constant interval (2 seconds for rides, 5 for runs) and keeps points in an in-memory buffer. About every 10 seconds it persists that buffer to local storage. On restart it reloads the saved data before recording more. So the worst case is losing about 10 seconds of data. When the activity completes and the device is online, it uploads everything in one request, chunked if the activity is very long, then clears the local buffer after the server confirms.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · The first design sent every GPS point to the server. What did local tracking change for the backend?</summary>
+
+Request volume dropped by about 100x because data is sent once at completion, not every few seconds. It also saves client bandwidth, and the user sees accurate stats instantly because the math happens on the device. As a result the backend stays a simple client-server architecture with no microservices, since there is little write load left to split out.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Estimate the storage for a year of activities.</summary>
+
+The page assumes about 100M activities a day, or about 36.5B a year. Metadata is about 100 bytes. A 30-minute activity with a point every 3 seconds has about 600 points, each 8 + 8 + 8 bytes for latitude, longitude and timestamp, so about 15KB. That gives about 547.5TB a year. It is large but manageable with time-based sharding, data tiering and caching if reads are slow.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · How would you shard and tier 547.5TB a year of activities?</summary>
+
+Shard by the activity's completion time, since most queries want recent activities. Tier by age: hot recent data on fast storage, warm data (3 to 12 months) on slower, cheaper storage, and cold data (over a year) on archival storage like S3. Caching is not the first priority, because read throughput is low, but it is the first fix if load times get bad. The trade-off is that old activities load slower.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Mid</strong> · Which database would you pick, and would you split the Activity Service into microservices?</summary>
+
+The database choice matters little here. The data is large but manageable, throughput is low, and the data is relational but not heavily so, so any major database works. For the service, read and write throughput is low after local tracking, so scale it horizontally when CPU, memory or network limits appear, instead of splitting it into services.
+
+</details>
+
+### 📡 Live Sharing and Leaderboards
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Friends want to follow a run live. Would you use WebSockets or polling?</summary>
+
+Polling, in the page's design. Updates are predictable, one every 2 to 5 seconds, and a few seconds of delay is acceptable, so persistent connections and pub/sub are over-engineering. The athlete's phone posts locations every 2 to 5 seconds, and friends poll at the same interval, offset for latency. WebSockets or SSE would work but add complexity. Know when real-time infrastructure is not necessary.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · What is the smart buffering trick for live following, and what does it cost?</summary>
+
+The friend's client deliberately lags the displayed location by one or two update intervals, about 5 to 10 seconds. That gives smooth, continuous animation instead of jumps between sparse points. The cost is that the live view is always a few seconds behind, which is fine here because friends do not need up-to-the-second data.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · Design a leaderboard of top athletes by distance. How does the design evolve?</summary>
+
+Start with a `GROUP BY` and `SUM` over all completed activities, which gets slow as rows grow. Next, a periodic batch job fills a pre-aggregated table. That is fast but eventually consistent and stale between runs. The scalable version uses **Redis sorted sets**, with user ID as member and total distance as score. On each activity, `ZINCRBY` the score, and read the top N with `ZRANGE`. The trade-off is keeping Redis consistent with the primary database.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · How do you add country and time-range filters to the Redis leaderboard?</summary>
+
+For country, keep a sorted set per country and update both the global and country sets on each activity. For time ranges, store a sorted set of activity IDs scored by timestamp and a hash per activity with user ID and distance. Query with `ZRANGEBYSCORE`, fetch the hashes, aggregate by user in memory and sort. Cache results with a short TTL. The risks are consistency between Redis and the database and the memory cost of many combinations of type, range and region.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · How do you keep Redis leaderboards correct when Redis updates fail or the data grows too big?</summary>
+
+The page says this needs a robust way to handle failures and retries when updating Redis, since the primary database stays the source of truth. For memory, storing every combination of activity type, time range and geography is too much, so you limit which combinations you keep. Say clearly that the leaderboard is a derived view that can be rebuilt from completed activities, so some staleness is an acceptable trade-off.
+
+</details>
 
 ## 📚 Related Concepts
 
