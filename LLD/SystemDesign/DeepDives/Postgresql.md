@@ -917,9 +917,9 @@ A **partial index**: `CREATE INDEX ... ON users(email) WHERE status = 'active'`.
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Estimate: a service needs about 30K simple indexed reads per second and 8K inserts per second. Is one PostgreSQL node enough?</summary>
+<summary><strong>Q5 · Senior</strong> · Estimate: a service needs about 30K simple indexed reads per second and 8K inserts per second. How do you decide whether one PostgreSQL node is enough?</summary>
 
-Reads probably yes, writes no. The page puts simple indexed lookups at tens of thousands per second per core (often 50K or more), but simple inserts at roughly **5K per second** on a single node. So 8K inserts need batching, write offloading, partitioning or sharding, and you would still add replicas for availability. These figures are rough and depend on hardware and workload.
+Reads are comfortable: the page puts simple indexed lookups at tens of thousands per second per core (often 50K or more), as long as the working set fits in RAM. Writes are the part to check, because every commit waits on a **WAL flush**. The page's rough figure is about 5K simple inserts per second per core, and fewer for updates that touch several indexes. So 8K inserts is plausible on a multi-core node with concurrent connections and batched commits, but it is close enough to the ceiling that you benchmark on real hardware and plan the next steps: batching, write offloading, partitioning, then sharding. Replicas add read capacity and availability, not write capacity.
 
 </details>
 
@@ -1023,7 +1023,7 @@ Under the default **Read Committed** level both transactions read `maxBid = 90`.
 <details>
 <summary><strong>Q19 · Staff</strong> · Compare row-level locking, serializable isolation and optimistic concurrency for fixing that. When do you pick each?</summary>
 
-**Row locking** (`SELECT ... FOR UPDATE`) suits cases where you know exactly which rows to lock, like the auction row. It has higher concurrency and no retries, but you must handle deadlocks. **Serializable** is simpler to write for complex multi-table transactions where it's hard to know what to lock, but it tracks dependencies, costs more, and one conflicting transaction is rolled back so the app needs retry logic. **Optimistic concurrency** uses a `version` column and works well when conflicts are rare, but wastes work and retries when they are frequent. PostgreSQL's Repeatable Read is stronger than the SQL standard requires and also prevents phantom reads.
+**Row locking** (`SELECT ... FOR UPDATE`) suits cases where you know exactly which rows to lock, like the auction row. It has higher concurrency and no retries, but you must handle deadlocks. **Serializable** is simpler to write for complex multi-table transactions where it's hard to know what to lock, but it tracks dependencies, costs more, and one conflicting transaction is rolled back so the app needs retry logic. **Optimistic concurrency** uses a `version` column and works well when conflicts are rare, but wastes work and retries when they are frequent. PostgreSQL's Repeatable Read is stronger than the SQL standard requires and also prevents phantom reads, but it still allows **write skew**, so it does not replace Serializable for every race.
 
 </details>
 

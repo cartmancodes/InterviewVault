@@ -349,7 +349,7 @@ Every key hashes to one of **16,384 hash slots**, and each slot is owned by a no
 <details>
 <summary><strong>Q5 · Mid</strong> · You use Redis as a cache. How do you handle staleness and a full memory?</summary>
 
-Use a **TTL** on each key to bound staleness, since Redis never returns a value after its TTL has expired. TTL does not solve memory pressure: by default Redis rejects writes once memory is full. For a cache configure an eviction policy such as `allkeys-lru`, which discards the least-recently-used keys (Redis approximates LRU by sampling). TTL answers how stale, eviction answers how full.
+Use a **TTL** on each key to bound staleness, since Redis never returns a value after its TTL has expired. TTL does not solve memory pressure: once `maxmemory` is reached, the default `noeviction` policy makes Redis reject writes. For a cache configure an eviction policy such as `allkeys-lru`, which discards the least-recently-used keys (Redis approximates LRU by sampling). TTL answers how stale, eviction answers how full.
 
 </details>
 

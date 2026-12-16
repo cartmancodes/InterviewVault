@@ -585,7 +585,7 @@ Each one fails in a specific way. A database is a **single point of failure** an
 <details>
 <summary><strong>Q2 · Mid</strong> · What are the three kinds of ZNodes and when do you use each?</summary>
 
-**Persistent** nodes stay until explicitly deleted and suit configuration such as a maximum message size. **Ephemeral** nodes are deleted when the creating session ends, which suits tracking live servers and online users. **Sequential** nodes get an increasing counter appended to their name, which is the basis of ordering, leader election and distributed locks. Data in a ZNode is small (typically under 1 MB), and the tree usually has many nodes, in the thousands.
+**Persistent** nodes stay until explicitly deleted and suit configuration such as a maximum message size. **Ephemeral** nodes are deleted when the creating session ends, which suits tracking live servers and online users. **Sequential** nodes get an increasing counter appended to their name, which is the basis of ordering, leader election and distributed locks. Every kind holds small coordination data (under 1 MB per node), never bulk data such as images or documents.
 
 </details>
 
@@ -608,7 +608,7 @@ A **watch** pushes a notification when a ZNode changes, so servers don't poll an
 <details>
 <summary><strong>Q5 · Mid</strong> · Why do ZooKeeper ensembles have 3, 5 or 7 servers, and how many failures can each tolerate?</summary>
 
-The ensemble needs a **majority (quorum)** to keep working, and odd sizes help with majority decisions. A 3-server ensemble tolerates 1 failure and a 5-server one tolerates 2. Running a single server would be a single point of failure. More servers add fault tolerance but make each write wait for a larger quorum.
+The ensemble needs a **majority (quorum)** to keep working, so an ensemble of 2f+1 servers tolerates f failures: 3 servers tolerate 1, 5 tolerate 2 and 7 tolerate 3. An even size buys nothing, since 4 servers still need 3 for a majority and so tolerate only 1 failure, the same as 3. Running a single server would be a single point of failure. More servers add fault tolerance but make each write wait for a larger quorum.
 
 </details>
 
@@ -622,14 +622,14 @@ All writes go to the **leader**, which broadcasts the change to followers using 
 <details>
 <summary><strong>Q7 · Senior</strong> · The network partitions the ensemble. What happens to writes, and why is that desirable?</summary>
 
-If no group has a majority, ZooKeeper does not process writes until the partition heals. That prevents **split-brain**, where different parts of the system accept conflicting updates and disagree about the state. In CAP terms, it chooses consistency over availability for writes. The side with a quorum can continue, so a 5-server ensemble split 3 and 2 keeps working on the 3-server side.
+If no group has a majority, ZooKeeper does not process writes until the partition heals. That prevents **split-brain**, where different parts of the system accept conflicting updates and disagree about the state. In CAP terms, it chooses consistency over availability. The side with a quorum can continue, so a 5-server ensemble split 3 and 2 keeps working on the 3-server side, while servers on the 2-server side stop serving their clients (unless read-only mode is enabled), and those clients reconnect to the majority side.
 
 </details>
 
 <details>
 <summary><strong>Q8 · Staff</strong> · How would you set the session timeout, and what happens when a session expires?</summary>
 
-A session stays alive through client heartbeats, and the timeout is typically 10 to 30 seconds. Too short, and brief network issues expire sessions and cause needless failovers. Too long, and real failures are detected slowly, so a crashed server's users stay marked online until its ephemeral nodes expire. When a session expires, all its ephemeral nodes are deleted and its watches are removed. A client that reconnects to another server before the timeout keeps its session.
+A session stays alive through client heartbeats. The client requests a timeout and the server clamps it between 2 and 20 tick times by default (4 to 40 seconds with the default 2-second tick), so you pick a value in that band for your failure-detection needs. Too short, and brief network issues expire sessions and cause needless failovers. Too long, and real failures are detected slowly, so a crashed server's users stay marked online until its ephemeral nodes expire. When a session expires, all its ephemeral nodes are deleted and its watches are removed. A client that reconnects to another server before the timeout keeps its session.
 
 </details>
 

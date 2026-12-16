@@ -282,7 +282,7 @@ Geohash cells have boundaries, so two points a meter apart can get completely di
 <details>
 <summary><strong>Q8 · Senior</strong> · How does Redis answer a nearby-drivers query?</summary>
 
-`GEOADD` interleaves latitude and longitude into a **52-bit geohash integer** and stores it as the score in a sorted set. A nearby query becomes a `ZRANGEBYSCORE` over a score range, which is the geohash prefix scan in different syntax. The same boundary caveat applies, so you check neighboring cells and filter by exact distance. The appeal is cheap writes, since a moving driver is just one score update.
+`GEOADD` interleaves latitude and longitude into a **52-bit geohash integer** and stores it as the score in a sorted set. A nearby query becomes a `ZRANGEBYSCORE` over a score range, which is the geohash prefix scan in different syntax. The same boundary caveat applies, and `GEOSEARCH` handles it for you: it scans the center cell plus its neighbors as score ranges, then drops candidates outside the exact radius. The appeal is cheap writes, since a moving driver is just one score update.
 
 </details>
 
