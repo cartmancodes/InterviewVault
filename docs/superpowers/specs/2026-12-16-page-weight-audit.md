@@ -1,176 +1,230 @@
 # Page weight audit: faster loads on slow connections
 
-**Status:** findings only. Nothing here is implemented yet. Each item below needs a
-go-ahead (and, for removals, a decision) before it becomes a plan.
+**Status:** every suggestion has been tested (2026-12-17). Nothing is implemented in
+the site yet. This doc records what each change does to real load times, which
+claims in the first draft turned out wrong, and which fix to do first.
 
-**Goal:** cut what a reader downloads before they can read a page, so the vault stays
-usable on slow mobile connections, without losing anything a reader relies on:
-diagrams stay sharp, readable and zoomable, practice questions and walkthroughs keep
-working, and dark mode is unchanged.
+**Goal:** make pages usable sooner on slow mobile connections without losing anything a
+reader relies on. Diagrams stay sharp, readable and zoomable, practice questions and
+walkthroughs keep working, and dark mode is unchanged.
 
-**How this was measured:** a local build of `master` at `761601f` (130 pages), plus
-live fetches from `cartmancodes.com` with `Accept-Encoding: br`. "gz" figures are
-gzip of the built file, which closely tracks the brotli bytes Cloudflare sends
-(the Core Concepts notes page is 241 KB gzip locally and 230 KB brotli live).
+## The answer: what to fix first
 
-## Where the bytes go today
+| Rank | Fix | What a reader on slow 3G gets | Effort | Risk |
+|---|---|---|---|---|
+| **1** | **Make `_headers` actually apply** (deploy with wrangler 4, plus the `! Cache-Control` fix) | Every page after the first: main content in **0.6 s instead of 1.2 s**, zero re-check requests. Security headers start working. | 2 small config edits | Low, if both edits ship together |
+| 2 | Landing-page sprite to WebP | `/` main content in **4.4 s instead of 30.6 s** (slow 4G: 1.3 s instead of 7.9 s) | 1 image + 1 CSS line | None seen (PSNR 43.9 dB) |
+| 3 | Round diagram coordinates | Core Concepts: 224 → 152 KB, full load 7.5 → 6.1 s. Pixel-level identical. | Build step | None seen |
+| 4 | Split landing-only CSS out of `site.css` | Every doc page: main content **120–290 ms sooner** | Build step | None (pixel-identical) |
+| 5 | Self-host fonts, **without** preload | Main content 30–150 ms sooner, full load 0–210 ms sooner | Build step | Preloading makes it worse |
+| 6 | WebP for content screenshots | No change to first view (they are below the fold). Saves data for readers who scroll: 7.3 MB → 1.1 MB across the site. | Asset conversion | None seen |
+| 7 | Diagrams as lazy `<img>` | Helps first view only on the ~8 diagram-heaviest pages, and **costs 27–90% more bytes** for a full read | Build step + `figures.js` fix | A trade-off, not a free win |
 
-| | Raw HTML | Compressed |
+**The most important fix is #1.** It is the only one that helps every page on the site,
+and it helps on every click after the first, which is how people study: open a page,
+follow a link, come back. It halves the time to readable content on those navigations,
+needs no change to any page, and also closes a real configuration bug: production
+currently sends none of the security headers in `_headers`, and serves the `_headers`
+and `_redirects` files themselves as public downloads.
+
+#2 is the biggest single-page win (7× faster), but it only affects the landing page.
+
+## How it was tested
+
+- **Variants:** each suggestion was applied on its own to a copy of the built site
+  (`master` at `761601f`, 130 pages), plus one copy with everything combined. The
+  repo and its build tooling were not changed.
+- **Load test:** headless Chrome with a mobile viewport (390×844, 2× DPR), 4× CPU
+  slowdown, cold cache, and two network profiles: **slow 4G** (150 ms latency,
+  1.6 Mbps) and **slow 3G** (400 ms latency, 400 kbps). Seven pages: `/`, `/vault/`,
+  `/notes/core-concepts/` (heaviest), `/answers/payment-system/`,
+  `/deep-dives/cassandra/`, `/concepts/database-indexing/` and
+  `/breakdowns/metrics-monitoring/` (the median page). Every figure is the median of 3
+  runs, or 5 runs for side-by-side comparisons of small effects. Metrics: LCP (the
+  moment the main content appears), load event, and bytes before load.
+- **Repeat visits:** open a page, follow a link to a second page, then go back, with
+  production's current headers (`max-age=0, must-revalidate`) vs one-year caching.
+- **Correctness:** pixel diffs against the baseline: 58 sampled diagrams across all
+  five diagram types, and 64 screenshots per variant (8 pages × 2 widths × 4 scroll
+  positions). Also a WebKit (Safari engine) render of diagrams loaded as images, a
+  functional test of the "Open full size" dialog, WebP PSNR/SSIM scores, and a local
+  `wrangler dev` under both wrangler versions to check header handling.
+- **Compression:** production sends brotli at roughly level 1–2 (Core Concepts arrives
+  as 230 KB). Byte figures below use that level unless stated otherwise.
+- **Limits:** Chrome's network emulation adds latency per request but does not model
+  new-connection setup (DNS, TLS). That understates the cost of third-party origins
+  such as Google Fonts, so #5 is probably worth more than measured. The local server
+  is not Cloudflare's edge.
+
+## Results by fix
+
+### 1. Make `_headers` apply in production (the top fix)
+
+**Finding:** the deploy job uses `cloudflare/wrangler-action@v3`, which installs
+**wrangler 3.90.0**. Production ignores `_headers`:
+
+- every asset is served `Cache-Control: public, max-age=0, must-revalidate`, so every
+  visit re-checks every CSS, JS and font file
+- `X-Frame-Options`, `X-Content-Type-Options` and `Referrer-Policy` are missing
+- `https://cartmancodes.com/_headers` and `/_redirects` download as plain files
+
+Reproduced locally: `wrangler@3.90.0 dev` behaves exactly like production, while
+`wrangler@4` (4.175.0) applies the rules.
+
+**Hidden second bug:** under wrangler 4, `/assets/site.css` matches both `/assets/*`
+(one year, `immutable`) and its own one-hour rule, and wrangler 4 **joins** the two
+into `max-age=31536000, immutable, public, max-age=3600`. Upgrading wrangler alone
+would therefore pin CSS and JS in returning visitors' browsers for a year. Each
+override needs a `! Cache-Control` line to detach the inherited value. Tested under
+wrangler 4: `site.css` and `vault.js` get one hour, and content-hashed diagrams keep
+one year.
+
+**Fix:**
+1. In `.github/workflows/deploy.yml`, give the wrangler action `wranglerVersion: "4"`.
+2. In `tools/template/_headers`, add `! Cache-Control` before every one-hour override.
+   Also add the unhashed files the list misses (`portfolio.js`, `vault.js`,
+   `progress.js`, and the landing sprite).
+3. After the deploy, check that `curl -sI https://cartmancodes.com/assets/site.css`
+   shows a single `max-age=3600`, and that `/_headers` returns 404.
+
+**Measured (slow 3G, median of 3):**
+
+| Step | Today | Fixed |
 |---|---|---|
-| All 130 pages | 28.4 MB | 5.8 MB |
-| Median page | — | 36 KB |
-| Largest page (`/notes/core-concepts/`) | 1,320 KB | 241 KB |
-| Pages over 100 KB compressed | 8 | |
+| First page (`/notes/caching/`) | LCP 2.1 s | 2.1 s (unchanged) |
+| Follow a link (`/notes/sharding/`) | LCP 1.2 s, 7 re-check requests | **0.6 s**, 0 |
+| Go back to the first page | LCP 1.3 s, 7 re-check requests | **0.7 s**, 0 |
 
-On the heaviest pages **over 90% of the HTML is mermaid diagrams pasted inline as
-SVG**: 19.6 MB of the 28.4 MB site-wide. A reader downloads every diagram on the
-page, including ones far below the fold that they may never scroll to, before the
-page finishes loading. The same diagrams are already published as standalone files
-at `/assets/diagrams/<hash>.svg` (used by the "Open full size" link), and those files
-are served with a one-year immutable cache.
+### 2. Landing-page sprite to WebP
 
-Symptom seen during the PR #5 release check: a `curl` of the 438 KB Payment System
-answer page timed out after 102 KB.
+`cartman-typing.png` is 1,324 KB. As WebP (q80) it is **44 KB** at PSNR 43.9 dB, which
+is visually identical. The 64 page screenshots differed by 0.02%.
 
-## Improvements, highest impact first
-
-### 1. Load mermaid diagrams as lazy images instead of inline SVG
-
-**What:** in `tools/figure-markup.mjs` `renderFigure`, emit
-`<img src="/assets/diagrams/<hash>.svg" loading="lazy" decoding="async" width height>`
-for mermaid diagrams (the `figure-diagram-*` path in `tools/build-site.mjs`) instead of
-inlining the SVG. Take `width`/`height` from the SVG `viewBox` so the page does not
-jump as images arrive. Keep inlining only the 4 walkthrough figures
-(`has-walkthrough`), because `figures.js` animates their `[data-step-key]` groups.
-
-**Saving (measured by rewriting the built pages):**
-
-| Page | Today (gz) | After (gz) |
+| `/` | Today | WebP |
 |---|---|---|
-| `/notes/core-concepts/` | 241 KB | 22 KB |
-| `/notes/caching/` | 178 KB | 25 KB |
-| `/notes/sharding/` | 157 KB | 23 KB |
-| `/answers/whatsapp/` | 156 KB | 24 KB |
-| `/answers/payment-system/` | 89 KB | 28 KB |
-| Median page | 36 KB | 22 KB |
-| Whole site | 5.8 MB | 2.7 MB |
+| Slow 3G LCP | 30.6 s | **4.4 s** |
+| Slow 4G LCP | 7.9 s | **1.3 s** |
+| Bytes before load | 1,431 KB | 150 KB |
 
-Diagrams then download only when scrolled near, in parallel, and are cached across
-pages and visits.
+`tools/template/cartman.png` (400 KB) is not used by anything, so delete it.
 
-**UX kept:** the "Open full size" dialog already handles `<img>` (`figures.js` falls
-back to `img.naturalWidth`). Dark mode keeps diagrams on a light canvas today, and an
-image keeps its own colours the same way. The "Read diagram labels" list under each
-figure keeps the diagram text in the HTML for screen readers and search.
+### 3. Round diagram coordinates (keep diagrams inline)
 
-**Risks to verify before shipping:**
-- Mermaid is configured with `htmlLabels: true` (`tools/diagram-theme.mjs:34`), so labels
-  are HTML inside `<foreignObject>`. Browsers render that inside an `<img>`, but it must
-  be checked on Safari/iOS. Fallback: render with `htmlLabels: false` (plain SVG text).
-- An SVG loaded as an image cannot use page CSS variables or fonts. The diagrams
-  already embed their own `<style>` and use Arial/Helvetica, so this should be a no-op,
-  but `node tools/check-motion.mjs` and `tools/check-visuals.mjs` may assume inline
-  SVG and need updating.
-- Text inside a diagram is no longer selectable with the mouse. The labels list covers
-  copy and search.
+Mermaid writes coordinates to 7–14 decimal places. Rounding to 1 decimal at build
+time (`tools/normalize-svg.mjs`):
 
-### 2. Shrink oversized raster images (~4 MB of images, one 1.3 MB landing-page sprite)
-
-Images already use `loading="lazy"`, so this mostly helps readers who scroll to them,
-plus the landing page, where the sprite loads up front.
-
-| File | Today | WebP q80 (measured) | Used on |
-|---|---|---|---|
-| `tools/template/cartman-typing.png` (2×2 sprite, CSS background) | 1,324 KB | 43 KB | landing page `/` |
-| `DeepDives/assets/cassandra-2…png` | 907 KB | 66 KB | Cassandra deep dive |
-| `DeepDives/assets/cassandra-1…png` | 526 KB | 70 KB | Cassandra deep dive |
-
-Six content SVGs are really screenshots: a PNG base64-encoded inside an SVG wrapper,
-0.4 to 1.5 MB each, about 5 MB in total:
-
-| File | Size | Embedded PNG |
+| Page | Today | Rounded |
 |---|---|---|
-| `Qhm__K-jUKko…svg` (copied twice, see §5) | 1,488 KB | 1,418 KB |
-| `4-FlujMqOp54…svg` | 856 KB | 851 KB |
-| `8-VTEX8ILxuC…svg`, `7MTf5pZ6beTR…svg`, `Ckv1iXTqtgpO…svg` | ~433 KB each | ~414 KB each |
+| `/notes/core-concepts/` | 224 KB | 152 KB |
+| `/answers/whatsapp/` | 125 KB | 97 KB |
+| `/answers/payment-system/` | 76 KB | 65 KB |
+| `/notes/caching/` | 128 KB | 123 KB |
 
-They are referenced from `ScalingReads.md`, `Caching.md`, `DatabaseIndexing.md` and
-`ProximitySearch.md`. Extract the PNG, convert it to WebP, and reference that directly
-(or keep the PNG with a `<picture>` WebP source). WebP is supported by every current
-browser.
-
-**How:** either convert once and commit the WebP files (simplest), or have the build
-convert PNG to WebP and emit `<picture>`. `cwebp` is available locally. CI would need
-it or a Node equivalent (`sharp`).
-
-### 3. Trim web fonts
-
-Every page loads IBM Plex Mono, Sans and Serif from Google Fonts in 11 weights: 10
-Latin `woff2` files, 226 KB. That means a render-blocking stylesheet from a third-party
-host and two extra connections, which hurts most on high-latency mobile networks.
-The build's own comment says weight 700 exists only for the portfolio landing page.
-
-- Request weight 700 only on the landing page. Check whether doc pages really use 500
-  and 600 in both Mono and Sans, and drop any weight that is only used once.
-- Optionally self-host the remaining `woff2` files under `/assets/fonts/` with
-  `font-display: swap` and a `preload` for the body font. That removes the third-party
-  stylesheet round trip, and the files get the existing one-year cache.
+Core Concepts full load on slow 3G: 7.5 s → 6.1 s. Pixel diffs on 58 diagrams: median
+0.18% and worst 1.1% of pixels, all anti-aliasing at shape edges.
 
 ### 4. Split portfolio-only CSS out of `site.css`
 
-`site.css` is 82 KB (18 KB compressed) and every doc page loads it, but about 34 KB of
-it is rules scoped to `body.portfolio` that only the landing page uses. Move those into
-`portfolio.css`, loaded only on `/`. It is a small saving per page, but it sits on the
-critical render path of every page.
+About 35 KB of `site.css` (82 KB) is rules scoped to `body.portfolio` or `.cartman`
+plus the `pf-*` keyframes. Moving them to `portfolio.css`, loaded only on `/`, was
+measured side by side with the baseline (5 runs each):
 
-### 5. Build hygiene (deploy size, no reader-facing change)
+| Page | Slow 3G LCP today → split |
+|---|---|
+| `/vault/` | 1,644 → 1,492 ms |
+| `/notes/core-concepts/` | 2,116 → 1,828 ms |
+| `/answers/payment-system/` | 2,060 → 1,812 ms |
+| `/dsa/heap/` | 1,668 → 1,520 ms |
 
-- `Qhm__K-jUKko…svg` (1.5 MB) is copied twice, under `CoreConcepts/assets/` and
-  `DeepDives/assets/`. Deduplicate identical assets by content hash so a reader who
-  visits both pages downloads it once.
-- `tools/template/cartman.png` (400 KB) is not referenced by the build or any template.
-  Delete it.
-- Mermaid coordinates carry 7–14 decimal places. Rounding to 1 decimal cuts diagram
-  bytes by about 10% raw and 15% compressed (3.61 MB to 3.08 MB across the 749
-  diagrams). This is low priority, but cheap to do in `tools/normalize-svg.mjs`.
-- Every diagram repeats an ~6 KB mermaid `<style>` block (4.7 MB across all diagrams).
-  Once diagrams are standalone files (§1) this is cached per diagram and matters less.
-  Trimming the unused rules (error icons, edge animations) is optional.
+All 64 screenshots are pixel-identical to the baseline.
 
-### 6. Related caching bug found during the audit
+### 5. Self-host fonts, without preload
 
-In `tools/template/_headers`, `/assets/*` is `immutable` for one year, and only some
-unhashed files are overridden to one hour. `portfolio.js`, `vault.js` and
-`progress.js` (and the cartoon PNG) are not overridden. A deploy that changes them can
-leave returning visitors on the old copy for up to a year. Either add them to the
-one-hour list or content-hash those filenames.
+- **Correction to the first draft:** trimming font weights saves nothing. Browsers
+  only download the faces a page uses, and Mono 700 is used on every page type, not
+  just the landing page. IBM Plex Sans is a single variable font file (40 KB) that
+  covers all its weights.
+- Self-hosting the 7 Latin files (with one shared variable Sans file) and adding
+  `<link rel="preload">` for Sans made LCP **about 300 ms worse**, because the
+  preload competes with HTML and CSS on a thin connection.
+- Self-hosting **without** preload beat the baseline on every page: LCP 30–150 ms
+  sooner, full load 0–210 ms sooner. Screenshots are identical (8 of 8 repeat runs).
+- The real gain is probably larger, since the test does not model the extra
+  connection setup to `fonts.googleapis.com` and `fonts.gstatic.com`.
 
-## Candidate feature removals (need your call)
+### 6. WebP for content screenshots
 
-These are features, not waste. None is removed without an explicit decision.
+| Asset | Today | WebP |
+|---|---|---|
+| `cassandra-2…png` | 907 KB | 66 KB |
+| `cassandra-1…png` | 526 KB | 70 KB |
+| `Qhm__K-jUKko…svg` (PNG wrapped in SVG) | 1,488 KB | 213 KB |
+| All 6 PNG-in-SVG files | 5.3 MB | 0.78 MB |
+| All content PNGs over 100 KB | 2.0 MB | 0.33 MB |
+
+PSNR is 39.9–43 dB, and a 1:1 visual check of the worst case (Cassandra seat map,
+39.9 dB) shows no visible difference. These images are lazy-loaded below the fold, so
+LCP does not change. The saving is data for readers who scroll. Converting the
+embedded PNG to WebP inside the same SVG wrapper keeps any vector text on top.
+
+### 7. Diagrams as lazy `<img>`: a trade-off
+
+What the first draft got right: first-view bytes drop sharply on diagram-heavy pages
+(Core Concepts HTML 224 KB → 23 KB). Core Concepts full load on slow 3G goes from
+7.5 s to 4.5 s, and LCP from 2.1 s to 1.9 s.
+
+What it missed:
+- **Total bytes for a full read go up.** Inline, all of a page's diagrams compress
+  together and share their repeated style blocks. As separate files each pays its own
+  way: Core Concepts 224 → 284 KB (35 files), Caching 128 → 242 KB (48 files),
+  WhatsApp 125 → 179 KB.
+- **No gain on typical pages.** The median page's LCP did not change.
+- **Repeat views only stay cheap once fix #1 lands.** Today every image would be
+  re-checked on every visit.
+
+Verified to work: WebKit renders all diagram types (flowchart, sequence, state, ER,
+mindmap) correctly from an `<img>`, including the HTML labels inside
+`foreignObject`, so the Safari risk in the first draft did not materialize. The
+"Open full size" dialog opens, zooms and closes. One bug to fix if this ships: an SVG
+`<img>` reports `naturalWidth` 300, so `figures.js` opens large diagrams at its
+800 px minimum. It should read the `width` attribute instead. Rounding the `height`
+attribute shifts the image by 1 px, which is invisible but avoidable.
+
+Recommendation: do #1 and #3 first, then reconsider. If it is still wanted, a hybrid
+(inline the first one or two diagrams, lazy-load the rest) on pages with more than
+about 10 diagrams keeps the first-view win where it matters.
+
+### Everything combined
+
+Fixes 2–7 applied together, measured with the font variant that still had the
+preload, so these numbers slightly understate the recommended set. Fix #1 is not
+included, because it only affects repeat visits.
+
+| Page | Slow 3G load, today → all fixes |
+|---|---|
+| `/` | 30.6 s → 3.9 s |
+| `/notes/core-concepts/` | 7.5 s → 3.6 s |
+| `/answers/payment-system/` | 4.7 s → 3.7 s |
+| Median page (`/breakdowns/metrics-monitoring/`) | 4.2 s → 3.6 s |
+
+## Corrections to the first draft
+
+| First draft said | Testing showed |
+|---|---|
+| Weight 700 is only needed on the landing page, so trim weights | Mono 700 is used everywhere, and browsers already skip unused weights. Trimming saves nothing. |
+| `portfolio.js`, `vault.js` and `progress.js` get a stale one-year cache | Production applies no cache headers at all. The real staleness risk is the joined `Cache-Control` that appears once `_headers` works (fix #1). |
+| Lazy diagram images: whole site 5.8 MB → 2.7 MB | True for first-view HTML, but a full read downloads 27–90% more. |
+| Safari may not render HTML labels in an SVG `<img>` | WebKit renders them correctly. |
+
+## Candidate feature removals (still need your call)
 
 | Feature | Weight | Notes |
 |---|---|---|
-| Packet Runner game on `/vault/` | `game.js` 6.5 KB + markup | Small. Only on the vault home page. |
-| "Read diagram labels" lists | 583 KB raw across the site | Becomes **more** important after §1: it is the text version of each diagram for screen readers and search. Recommend keeping. |
-| Step-by-step walkthrough player | 4 figures, `figures.js` 7.9 KB | Interactive, and the reason those 4 figures stay inline. |
-| Landing-page typing cartoon | 1.3 MB today, 43 KB as WebP | §2 keeps it and makes it cheap. |
+| Packet Runner game on `/vault/` | `game.js` 6.5 KB + markup | Small. Removing it does not move any measured number. |
+| "Read diagram labels" lists | 583 KB raw across the site | Keep. They are the text version of each diagram, and matter more if #7 ships. |
+| Step-by-step walkthrough player | 4 figures, `figures.js` 7.9 KB | Interactive. Not a measurable cost. |
+| Landing-page typing cartoon | 44 KB as WebP | Fix #2 makes it cheap. No need to remove it. |
 
-## Suggested order
-
-1. §1 lazy diagrams: the largest win, and it touches one function plus the checks.
-2. §2 images, plus deleting `cartman.png`.
-3. §6 cache headers: a one-line fix.
-4. §3 fonts and §4 CSS split.
-5. §5 hygiene.
-
-## How to verify each step
-
-- Before and after: total and per-page compressed HTML for all pages (the measurement
-  script used here rewrites built pages and gzips them), plus a live
-  `curl -H 'Accept-Encoding: br' -w '%{size_download}'` on the 5 pages in the §1 table.
-- A Lighthouse mobile run (simulated slow 4G) on `/notes/core-concepts/`,
-  `/answers/payment-system/` and `/`, comparing LCP and total transfer.
-- A manual check on Safari/iOS and Chrome/Android: diagram labels render, "Open full
-  size" zooms, dark mode, walkthrough playback.
-- The six CI gates in `CLAUDE.md`.
+None of the features is what makes pages slow. The weight comes from caching that
+doesn't work, one oversized image, verbose diagram data and render-blocking CSS and
+fonts.
