@@ -244,3 +244,12 @@ None of these errors is repeated in any bank answer after my fixes.
 - `LLD/CoreConcepts/Sharding.md:762`: "Database auto-splits hot shards (MongoDB, Vitess)". MongoDB splits chunks automatically, but Vitess resharding is operator-driven, as the page's own table at :1013 says.
 - `LLD/questions/Design Ticketmaster.md:556`: "slight intentional overselling is standard practice" for general admission. This is not well established for concerts, because GA capacity is usually a licensed safety limit. At most some promoters model a no-show buffer within venue limits.
 - `LLD/SystemDesign/CoreConcepts/NumbersToKnow.md:178` and Key Takeaways `:222`: the 100k × 100k leaderboard "fits in ~400GB" in one cache, with no sharding. 400 GB is the raw entry size only. Redis sorted-set entries carry roughly 2–3x skiplist and dict overhead, and one single-threaded Redis near 1 TB is not a recommended setup, so in practice you shard by competition.
+
+## Re-review: body numbers that disagree with the aligned bank answers
+
+The banks now agree on roughly 1–5 ms per indexed read, 0.5–1 ms per Redis hit, 10–20k simple writes/s per tuned node, and considering sharding from about 10K writes/s. These page bodies still carry older figures:
+
+- `LLD/SystemDesign/CoreConcepts/Caching.md` lines ~50, 56, 64, 1491, 1551: cache "50x faster" claims.
+- `LLD/CoreConcepts/CoreConcepts.md` ~line 446: "20-50x".
+- `LLD/SystemDesign/Patterns/ScalingWrites.md` ~line 132: "1,000 writes/second" single-node figure.
+- Borderline, optional rewording: Online Auction "15K writes/s past one Postgres primary"; Ad Click "10K clicks/s cannot go straight into OLTP".
