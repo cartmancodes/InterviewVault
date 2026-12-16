@@ -1251,7 +1251,7 @@ Core functional: group chats of 2 to 100 participants, send and receive messages
 <details>
 <summary><strong>Q2 · Mid</strong> · Why a WebSocket instead of REST, and why does the load balancer need to be L4?</summary>
 
-Chat has high-frequency updates in both directions, so a bi-directional socket opened when the app starts beats polling. Commands such as `sendMessage` and server pushes such as `newMessage` travel over it, and the client acks each push. A plain TLS connection would also work. The L4 load balancer is needed because it can pass long-lived WebSocket connections through.
+Chat has high-frequency updates in both directions, so a bi-directional socket opened when the app starts beats polling. Commands such as `sendMessage` and server pushes such as `newMessage` travel over it, and the client acks each push. A plain TLS connection would also work. An L4 load balancer fits because it just forwards TCP, so millions of long-lived connections cost it little and it does not need to understand the WebSocket upgrade. L7 balancers can carry WebSockets too, but they terminate and track every connection, which is extra cost for no benefit here.
 
 </details>
 
@@ -1265,11 +1265,11 @@ Assume about 200M of 1B users are connected at once. WhatsApp famously served 1 
 <details>
 <summary><strong>Q4 · Senior</strong> · How does end-to-end encryption change the design?</summary>
 
-Messages are scrambled on the sender's phone with keys only the participants hold, so the server stores and relays ciphertext it cannot read. The architecture (Inbox, pub/sub, 30-day retention) is unchanged, because it moves opaque payloads. The cost is features that need to read content, such as server-side search, which has to move to the client. The page puts exhaustive security treatment out of scope, so mention it and move on unless the interviewer asks.
+Messages are scrambled on the sender's phone with keys only the participants hold, so the server stores and relays ciphertext it cannot read. The architecture (Inbox, pub/sub, 30-day retention) is unchanged, because it moves opaque payloads. Each device has its own keys, so the sender encrypts once per recipient device, which fits the per-client Inbox. The cost is features that need to read content, such as server-side search, which has to move to the client. Exhaustive security is out of scope here, so mention it and move on unless the interviewer asks.
 
 </details>
 
-### 🗄️ Data Model and Core Flow
+### 🗄️ Data Model, Core Flow and Delivery
 
 <details>
 <summary><strong>Q5 · Mid</strong> · What are the core entities and tables, and how do you query "all chats for a user"?</summary>
@@ -1288,7 +1288,7 @@ A 1:1 chat is just a chat with 2 participants, so one model, one fan-out path an
 <details>
 <summary><strong>Q7 · Senior</strong> · Walk me through sending a message end to end.</summary>
 
-Upload any attachment first and get an `attachmentId`. The client sends `sendMessage` over its WebSocket. The chat server looks up participants, then in one transaction writes the Message row and an Inbox entry per recipient client, and returns SUCCESS with the message ID. It then publishes to each recipient user's pub/sub topic, and the chat servers subscribed to those topics push `newMessage` to connected clients. Each client acks, and that client's Inbox entry is deleted. Offline clients keep their entry until they reconnect.
+Upload any attachment first and get an `attachmentId`. The client sends `sendMessage` over its WebSocket. The chat server looks up participants, then writes the Message row and an Inbox entry per recipient client (one transaction for small chats), and returns SUCCESS with the message ID only after those writes are durable. It then publishes to each recipient user's pub/sub topic, and the chat servers subscribed to those topics push `newMessage` to connected clients. Each client acks, and that client's Inbox entry is deleted. Offline clients keep their entry until they reconnect.
 
 </details>
 
@@ -1298,8 +1298,6 @@ Upload any attachment first and get an `attachmentId`. The client sends `sendMes
 On connect, the chat server reads the user's Inbox for undelivered message IDs, loads each message from the Message table, pushes it with `newMessage`, waits for the client ack, then deletes that Inbox entry. When the Inbox is drained the client is in sync. Entries and messages older than 30 days are removed by cleanup.
 
 </details>
-
-### 📬 Delivery Guarantees
 
 <details>
 <summary><strong>Q9 · Senior</strong> · Why must clients acknowledge messages?</summary>
@@ -1318,7 +1316,7 @@ Content is stored once in the Message table and each recipient client gets only 
 <details>
 <summary><strong>Q11 · Staff</strong> · Where can a message get lost, and how does the design cover each spot?</summary>
 
-Before the commit, the sender gets FAILURE, not SUCCESS, so it can retry. After the commit, the message and Inbox entries are durable. If delivery to an offline client fails, the entry remains until reconnect. The residual gap is a lost pub/sub notification to a client that is online: the Inbox still holds the entry, but nothing pushes it until the client reconnects or fetches. The page does not cover this, so propose a retry or periodic inbox sweep for connected clients and say it is an extension.
+Before the commit, the sender gets FAILURE, not SUCCESS, so it can retry. After the commit, the message and Inbox entries are durable. If delivery to an offline client fails, the entry remains until reconnect. The residual gap is a lost pub/sub notification to a client that is online: the Inbox still holds the entry, but nothing pushes it until the client reconnects or fetches. Close it by re-pushing Inbox entries that stay unacked past a timeout, or by having connected clients periodically sync their Inbox.
 
 </details>
 
@@ -1329,7 +1327,7 @@ Storing media in the database is slow and expensive, and sending it through the 
 
 </details>
 
-### 🌐 Routing at Scale
+### 🌐 Routing and Presence at Scale
 
 <details>
 <summary><strong>Q13 · Mid</strong> · Why does simply adding more chat servers not work?</summary>
@@ -1360,9 +1358,9 @@ Clients lose their sockets, reconnect through the L4 load balancer to other serv
 </details>
 
 <details>
-<summary><strong>Q17 · Staff</strong> · The interviewer asks about regionalization and cell-based architecture. What do you say?</summary>
+<summary><strong>Q17 · Staff</strong> · How would you add online presence and "last seen" without overloading the system?</summary>
 
-The page lists regionalization and cell-based architecture as Staff-level topics without detailing them. A reasonable answer is to split users into independent cells, each with its own chat servers, pub/sub and tables, so a failure or hot spot stays contained and latency stays local. The trade-off is cross-cell messages, which need a routing step between cells. State this as an extension of the single design and be clear about the limits of the page's coverage.
+Never broadcast every status change to every contact: with billions of users that write and fan-out cost dwarfs messaging. Have the client heartbeat over its existing WebSocket, and let the chat server refresh a presence key with a short TTL (a few heartbeat intervals) in an in-memory store such as Redis, and a missed TTL means offline. Push presence only to users who currently have that chat open, by subscribing when the chat screen opens, and fetch "last seen" lazily on open. Debounce flapping connections and honour the user's privacy setting before revealing anything. The trade-off is that presence is approximate and seconds stale, which users accept.
 
 </details>
 
@@ -1392,7 +1390,7 @@ The client sends `createChat` with the participants and a name over its WebSocke
 <details>
 <summary><strong>Q21 · Staff</strong> · One message goes to a 100-person group where everyone has 3 devices. What does the write path cost?</summary>
 
-One Message row, up to 300 Inbox entries (100 users times 3 clients, fewer for the sender if you skip it), and 100 pub/sub publishes, one per recipient user topic. That is why chats are capped at 100 and clients at 3. Writing the Message and all Inbox entries in one transaction is simple and keeps them consistent, but a large transaction is a risk, so in the interview note it as a place you would batch or split the inbox writes. Delivery then happens in parallel across the chat servers that hold the subscriptions.
+One Message row, up to 300 Inbox entries (100 users times 3 clients, fewer for the sender if you skip it), and 100 pub/sub publishes, one per recipient user topic. That is why chats are capped at 100 and clients at 3. That cannot be one DynamoDB transaction, which is capped at 100 items. Write the Message row first, then the Inbox entries in idempotent batches keyed by (client, message ID), and return SUCCESS only after all of them land, so a retry after a partial failure just rewrites the same entries. Delivery then happens in parallel across the chat servers that hold the subscriptions.
 
 </details>
 

@@ -711,14 +711,14 @@ A business with a single 5-star review would outrank one with 500 reviews averag
 <details>
 <summary><strong>Q7 · Staff</strong> · Incrementing counters in the review transaction causes lock contention on a hot business. What do you do?</summary>
 
-Move aggregation off the write path. The review service only inserts the review row, then a Kafka consumer reading the CDC event updates `sum_stars` and `review_count` with an idempotent upsert keyed on `review_id`, and triggers re-indexing in Elasticsearch. Lag is typically seconds, which the eventual-consistency requirement allows. The idempotency key matters because Kafka delivers at least once, so a redelivery must not double count.
+Move aggregation off the write path. The review service only inserts the review row, then a Kafka consumer reading the CDC event updates `sum_stars` and `review_count` and records the `review_id` as applied in the same transaction, then triggers re-indexing in Elasticsearch. Lag is typically seconds, which the eventual-consistency requirement allows. Recording applied `review_id`s matters because Kafka delivers at least once, so a redelivered event must be a no-op rather than a second increment.
 
 </details>
 
 <details>
 <summary><strong>Q8 · Staff</strong> · A competitor posts hundreds of 1-star reviews overnight. How do you defend?</summary>
 
-Layer three defenses: velocity detection (a spike in reviews per business within a short window holds new reviews and routes them to human review), reviewer quality weighting (new accounts with no history count for less), and Bayesian dampening that requires a large sample before the mean moves. The page gives two example thresholds, more than 20 reviews per hour and more than 30 per hour for a business that normally gets about one per day, so state your own threshold as configurable and tune it per business. Alert trust and safety when the hold triggers.
+Layer three defenses: velocity detection (a spike in reviews per business within a short window holds new reviews and routes them to human review), reviewer quality weighting (new accounts with no history count for less), and Bayesian dampening that requires a large sample before the mean moves. Make the velocity threshold relative to the business's own baseline and configurable, for example more than 20 to 30 reviews in an hour for a business that normally gets about one a day, because a fixed global number either misses small businesses or fires constantly on busy ones. Alert trust and safety when the hold triggers.
 
 </details>
 
@@ -732,7 +732,7 @@ Two tiers. Synchronously, run cheap heuristics (too short, all caps, duplicate t
 <details>
 <summary><strong>Q10 · Senior</strong> · A user submits a review and immediately reloads the page. How do they see it without synchronous replication everywhere?</summary>
 
-Use read-your-own-write for just that user. After the commit, tag the session (a short-lived cookie or flag) as having a pending write and route their next business page request to the primary, bypassing replicas and the cached review list. Everyone else reads replicas and cache and sees the review after CDC propagation and cache expiry, about 30 to 60 seconds. Always reading the primary wastes load, and ignoring the problem gives a stale page to the one user who notices.
+Use read-your-own-write for just that user. After the commit, tag the session (a short-lived cookie or flag) as having a pending write and, for a window longer than the replication lag, route that user's business page requests to the primary, bypassing replicas and the cached review list. Everyone else reads replicas and cache and sees the review after CDC propagation and cache expiry, about 30 to 60 seconds. Always reading the primary wastes load, and ignoring the problem gives a stale page to the one user who notices.
 
 </details>
 

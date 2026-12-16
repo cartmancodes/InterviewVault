@@ -590,7 +590,7 @@ Fetch it before any other request to a new domain, parse `Disallow`, `Allow`, `C
 <details>
 <summary><strong>Q8 · Senior</strong> · How do you deduplicate URLs at billions of entries?</summary>
 
-Normalize first (lowercase scheme and host, sort query parameters, strip fragments and tracking parameters like `utm_source` and `fbclid`, resolve relative paths), then check a Bloom filter. An exact set of 1B URLs at 32 bytes needs about 32 GB, while a Bloom filter at 1 percent false positives needs about 1.2 GB. It has no false negatives, and the 1 percent false positives only skip a few valid URLs. For higher confidence, do an exact lookup (DynamoDB) only when the filter says "maybe seen".
+Normalize first (lowercase scheme and host, sort query parameters, strip fragments and tracking parameters like `utm_source` and `fbclid`, resolve relative paths), then check a Bloom filter. An exact set of 1B URLs at 32 bytes needs about 32 GB, while a Bloom filter at 1 percent false positives needs about 1.2 GB. It has no false negatives, so a seen URL is never re-crawled, but at 1 percent about one new URL in a hundred is wrongly skipped, which is millions of pages at this scale. To recover them, do an exact lookup (DynamoDB) only when the filter says "maybe seen", so the exact store is hit rarely.
 
 </details>
 
@@ -620,14 +620,14 @@ Nothing, if the frontier follows ack-after-fetch semantics. The in-flight URL is
 <details>
 <summary><strong>Q12 · Staff</strong> · Parsers slow down because the text store is slow. What happens and what do you watch?</summary>
 
-Parser consumers lag, queue depth grows, and autoscaling adds parsers. Fetchers do not need to slow unless the frontier itself backs up. Watch consumer lag, not just depth, to distinguish "growing because we produce fast" from "growing because downstream is slow". Because parsers have no politeness constraints and no domain affinity, they scale freely on queue depth.
+Parser consumers lag and queue depth grows. Fetchers do not need to slow unless the frontier itself backs up. Be careful with autoscaling on queue depth here: when the bottleneck is the store, more parsers only add load to it, so cap parser concurrency to what the store can absorb and let the durable queue buffer the backlog. Watch the age of the oldest unprocessed message and the store's write latency, not just depth, to tell "we are producing fast" from "downstream is slow". When the store is healthy, parsers scale freely because they have no politeness constraints and no domain affinity.
 
 </details>
 
 <details>
 <summary><strong>Q13 · Staff</strong> · Why does DNS become a bottleneck, and how do you fix it?</summary>
 
-At 23,000 pages per second you need about 23,000 lookups per second, and the OS stub resolver is blocking and single-threaded. In order of increasing scale: a per-process cache honoring TTLs, an async resolver library such as `c-ares`, a local recursive resolver (Unbound or BIND) per fetcher host, multiple upstream providers for failover since public resolvers rate-limit crawlers, and pre-resolving domains in batch. Domains that fail after 3 retries are marked unreachable.
+At 23,000 pages per second you need about 23,000 lookups per second, and the default OS stub resolver blocks a thread per lookup and keeps no shared cache. In order of increasing scale: a per-process cache honoring TTLs, an async resolver library such as `c-ares`, a local recursive resolver (Unbound or BIND) per fetcher host, multiple upstream providers for failover since public resolvers rate-limit crawlers, and pre-resolving domains in batch. Domains that fail after 3 retries are marked unreachable.
 
 </details>
 

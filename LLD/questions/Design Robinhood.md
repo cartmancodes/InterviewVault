@@ -590,7 +590,7 @@ Price fanout under about 200 ms at p95, strong consistency on balances and posit
 <details>
 <summary><strong>Q3 · Mid</strong> · A mobile client retries `POST /orders` after a timeout. How do you make sure the order is not placed twice?</summary>
 
-The client generates a UUID `clientOrderId` and sends it on every retry (also as the `Idempotency-Key` header). The Order Service stores it under a unique constraint in Postgres, so a retry collapses into the same insert instead of creating a second order. The trade-off is that the client must persist the ID across retries, otherwise a fresh ID defeats the protection.
+The client generates a UUID `clientOrderId` and sends it on every retry (also as the `Idempotency-Key` header). The Order Service stores it under a unique constraint in Postgres, so a retry's insert hits the constraint and the service returns the order that already exists instead of creating a second one. The trade-off is that the client must persist the ID across retries, otherwise a fresh ID defeats the protection.
 
 </details>
 
@@ -629,7 +629,7 @@ The router still sends the cancel, and the exchange may answer with a cancel rej
 <details>
 <summary><strong>Q8 · Mid</strong> · Two buy orders race for the same $1,000 of buying power. How do you prevent a double spend?</summary>
 
-Place a **cash hold** in the same Postgres transaction that creates the order. The transaction reads the account row, checks `cash - held_cash >= order_value`, bumps `held_cash`, inserts the order and bumps `version`. The second order sees the first hold and fails the check. Releasing happens on fill (permanent debit) or cancel (hold dropped). If you only deduct cash at fill time, both orders pass the check and the account goes negative.
+Place a **cash hold** in the same Postgres transaction that creates the order. The transaction reads the account row, checks `cash - held_cash >= order_value`, bumps `held_cash`, inserts the order and bumps `version`. Two concurrent transactions cannot both commit on the same stale read: under serializable isolation (or the `version` check) the loser aborts, retries, then sees the first hold and fails the check. Releasing happens on fill (permanent debit) or cancel (hold dropped). If you only deduct cash at fill time, both orders pass the check and the account goes negative.
 
 </details>
 

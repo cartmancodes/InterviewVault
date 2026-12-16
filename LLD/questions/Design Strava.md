@@ -668,14 +668,14 @@ Matching can take 30 to 60 seconds and must not block the upload response, so th
 <details>
 <summary><strong>Q10 · Mid</strong> · Why serve leaderboards from Redis sorted sets instead of querying Postgres?</summary>
 
-A `SELECT ... ORDER BY elapsed_s LIMIT 100` over 500K efforts sorts on every leaderboard view, and views are far more frequent than new efforts. A Redis sorted set per (segment, scope) moves the sort to write time: `ZADD` is O(log n) and the top-K read is O(log n + k). One effort fans out to a bounded number of scope sets (all-time, year, month, gender, age group), so write amplification stays constant.
+An index on `(segment_id, elapsed_s)` can serve one plain top-100, but a real leaderboard needs each athlete's best effort only, a dozen scope filters (year, month, gender, age group) and "what is my rank", which means `GROUP BY` or `COUNT(*)` work over up to 500K efforts on every view, and views far outnumber new efforts. A Redis sorted set per (segment, scope) with `user_id` as the member keeps one best time per athlete and moves the sort to write time: `ZADD` is O(log n), the top-K read is O(log n + k) and `ZRANK` gives a rank in O(log n). One effort fans out to a bounded number of scope sets (all-time, year, month, gender, age group), so write amplification stays constant.
 
 </details>
 
 <details>
 <summary><strong>Q11 · Staff</strong> · How do you build the "people you follow" leaderboard?</summary>
 
-A sorted set per (segment, viewer) up front is a combinatorial explosion, so fan out on write instead: when a user completes a segment, `ZADD` into `lb:{segment_id}:following:{follower_id}` for each follower. Writes are amplified but reads are O(1), the same trade as the social feed. For users with huge follower counts, fall back to merge-on-read by intersecting the viewer's follow list with efforts on that segment (`ZINTERSTORE`) at query time.
+A sorted set per (segment, viewer) up front is a combinatorial explosion, so fan out on write instead: when a user completes a segment, `ZADD` into `lb:{segment_id}:following:{follower_id}` for each follower. Writes are amplified but each read hits one precomputed key, the same trade as the social feed. For users with huge follower counts, fall back to merge-on-read by intersecting the viewer's follow list with efforts on that segment (`ZINTERSTORE`) at query time.
 
 </details>
 

@@ -492,7 +492,7 @@ A fixed set of windows is what makes streaming pre-aggregation feasible, because
 <details>
 <summary><strong>Q4 · Senior</strong> · Explain Count-Min Sketch and why it fits here.</summary>
 
-It is a 2D array with `d` rows (hash functions) and `w` columns. An insert increments one cell per row and a read returns the minimum across rows, which bounds overestimation since collisions only add. An exact map of 3 to 4 billion video IDs to 64-bit counters is about 60 to 80 GB per window, while a sketch with about 0.1 percent error fits in a few hundred MB. Size it with `w = ceil(e / ε)` and `d = ceil(ln(1/δ))`; for 1 percent error, `w` is about 272. The limitation is that it estimates any key but does not tell you which keys are the heavy hitters.
+It is a 2D array with `d` rows (one hash function each) and `w` columns. An insert increments one cell per row and a read returns the minimum across rows, so it never undercounts, because collisions only add. With `w = ceil(e / ε)` and `d = ceil(ln(1/δ))`, an estimate exceeds the true count by at most `ε` times the total event count, with probability `1 - δ`; for 1 percent error at 99 percent confidence that is `w` about 272 and `d` = 5. Memory is just `w × d` counters, independent of the 3 to 4 billion distinct videos, against roughly 60 to 80 GB per window for an exact map. Because the error scales with total volume, estimates are tight for heavy hitters and meaningless for the long tail, which is exactly what top-K needs. The limitation is that it estimates any key but does not tell you which keys are the heavy hitters.
 
 </details>
 
@@ -522,14 +522,14 @@ Ask the interviewer whether being off by about 0.1 percent is acceptable in exch
 <details>
 <summary><strong>Q8 · Senior</strong> · Why Flink, and what is the shape of the job?</summary>
 
-Flink handles event-time semantics, watermarks, exactly-once sinks and large keyed state in RocksDB. The job consumes Kafka `view-events` keyed by `video_id`, uses a bounded-out-of-orderness watermark with about 30 seconds of slack, keeps per-key counters in RocksDB with checkpoints to S3 or HDFS every minute or two, and upserts to the rollup table or Redis sorted sets. Each task owns a disjoint set of keys, so aggregation needs no coordination, and only the top-K reduction is a periodic fan-in.
+Flink handles event-time semantics, watermarks, exactly-once sinks and large keyed state in RocksDB. The job consumes Kafka `view-events` keyed by `video_id`, uses a bounded-out-of-orderness watermark with about 30 seconds of slack, keeps per-key counters in RocksDB with periodic checkpoints to S3 or HDFS, and upserts to the rollup table or Redis sorted sets. Each task owns a disjoint set of keys, so aggregation needs no coordination, and only the top-K reduction is a periodic fan-in.
 
 </details>
 
 <details>
 <summary><strong>Q9 · Senior</strong> · Tumbling, sliding or hopping windows for a trending page?</summary>
 
-Tumbling windows are disjoint and easy to materialize, but results jump at window boundaries. Sliding windows are smoother but need per-event timestamps and far more state. Hopping windows (for example 1 hour advancing every 5 minutes) are a common compromise. The page defaults to tumbling, and gets "last hour ending now" cheaply by composing tiered buckets: sum 60 per-minute buckets, 24 per-hour buckets or 30 per-day buckets. Folding also amortizes writes, since many events become one bucket update.
+Tumbling windows are disjoint and easy to materialize, but results jump at window boundaries. Sliding windows are smoother but need per-event timestamps and far more state. Hopping windows (for example 1 hour advancing every 5 minutes) are a common compromise. This design uses tumbling windows and gets "last hour ending now" cheaply by composing tiered buckets: sum 60 per-minute buckets, 24 per-hour buckets or 30 per-day buckets. Folding also amortizes writes, since many events become one bucket update.
 
 </details>
 
@@ -543,7 +543,7 @@ Flink's watermark estimates how far event time has advanced. Events behind the w
 <details>
 <summary><strong>Q11 · Staff</strong> · How do you get exactly-once results into Redis, and what fails when the pipeline crashes?</summary>
 
-Flink's exactly-once needs idempotent or two-phase-commit sinks, and Redis has no native 2PC. Either write exactly-once to a Kafka sink and let a separate job load Redis, or accept at-least-once and tolerate a small overcount, which is fine for trending. After a crash, Flink restores from the last checkpoint and replays Kafka from that offset, giving effectively-once state. Keep the checkpoint interval well under the 1-minute freshness target. If the cache is cold, read the rollup store, and if that is down, serve the last cached list with a stale `generated_at` and a `stale` flag.
+Flink's exactly-once needs idempotent or two-phase-commit sinks, and Redis has no native 2PC. Either write exactly-once to a Kafka sink and let a separate job load Redis, or make the Redis write idempotent by writing absolute counts from Flink state (`ZADD` with the current total, never `ZINCRBY`), so a replay rewrites the same value instead of overcounting. After a crash, Flink restores from the last checkpoint and replays Kafka from that offset, giving effectively-once state. With a transactional Kafka sink, output only becomes visible when a checkpoint commits, so keep the checkpoint interval well under the 1-minute freshness target. If the cache is cold, read the rollup store, and if that is down, serve the last cached list with a stale `generated_at` and a `stale` flag.
 
 </details>
 

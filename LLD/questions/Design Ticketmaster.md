@@ -610,7 +610,7 @@ It holds a pessimistic row lock for the whole 2 to 10 minute human payment windo
 <details>
 <summary><strong>Q5 · Senior</strong> · Compare the status-column-plus-cron approach, the atomic SQL update with implicit expiry, and the Redis hold. When do you pick each?</summary>
 
-The cron approach (status plus `reserved_until`) works, but the cron is a single point of failure and users see stale "reserved" seats until the sweep runs. The atomic `UPDATE ... WHERE status = 'AVAILABLE' OR (status = 'RESERVED' AND reserved_until < now())` needs no cron or long locks and is one round trip. If fewer rows return than requested, roll back and tell the user. It suits events up to a few thousand concurrent buyers. For hot on-sales use the Redis `SETNX seat:{event}:{ticket} user EX 600`, which is sub-millisecond, and Postgres sees only the roughly 5 to 10 percent of attempts that complete payment. The cost is that the read path must consult Redis for held seats.
+The cron approach (status plus `reserved_until`) works, but the cron is a single point of failure and users see stale "reserved" seats until the sweep runs. The atomic `UPDATE ... WHERE status = 'AVAILABLE' OR (status = 'RESERVED' AND reserved_until < now())` needs no cron or long locks and is one round trip. If fewer rows return than requested, roll back and tell the user. It suits events up to a few thousand concurrent buyers. For hot on-sales use a Redis hold, `SET seat:{event}:{ticket} {user} NX EX 600` (plain `SETNX` takes no expiry option), which is sub-millisecond, and Postgres sees only the roughly 5 to 10 percent of attempts that complete payment. The cost is that the read path must consult Redis for held seats.
 
 </details>
 
@@ -624,7 +624,7 @@ Either do a `MGET` over the seat keys when rendering availability, or push hold 
 <details>
 <summary><strong>Q7 · Staff</strong> · The 10-minute hold expires while a slow payment is in flight and another user takes the seat. What goes wrong and how do you guard it?</summary>
 
-Both users could pay for one seat, because the confirm step trusts a hold that no longer exists. The guard is to make the Postgres write conditional: only flip a ticket to `BOOKED` if it is still `AVAILABLE` and the hold key is still owned by this user, and treat a failed condition as a failed booking that triggers a refund of the charge. The idempotency key keeps that refund and retry path safe. The page body does not spell out this edge, so say it explicitly in the interview and note that a shorter payment timeout than the hold TTL reduces how often it happens.
+Both users can end up charged for one seat, because user A's confirm still trusts a hold that has expired and been taken by user B. The real arbiter must be the Postgres confirm write: `UPDATE tickets SET status = 'BOOKED', booking_id = ? WHERE ticket_id = ? AND status = 'AVAILABLE'`. Exactly one confirm changes the row, and the one that changes zero rows is a failed booking. Checking that the Redis hold is still yours is a useful early reject but is not atomic with the Postgres write, so it cannot be the only guard. Authorize the card first and capture only after the conditional write succeeds, so the loser's authorization is voided instead of refunded, and the idempotency key keeps retries safe. Making the payment timeout shorter than the hold TTL, or extending the hold before calling the payment provider, makes this race rare.
 
 </details>
 
@@ -656,7 +656,7 @@ About 14 million people tried to enter, roughly 4 times the stated capacity. The
 <details>
 <summary><strong>Q11 · Senior</strong> · Why Elasticsearch for event search, and how do you keep it in sync with Postgres?</summary>
 
-`LIKE '%taylo%'` is a full table scan. Postgres full-text search (`tsvector` plus GIN) is fine up to a few million events, but Elasticsearch gives fuzzy matching, geo queries and facet aggregations. Keep it in sync with an outbox row written in the same transaction as the event mutation, Debezium streaming it to Kafka, and an indexer consumer applying it to ES. That preserves the source of truth. Shard ES by `event_id` so a hot event's query load is contained to one shard.
+`LIKE '%taylo%'` is a full table scan. Postgres full-text search (`tsvector` plus GIN) is fine up to a few million events, but Elasticsearch gives fuzzy matching, geo queries and facet aggregations. Keep it in sync with an outbox row written in the same transaction as the event mutation, Debezium streaming it to Kafka, and an indexer consumer applying it to ES. That keeps Postgres the source of truth. A search like "taylor swift nyc" does not know the `event_id`, so it fans out to every shard whatever the routing key. The event catalog is small, so a few shards with extra replicas, plus the CDN and request cache, absorb a hot on-sale's search load.
 
 </details>
 

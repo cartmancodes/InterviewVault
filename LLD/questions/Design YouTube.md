@@ -627,7 +627,7 @@ The client splits the file into 5 to 10 MB chunks and hashes each. `upload-init`
 <details>
 <summary><strong>Q4 · Senior</strong> · Users abandon uploads. What do you do about orphaned parts?</summary>
 
-Aborted uploads leave orphan multipart parts in S3 that cost money. A daily sweeper finds `UploadSession` rows stuck in `UPLOADING` past a TTL and calls `AbortMultipartUpload` to reclaim the storage.
+Aborted uploads leave orphan multipart parts in S3 that are billed but invisible in normal listings. A daily sweeper finds `UploadSession` rows stuck in `UPLOADING` past a TTL, calls `AbortMultipartUpload` to reclaim the storage and marks the session failed. Back it with an S3 lifecycle rule that aborts incomplete multipart uploads after a few days, in case the sweeper misses a session.
 
 </details>
 
@@ -636,7 +636,7 @@ Aborted uploads leave orphan multipart parts in S3 that cost money. A daily swee
 <details>
 <summary><strong>Q5 · Senior</strong> · Why transcode eagerly at upload instead of on demand?</summary>
 
-On-demand means the first viewer at 1080p waits minutes, and 1,000 simultaneous first viewers trigger 1,000 identical jobs. Eager transcoding of all target resolutions and codecs at upload moves the cost to one place. The page estimates a 10-minute video across five resolutions at about 800 MB, around $0.02 per GB per month, which is negligible next to per-request CPU at scale.
+On-demand means the first viewer at 1080p waits minutes, and 1,000 simultaneous first viewers trigger 1,000 identical jobs. Eager transcoding of all target resolutions and codecs at upload moves the cost to one place. A 10-minute video across five resolutions is about 800 MB, around $0.02 per GB per month, which is negligible next to per-request CPU at scale.
 
 </details>
 
@@ -666,7 +666,7 @@ The video is cut into segments served over plain HTTP, described by a master man
 <details>
 <summary><strong>Q9 · Mid</strong> · HLS versus DASH, and what segment length would you pick?</summary>
 
-HLS is Apple-native and mandatory on iOS and Safari, using `.m3u8` manifests. DASH is a codec-agnostic international standard using `.mpd`, and YouTube uses DASH for most clients and HLS for iOS. Short segments (2 seconds) switch quality faster but cost more requests and cache pressure, and long ones (10 seconds) cut overhead but react slowly. The page cites about 5 seconds as a balance. For near-live content, LL-HLS and CMAF chunked transfer bring latency from about 30 seconds down to 3 to 5 seconds.
+HLS is Apple-native and mandatory on iOS and Safari, using `.m3u8` manifests. DASH is a codec-agnostic international standard using `.mpd`, and YouTube uses DASH for most clients and HLS for iOS. Short segments (2 seconds) switch quality faster but cost more requests and cache pressure, and long ones (10 seconds) cut overhead but react slowly. About 5 seconds is a common balance. For near-live content, LL-HLS and CMAF chunked transfer bring latency from about 30 seconds down to 3 to 5 seconds.
 
 </details>
 
@@ -696,7 +696,7 @@ When a better codec arrives you must re-transcode the catalog, and without the o
 <details>
 <summary><strong>Q13 · Staff</strong> · Storage is cheap per GB, so what actually dominates cost, and how does that shape decisions?</summary>
 
-Egress and compute, not storage. S3 Standard is about $0.023 per GB per month and Deep Archive about $0.00099, a 23 times difference, yet an 800 MB video costs under $0.01 a year in cold storage while serving it once at 1080p moves about 800 MB through the CDN. That is why codec efficiency (AV1 at scale), cache hit rate and tiered egress pricing matter more than shaving storage cost. Promote variants back to hot before a spike, for example when a video is featured in a trending playlist.
+Egress and compute, not storage. S3 Standard is about $0.023 per GB per month and Deep Archive about $0.00099, a 23 times difference, so an 800 MB set of variants costs under $0.01 a year in cold storage. Serving it once at 1080p moves a few hundred MB through the CDN, which at egress prices of a few cents per GB already costs about as much as that whole year of storage, and a popular video is served millions of times. That is why codec efficiency (AV1 at scale), cache hit rate and tiered egress pricing matter more than shaving storage cost. Promote variants back to hot before a spike, for example when a video is featured in a trending playlist.
 
 </details>
 

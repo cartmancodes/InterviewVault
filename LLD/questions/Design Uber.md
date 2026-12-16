@@ -489,7 +489,7 @@ Write amplification from millions of pings kills the database, and a B-tree cann
 <details>
 <summary><strong>Q5 · Senior</strong> · Compare PostGIS, Redis geohash, H3 or S2, and a quadtree. Which do you recommend?</summary>
 
-Start with PostGIS for ergonomics, move to Redis geohash at scale because it is in-memory, simple and city-shardable, and mention H3 for the globally sharded version. H3 hexagons have equidistant neighbors, while square grids have two distances (1 and 1.41 units) that skew proximity math. Its hierarchy allows variable-resolution search, for example resolution 9 (about 174 m cells) falling back to resolution 7 (about 5.1 km). Uber uses H3 for surge cells and fleet balancing. A quadtree is the textbook answer but rarely chosen in practice.
+Start with PostGIS for ergonomics, move to Redis geohash at scale because it is in-memory, simple and city-shardable, and mention H3 for the globally sharded version. H3 hexagons have equidistant neighbors, while square grids have two distances (1 and 1.41 units) that skew proximity math. Its hierarchy allows variable-resolution search, for example resolution 9 (cells about 174 m across an edge) falling back to resolution 7 (about 1.2 km edge, about 5 km² in area). Uber uses H3 for surge cells and fleet balancing. A quadtree is the textbook answer but rarely chosen in practice.
 
 </details>
 

@@ -655,7 +655,7 @@ A swipes yes on B at T=0 and B swipes yes on A at T=0+10 ms, on different app se
 <details>
 <summary><strong>Q5 · Senior</strong> · Compare polling, Cassandra LWT and a Postgres SERIALIZABLE transaction for match detection.</summary>
 
-Polling is latent and wasteful: 2B reads per day chasing the tiny fraction of rows with reciprocal swipes. Cassandra LWT works if both directions share a partition keyed by the sorted pair, but it needs a Paxos exchange, adding roughly 20 to 40 ms per swipe, and cannot atomically emit a side effect such as a Kafka event. Postgres `SERIALIZABLE` is fine at small scale but is a write bottleneck that does not scale horizontally. Redis with Lua gives sub-millisecond atomicity.
+Polling is latent and wasteful: 2B reads per day chasing the tiny fraction of rows with reciprocal swipes. Cassandra LWT works if both directions share a partition keyed by the sorted pair, but it needs a Paxos exchange, adding roughly 20 to 40 ms per swipe on a 23K per second firehose. Postgres `SERIALIZABLE` is fine at small scale but is a write bottleneck that does not scale horizontally. Redis with Lua gives sub-millisecond atomicity, at the cost of Redis not being the durable record, so Cassandra still stores every swipe.
 
 </details>
 
@@ -685,7 +685,7 @@ Keep a per-user Bloom filter in Redis at `bloom:{user_id}`, insert every swiped 
 <details>
 <summary><strong>Q9 · Staff</strong> · The Redis node holding a user's Bloom filter is lost. What happens?</summary>
 
-Rebuild it from the user's swipe partition in Cassandra, which is a bounded scan taking about 200 ms for 180K swipes, amortized over the next session. The first feed after a cold start might show one previously swiped profile because of the race between rebuild and the first call. That is tolerable since swiping again is idempotent at the match layer. Heavy users can use Counting Bloom variants so un-match actions can remove entries.
+Rebuild it from the user's swipe partition in Cassandra, which is a bounded scan taking about 200 ms for 180K swipes, amortized over the next session. The first feed after a cold start might show one previously swiped profile because of the race between rebuild and the first call. That is tolerable since swiping again is idempotent at the match layer. A filter also cannot grow past its sized capacity without its false-positive rate climbing, so heavy users need a resize plan: rebuild a larger filter from Cassandra, or chain a new filter and check both.
 
 </details>
 
@@ -715,7 +715,7 @@ The swipe returns `matched: true` immediately so the client can show the overlay
 <details>
 <summary><strong>Q13 · Staff</strong> · A celebrity gets tens of thousands of swipes per day. Where does that hurt?</summary>
 
-Match detection itself scales, because each pair is an independent key spread across shards. The pain is elsewhere: the celebrity's Bloom filter and deck entries, and per-pair Cassandra partitions that can grow to millions of rows and make compaction painful. The page moves accounts receiving more than about 10K swipes per day onto a dedicated Redis shard class with more memory and replicas, and salts their pair keys so swipes distribute across sub-keys that merge on read. Salting is a trade-off: it spreads load but makes the match check read several sub-keys.
+Match detection itself scales, because each pair is its own key, `swipes:{min_id}:{max_id}`, and the celebrity's pairs spread across shards. The pain is in the per-user structures: the celebrity's own deck, Bloom filter, match inbox and push volume, plus any store partitioned by target user, such as a Cassandra "who liked me" partition that grows to millions of rows. Move accounts receiving more than about 10K swipes per day onto a dedicated Redis shard class with more memory and replicas, and split large per-target partitions with a time bucket in the partition key. Do not salt the pair key itself: both swipe directions must land on one key for the Lua check to be atomic, and salting it would bring back the lost-match race.
 
 </details>
 
