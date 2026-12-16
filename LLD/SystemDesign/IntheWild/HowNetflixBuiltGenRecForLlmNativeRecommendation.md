@@ -9,7 +9,7 @@ Originally published by Netflix TechBlog in July 2026
 Imagine a video-store clerk handed a stack of index cards about one customer: what they rented, finished, abandoned, or liked. A **verbalizer (prompt builder)** picks the useful cards and writes a short viewing story, because the clerk can only read so much at once. The clerk reads that story one time (**prefill-only inference**) and forms a picture of the customer (**pooled member state**). Then the clerk scores only the titles physically on the shelves (**catalog embeddings**) and hands back a ranked list. The clerk never invents a movie and never talks the answer out word by word.
 
 ```mermaid
-graph LR
+flowchart LR
     A["Index cards<br/>(interaction logs)"] --> B["Short viewing story<br/>(verbalized prompt)"]
     B --> C["Clerk reads once<br/>(prefill-only LLM)"]
     C --> D["Picture of customer<br/>(pooled member state)"]
@@ -300,9 +300,9 @@ The phases isolate a stable dependency from a volatile one. **Phase 1** adapts a
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Netflix cut the prompt to about one-third of the tokens. Would you expect that to hold for your own system?</summary>
+<summary><strong>Q6 · Senior</strong> · How would you choose how many tokens of member history an LLM ranker's prompt gets?</summary>
 
-No. Netflix reports roughly one-third of the original tokens with negligible offline ranking degradation and a similar reduction in serving cost, but only on its tested workloads and verbalizations. It is not a universal rule. In your own system you would run offline experiments comparing token budgets against ranking quality such as MRR, and measure serving cost, before choosing a budget.
+Treat it as an experiment, not a guess. Sweep **token budgets** offline and plot ranking quality (such as MRR) against serving cost, since prefill work grows with prompt length. Spend the budget on recent and high-signal events, compress repetition, and put stable text in shared prefixes so prefix caching can reuse work. Netflix found about one-third of the original tokens gave negligible offline degradation and a similar cost cut, but only on its own workloads, so it is not a rule to copy.
 
 </details>
 
@@ -330,9 +330,9 @@ These are your design requirements, not things Netflix disclosed. The post leave
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · How far do Netflix's reported results generalize?</summary>
+<summary><strong>Q10 · Staff</strong> · How would you decide whether an LLM ranker is ready to replace a mature production ranker?</summary>
 
-Only partly. One low-data configuration used about 40 times fewer Phase-2 labeled examples than the mature ranker and improved MRR by about 1.6%. The four-week A/B test covered batch-compute recommendation surfaces, around 10% of traffic, so it does not show GenRec powers every surface. The figures are Netflix's own, not independent benchmarks. They support the data-efficiency and two-cadence claims, but a claim of full deployment would be unsupported.
+Stage the evidence. Start offline: compare MRR against the incumbent, and check data efficiency, since Netflix's low-data GenRec used about 40 times fewer Phase-2 labels and still improved MRR by about 1.6%. Then run an online **A/B test on a slice** with both short-term and long-term metrics. Netflix ran four weeks on batch-compute surfaces covering around 10% of traffic. Batch surfaces skip the real-time latency question, so latency, cost, and fallback need their own gates before you expand to other surfaces.
 
 </details>
 

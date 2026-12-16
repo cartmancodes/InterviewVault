@@ -453,7 +453,7 @@ A 32-bit truncated hash reaches birthday collisions at roughly 65,000 keys, and 
 <details>
 <summary><strong>Q4 · Senior</strong> · If you never delete keys, what is the cost, and what hidden configuration does the design depend on?</summary>
 
-Orphaned entries pile up in Redis until their TTL expires or memory pressure evicts them. Steady-state overhead is bounded by write rate times TTL, which is small here but real on a 1 GB instance. The hidden dependency is `maxmemory-policy`, which must be `allkeys-lru`. With the default `noeviction`, a full instance stops accepting writes, turning a cache-space problem into a write-path outage. Nothing in the application code mentions it, so treat it like a database migration. Watch `evicted_keys` as the early warning.
+Orphaned entries pile up in Redis until their TTL expires or memory pressure evicts them. Steady-state overhead is bounded by write rate times TTL, which is small here but real on a 1 GB instance. The hidden dependency is `maxmemory-policy`, which must be `allkeys-lru`. With the default `noeviction`, a full instance stops accepting writes, turning a cache-space problem into a write-path outage. Nothing in the application code mentions it, so treat it like a database migration and watch `evicted_keys`. One caution the page does not raise: `allkeys-lru` may also evict a version counter, which restarts its count and can make old entries reachable again, so if every cache entry carries a TTL, a `volatile-*` policy that spares the counters is worth considering.
 
 </details>
 
@@ -504,9 +504,9 @@ Commit first, then bump. If the bump fails, the data is durable and the cache is
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · The system uses three Lua scripts. What gap does each one close?</summary>
+<summary><strong>Q11 · Staff</strong> · Which multi-step Redis operations in this cache must be atomic, and what goes wrong if they are not?</summary>
 
-Fused `INCR` plus `PUBLISH`: issued separately, a crash between them leaves L2 invalidated but sibling L1 caches never told. **Compare-and-set on write-back**: a recompute that took 100 seconds may have raced a writer, so the script re-checks all counters server-side and refuses to cache a result that is already stale under the new key. A rejection is normal, not an error. **Token-checked release**: a holder slower than its lock TTL could delete a lock another worker now owns, so release only deletes if the token matches.
+Three, each run as one Lua script. **Fused `INCR` plus `PUBLISH`**: issued separately, a crash between them leaves L2 invalidated but sibling L1 caches never told. **Compare-and-set on write-back**: a recompute that took 100 seconds may have raced a writer, so the script re-checks all counters server-side and refuses to cache a result that is already stale under the new key. A rejection is normal, not an error. **Token-checked release**: a holder slower than its lock TTL could delete a lock another worker now owns, so release only deletes if the token matches.
 
 </details>
 
@@ -527,9 +527,9 @@ Declare the dependency graph as data: which cached readers gate on which version
 ### ⚠️ Operations and Scaling
 
 <details>
-<summary><strong>Q14 · Staff</strong> · The cache-warming sidecar leaked database connections and still logged success. What was the root cause and the fix?</summary>
+<summary><strong>Q14 · Staff</strong> · A cache warmer wraps each database query in <code>asyncio.wait_for</code>, logs success every run, yet the logs fill with leaked-connection errors. What is happening, and how do you fix it?</summary>
 
-Four links. The pool was starved (15 connections against up to about 25 concurrent sessions). Timeouts used `asyncio.wait_for`, which cancels the coroutine. Cancelling mid-query orphans the asyncpg connection, which starves the pool further and causes more timeouts, a self-reinforcing spiral. And the runner swallowed the timeouts and reported success. The fix is to push the timeout into the driver (`command_timeout` of 120 seconds), where it is an ordinary exception and the connection stays reusable. Also size the pool to the fan-out, use `return_exceptions=True`, and report a `degraded` state.
+A cancellation spiral with four links. The pool was starved (15 connections against up to about 25 concurrent sessions). Timeouts used `asyncio.wait_for`, which cancels the coroutine. Cancelling mid-query orphans the asyncpg connection, which starves the pool further and causes more timeouts, a self-reinforcing spiral. And the runner swallowed the timeouts and reported success. The key fix is to push the timeout into the driver (`command_timeout` of 120 seconds), where it is an ordinary exception and the connection stays reusable. Also size the pool to the fan-out, use `return_exceptions=True`, and report a `degraded` state.
 
 </details>
 

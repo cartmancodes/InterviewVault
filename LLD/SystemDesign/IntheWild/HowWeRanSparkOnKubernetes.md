@@ -772,14 +772,14 @@ There is a volume-independent floor of roughly a quarter-hour. It covers image p
 <details>
 <summary><strong>Q3 · Senior</strong> · Latency went from 16 to 36 minutes when data grew from 100k to 500k. How do you read that, and what does it hide?</summary>
 
-5× the data for 2.25× the wall clock is sub-linear, which is the shape you want. It also hides skew, because a job finishes when its slowest task finishes and averages do not show that. The two volume-carrying stages ran within 15% of each other on wall clock despite one having 12% more input, and neither improved proportionally when executors were added. Look at per-task durations in a stage, not totals.
+5× the data for 2.25× the wall clock is sub-linear, which is the shape you want. It also hides skew, because a job finishes when its slowest task finishes and averages do not show that. At 500k, the stage with 12% more input (505k against 450k rows) actually finished faster, 35 minutes against 42, so wall clock was not tracking volume, and neither stage improved proportionally when executors were added. Look at per-task durations in a stage, not totals.
 
 </details>
 
 <details>
 <summary><strong>Q4 · Senior</strong> · Estimate the CPU-hour saving of moving the reference-data job from local to client mode. What caveats apply?</summary>
 
-Local mode held 8 CPU for the full 60 minutes, which is 8 CPU-hours. Client mode ran a 4-CPU driver for 12 minutes (0.8) plus two 4-CPU executors for 12 minutes (1.6), so 2.4 CPU-hours. By those numbers that is about 70% fewer, and the page's prose calls it about 74%. The caveats: the estimate assumes two executors, and with `maxExecutors=20` a busy stage can request far more. The startup penalty doubles. The saving depends on how far allocation actually scales.
+Local mode held 8 CPU for the full 60 minutes, which is 8 CPU-hours. Client mode ran a 4-CPU driver for 12 minutes (0.8) plus two 4-CPU executors for 12 minutes (1.6), so 2.4 CPU-hours. That is a 70% cut, 5.6 of 8 CPU-hours saved per job. The caveats: the estimate assumes two executors, and with `maxExecutors=20` a busy stage can request far more, so the saving depends on how far allocation actually scales. Startup also doubles, which matters only for very short jobs.
 
 </details>
 
@@ -800,9 +800,9 @@ Argo Workflows was already the orchestration layer and the operator was not depl
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Project B chose client mode. What drove that decision?</summary>
+<summary><strong>Q7 · Senior</strong> · Your orchestrator (Argo) is the system of record for whether a job succeeded. Which Spark deploy mode do you pick, and what does it cost?</summary>
 
-Argo is the system of record for whether a job succeeded, so client mode wins. The driver is the container's main process, so its exit code is the step's outcome with no polling window. Logs are already in the pod Argo streams. Ownership forms a complete chain from the Argo Workflow to the workflow pod to the executors, so deleting the workflow cascades. A silent green on a failed run is a correctness bug that propagates into data nobody wrote. The price is losing driver isolation and building the driver's networking yourself.
+Client mode, which is what Project B chose. The driver is the container's main process, so its exit code is the step's outcome with no polling window. Logs are already in the pod Argo streams. Ownership forms a complete chain from the Argo Workflow to the workflow pod to the executors, so deleting the workflow cascades. A silent green on a failed run is a correctness bug that propagates into data nobody wrote. The price is losing driver isolation and building the driver's networking yourself.
 
 </details>
 
@@ -846,7 +846,7 @@ An `OutOfMemoryError` means the JVM heap is too small for what a task or the dri
 <details>
 <summary><strong>Q13 · Senior</strong> · What does a 48 GB executor actually request from the scheduler, and how much of it is usable for shuffles and caching?</summary>
 
-The pod request is `spark.executor.memory` plus overhead, which defaults to max(384M, 10% of memory), so roughly 53 GB. Inside the heap Spark reserves 300 MB, gives `spark.memory.fraction` (0.6) of the rest to the unified execution and storage region, and leaves the remainder for user objects. That is about 28 GB for shuffles and caching, not 48. The usable figure matters when you size executors against a namespace quota.
+The pod request is `spark.executor.memory` plus overhead, which defaults to max(384M, 10% of memory), so roughly 53 GB. Inside the heap Spark reserves 300 MB, gives `spark.memory.fraction` (0.6) of the rest to the unified execution and storage region, and leaves the remainder for user objects. That is about 28 GB for shuffles and caching, not 48. Size namespace quota and node shape against the 53 GB request, and size partitions and caches against the 28 GB.
 
 </details>
 

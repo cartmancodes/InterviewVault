@@ -20,7 +20,7 @@ Originally published by Shopify Engineering on May 12, 2026
 Imagine the last few hoodies in a flash sale as numbered claim tickets in a bowl. The old way was one whiteboard saying "3 left" (a **counter**), so every buyer queued to erase and rewrite it. The whiteboard also lived in a different room (**Redis**) from the real stockroom ledger (**MySQL**), so a clerk who tripped between the two could leave them disagreeing. The new way puts real tickets in a bowl inside the ledger room (**one MySQL transaction**). Each buyer grabs a different free ticket and skips any ticket someone else holds (**SKIP LOCKED**), while a staffer tops up the bowl to at most 1,000 tickets (**replenishment**).
 
 ```mermaid
-graph LR
+flowchart LR
     B["Buyers<br/>(checkouts)"] -->|"grab free tickets"| T["Ticket bowl<br/>(reservation_units rows)"]
     S["Stockroom ledger<br/>(MySQL inventory)"]
     T -->|"same room, one motion"| S
@@ -261,9 +261,9 @@ Under REPEATABLE READ, a locking query also locks the gaps between rows to stop 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · Two code paths touch the reservation tables in different orders and deadlock. How do you fix it?</summary>
+<summary><strong>Q10 · Mid</strong> · Two code paths touch the reservation tables in different orders and deadlock. How do you fix it?</summary>
 
-Make every path acquire locks in the same order, which breaks the cycle where each transaction holds a lock the other needs. Shopify's rule is that a reservation removes rows from `reservation_units` before inserting the hold into `reserved_quantities`. With a single global order, circular waits cannot form. The post does not say how Shopify enforces the order across code paths.
+Make every path acquire locks in the same order, which breaks the cycle where each transaction holds a lock the other needs. Shopify's rule is that a reservation removes rows from `reservation_units` before inserting the hold into `reserved_quantities`. With a single global order, circular waits cannot form. The post does not say how Shopify enforces it. A common way is to route every path through one data-access function, and still retry on a deadlock error, because InnoDB rolls back one victim when it detects a cycle.
 
 </details>
 

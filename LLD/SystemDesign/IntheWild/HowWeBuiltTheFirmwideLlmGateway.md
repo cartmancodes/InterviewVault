@@ -574,9 +574,9 @@ Spend logs are the fastest-growing table at roughly 1 to 2 KB per request, about
 </details>
 
 <details>
-<summary><strong>Q11 · Mid</strong> · What goes wrong if both <code>store_prompts_in_cold_storage</code> and <code>store_prompts_in_spend_logs</code> are true?</summary>
+<summary><strong>Q11 · Mid</strong> · Per-request logs pile up in Postgres. Why is a nightly <code>DELETE</code> of old rows a poor way to enforce retention, and what is better?</summary>
 
-Payloads go to S3 and stay in Postgres. You pay the 10x storage multiplier in the database and the prompts still sit in the table you moved them out of for governance reasons. It usually happens when cold storage is added without removing what it replaces. To get prompts out of the database, the second flag must be `false`. Verify with one request, then read the object back out of the bucket.
+Deleting rows does not return disk to the OS. It leaves dead tuples for autovacuum to clean up, and a big nightly delete is itself heavy write load on the database you are trying to protect. If the rows must stay in Postgres, **range-partition** the table on the timestamp so expiry becomes an instant `DROP TABLE` of the old partition. Better still, keep data nothing on the hot path reads out of Postgres altogether. In S3, retention becomes a cheap lifecycle rule instead of a vacuum problem.
 
 </details>
 

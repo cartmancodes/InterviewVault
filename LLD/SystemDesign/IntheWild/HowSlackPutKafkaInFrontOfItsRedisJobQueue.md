@@ -19,10 +19,10 @@ Originally published by Slack Engineering on December 6, 2017
 
 ## 🧒 Layman's Explanation
 
-Think of a busy restaurant kitchen. Order tickets hang on a small rail at the pass (**Redis**), and cooks (**workers**) grab the next one. The rail has limited space. When a supplier runs late (a **database slowdown**), tickets pile up until the rail is jammed, and then even pulling a ticket off needs a bit of free space the rail no longer has. Everything locks up. Slack's fix was a long paper spindle behind the pass (**Kafka**) that holds overflow tickets on the counter instead of in the cook's hand (**disk instead of RAM**). A runner (**JQRelay**) moves tickets onto the rail only as fast as the cooks can handle. A rush now makes the spindle taller, not the rail jammed.
+Think of a busy restaurant kitchen. Order tickets hang on a small rail at the pass (**Redis**), and cooks (**workers**) grab the next one. The rail has limited space. When a supplier runs late (a **database slowdown**), tickets pile up until the rail is jammed, and then even pulling a ticket off needs a bit of free space the rail no longer has. Everything locks up. Slack's fix was a tall paper spindle behind the pass (**Kafka**) that can hold any pile of overflow tickets (**disk instead of RAM**). A runner (**JQRelay**) moves tickets onto the rail only as fast as the cooks can handle. A rush now makes the spindle taller, not the rail jammed.
 
 ```mermaid
-graph LR
+flowchart LR
     O["Waiters<br/>(web app)"] --> S["Paper spindle<br/>(Kafka on disk)"]
     S --> R["Runner<br/>(JQRelay)"]
     R -->|"paced"| T["Short ticket rail<br/>(Redis)"]
@@ -190,16 +190,16 @@ Slower database work made jobs run slower, so they accumulated in Redis until it
 </details>
 
 <details>
-<summary><strong>Q2 · Senior</strong> · What was the underlying structural flaw, and how would you describe it in one sentence?</summary>
+<summary><strong>Q2 · Mid</strong> · What was the underlying structural flaw, and how would you describe it in one sentence?</summary>
 
 The **burst buffer** and the **dispatch workspace** shared one bounded pool of RAM. The backlog, the dedup index, and the in-flight bookkeeping all competed for the same memory with no durable backstop. Overload therefore ended in lockup rather than lag, because draining needed the very resource the backlog had consumed.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · Besides memory, what other scaling problems did the post-mortem find?</summary>
+<summary><strong>Q3 · Senior</strong> · Workers cannot keep up with a Redis-backed queue. Why might adding more workers make things worse?</summary>
 
-Every client connected to every Redis instance, a complete bipartite graph. Workers could not scale independently, because each added worker adds polling load on Redis. Dequeue cost grew with queue length, a feedback loop where draining is slowest exactly when it matters. The post does not say which structures caused it, but the likely culprit is a scan such as `LREM` on each dequeue. Finally, the queue's exact semantics were never pinned down, so engineers hesitated to build on it.
+Workers poll Redis, so each added worker adds polling load to a Redis that is already overloaded, and execution capacity cannot scale independently of the queue. Every client also connected to every Redis instance, a complete bipartite graph of connections. If dequeue cost grows with queue length, as Slack saw (likely a scan such as `LREM` per dequeue, though the post does not say), draining is slowest exactly when the backlog is largest. The fix is to protect Redis: pace what enters it, as JQRelay does, and cut connection fan-out through a gateway, as Kafkagate did for enqueues.
 
 </details>
 
@@ -229,30 +229,30 @@ The page's closing argument is that the pattern outlived the architecture: keep 
 ### 🔁 Delivery and Correctness
 
 <details>
-<summary><strong>Q7 · Mid</strong> · What do Kafkagate and JQRelay each do?</summary>
+<summary><strong>Q7 · Mid</strong> · Sketch the smallest change that puts a durable buffer in front of an existing Redis job queue without touching producers or workers.</summary>
 
-**Kafkagate** is the enqueue path. The web app POSTs a job over HTTP, and Kafkagate writes it synchronously to Kafka and returns a positive ack or an error. **JQRelay** is the drain. One instance relays one Kafka topic into its corresponding Redis cluster at a rate operators control through Consul. Both are stateless Go services, and the enqueue interface and the worker side did not change.
-
-</details>
-
-<details>
-<summary><strong>Q8 · Staff</strong> · Kafkagate waits only for the partition leader's ack. What is the trade-off, and what does the relay's offset handling guarantee?</summary>
-
-Leader-only acknowledgment gives the lowest latency but risks losing a job if a broker dies before replication. Slack judged that acceptable for most jobs. On the drain side, JQRelay commits a partition offset only after the job is written to Redis, so delivery is at-least-once, never silently dropped. If Redis is down it retries while the log absorbs new work. A job that errors is re-enqueued to Kafka. Handlers therefore need to tolerate a duplicate.
+Add two stateless services. An enqueue gateway (Slack's **Kafkagate**) takes the web app's HTTP POST, writes the job synchronously to Kafka, and returns a positive ack or an error. A relay (Slack's **JQRelay**) consumes one Kafka topic and writes jobs into the matching Redis cluster at a rate operators control through Consul. The backlog now grows on disk in Kafka, Redis holds only the short dispatch window, and the enqueue interface and the worker side do not change.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · How do you make sure only one JQRelay drains a topic, and what happens if it loses that guarantee?</summary>
+<summary><strong>Q8 · Senior</strong> · Kafkagate waits only for the partition leader's ack. What is the trade-off, and what does the relay's offset handling guarantee?</summary>
 
-Coordination runs through a Consul distributed lock. On startup an instance tries to acquire the lock for a topic, and if it wins it relays all of that topic's partitions. If it ever loses the lock it releases everything and restarts so another instance can take over. Replacements in the auto-scaling group go through the same flow. The result is one relay per topic, with failover instead of two relays racing on the same partitions.
+Leader-only acknowledgment gives the lowest latency but can lose a job if a broker dies before replicating it, and the unclean leader election Slack enabled adds a similar risk. Slack judged that acceptable for most jobs, so the pipeline is not loss-free end to end. On the drain side, JQRelay commits a partition offset only after the Redis write succeeds, so the Kafka-to-Redis hop is **at-least-once**: the relay never drops a job, but a crash between write and commit replays it. Erroring jobs are re-enqueued to Kafka, and a Redis outage just means retries while the log absorbs new work. Handlers therefore need to tolerate duplicates.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · How would you roll this out safely, and what unexpected issue came from adding a second runtime?</summary>
+<summary><strong>Q9 · Staff</strong> · How do you make sure only one relay drains each Kafka topic, and what happens if that guarantee slips?</summary>
 
-Slack used double writes to both the old and new paths, with JQRelay in shadow mode reading from Kafka and dropping jobs, so real traffic exercised every new component with no user impact. It counted jobs at each hop and ran heartbeat canaries, one per partition per minute across all 1,600 partitions (50 topics of 32). It served Slack internally for a few weeks, then rolled out per job type. The snag was JSON encoding. Go escapes `<`, `>`, and `&` while PHP escapes `/`, so the same data produced different bytes in each runtime.
+Each instance must win a **Consul distributed lock** for a topic before relaying all of its partitions, and if it ever loses the lock it releases everything and restarts so another instance, including auto-scaling replacements, can take over. That gives one relay per topic with failover. The post does not cover the edge case where a relay stalls (a long pause or network blip) and does not notice its lock expired, so two relays briefly overlap. The damage is duplicate jobs in Redis, which at-least-once handlers must tolerate anyway. A fencing token checked on each write would be the stricter fix.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · How would you migrate a live, business-critical job queue onto a new path without user impact?</summary>
+
+Slack used double writes to both the old and new paths, with JQRelay in shadow mode reading from Kafka and dropping jobs, so real traffic exercised every new component with no user impact. It counted jobs at each hop and ran heartbeat canaries, one per partition per minute across all 1,600 partitions (50 topics of 32). It served Slack internally for a few weeks, then rolled out per job type. Expect surprises at runtime boundaries. Slack's was JSON encoding: Go escapes `<`, `>`, and `&` while PHP escapes `/`, so the same data produced different bytes in each runtime.
 
 </details>
 

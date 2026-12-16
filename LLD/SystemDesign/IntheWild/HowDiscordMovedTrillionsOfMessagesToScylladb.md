@@ -21,7 +21,7 @@ Originally published by Discord Engineering on March 6, 2023
 Picture a huge library where every request for one room's books goes to the same three **clerks (replica nodes)**. When a popular room gets mobbed, those clerks are swamped, and any other request that needs them waits too. Discord made two fixes. It swapped in faster clerks who never take surprise breaks (**ScyllaDB**, which has no JVM garbage-collection pauses). It also added a **front desk (Rust data service)**: when a thousand people ask for the same book at once, the desk sends one runner and hands the same copy to everyone (**request coalescing**). Every request for one room goes to the same desk (**consistent hashing** on channel ID), so duplicates meet and merge.
 
 ```mermaid
-graph LR
+flowchart LR
     R["Readers<br/>(clients)"] --> D["Front desk<br/>(Rust data service)"]
     D -->|"one runner"| C["Clerks<br/>(ScyllaDB nodes)"]
     C -->|"one copy"| D
@@ -258,7 +258,7 @@ The first request for a key starts the database query. Identical requests arrivi
 <details>
 <summary><strong>Q5 · Senior</strong> · Why did Discord route requests by <code>channel_id</code> with consistent hashing before coalescing?</summary>
 
-Coalescing only works inside one process, so duplicate requests must arrive at the same instance. Hashing on `channel_id` sends every request for a channel to the same data service instance. **Consistent hashing** keeps that mapping stable as instances are added or removed. With random routing, duplicates would spread across instances and each instance would still send its own query. With routing, the database sees at most one read per service instance for the same message.
+Coalescing only works inside one process, so duplicate requests must arrive at the same instance. Hashing on `channel_id` sends every request for a channel to the same data service instance. **Consistent hashing** keeps that mapping stable as instances are added or removed. With random routing, duplicates would spread across instances and each instance would still send its own query. With routing, the database sees one in-flight read per message instead of one per instance.
 
 </details>
 
