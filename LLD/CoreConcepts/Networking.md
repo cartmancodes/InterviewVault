@@ -1374,14 +1374,6 @@ graph TB
 
 ---
 
-## Additional Resources
-
-- [Real-time Updates Pattern](https://www.hellointerview.com/learn/system-design/patterns/realtime-updates)
-- [Networking Essentials Deep Dive](https://www.hellointerview.com/learn/system-design/core-concepts/networking-essentials)
-- [Load Balancing Strategies](https://www.hellointerview.com/learn/system-design/deep-dives/load-balancing)
-
----
-
 ## 🧪 Practice Questions
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
@@ -1456,7 +1448,7 @@ The page's default is **Layer 4**: WebSockets are long-lived TCP connections, th
 <details>
 <summary><strong>Q10 · Senior</strong> · You must send `/api/*`, `/web/*` and `/admin/*` to different server pools and terminate TLS at the edge. What do you use?</summary>
 
-Use a **Layer 7** load balancer. Path-based routing and SSL/TLS termination need the balancer to read HTTP, which an L4 balancer does not do (it passes TLS through). L7 also gives header and host routing, cookie affinity and richer health checks. The cost is that it inspects every request, so it is slower than L4.
+Use a **Layer 7** load balancer. Path-based routing needs the balancer to decrypt and read each HTTP request, which an L4 balancer never does: it sees only IPs and ports (some L4 balancers can terminate TLS, but none can route by URL path). L7 also gives header and host routing, cookie affinity and richer health checks. The cost is that it inspects every request, so it is slower than L4.
 
 </details>
 
@@ -1470,9 +1462,9 @@ L7 balancers can pin a client with a **cookie**, while L4 balancers pin by **sou
 ### 🌍 Geography and Latency
 
 <details>
-<summary><strong>Q12 · Mid</strong> · Why can't you serve a New York user from a London data center in under about 80ms?</summary>
+<summary><strong>Q12 · Mid</strong> · A product manager wants under 50ms response times for London users, but all servers are in New York. Is that achievable?</summary>
 
-Light through fiber sets a physical floor: New York to London is roughly 80ms minimum before any processing. No amount of server tuning removes it. The page's table puts transatlantic at 80-100ms and transpacific at 100-150ms. The fix is to move data or content closer to users, not to optimize the server.
+No. A New York to London round trip is about 80ms in practice (the page's table gives 80-100ms for transatlantic), before the server does any work. Physics alone sets the floor: about 5,600 km each way through fiber, where light travels about 200,000 km per second, is already roughly 56ms per round trip, and real cables are longer than the straight line. A new connection pays several round trips more for the TCP and TLS handshakes. The fix is to move content or data closer to users (a CDN or a European region), not to tune the server.
 
 </details>
 
@@ -1530,6 +1522,14 @@ Adopt a **service mesh** when many microservices all need consistent mTLS, retri
 <details>
 <summary><strong>Q20 · Staff</strong> · How does anycast give low-latency DNS and DDoS resistance?</summary>
 
-With **anycast**, the same IP is advertised from many locations and BGP routes each user to the nearest one, so Cloudflare's 1.1.1.1 is about 5ms away from almost anywhere. For DDoS, an attack is also routed to the nearest point of presence, so it lands on one site's spare capacity while the other PoPs are unaffected. The page's example is a 1 Tbps attack hitting one of about 300 PoPs. The trade-off is that routing is decided by BGP, not by you, and it suits stateless or connectionless services best.
+With **anycast**, the same IP is advertised from many locations and BGP routes each user to the nearest one, so Cloudflare's 1.1.1.1 is a few milliseconds away for most users. For DDoS, attack traffic is routed the same way, to the point of presence nearest each attacking machine. A botnet spread around the world is therefore split across hundreds of PoPs, each absorbing a slice, and an attack from one area is confined to the nearby PoPs while the rest serve normally. The trade-off is that routing is decided by BGP, not by you, and a route change can move a client mid-connection, so it suits short-lived or connectionless traffic such as DNS best.
 
 </details>
+
+---
+
+## Additional Resources
+
+- [Real-time Updates Pattern](https://www.hellointerview.com/learn/system-design/patterns/realtime-updates)
+- [Networking Essentials Deep Dive](https://www.hellointerview.com/learn/system-design/core-concepts/networking-essentials)
+- [Load Balancing Strategies](https://www.hellointerview.com/learn/system-design/deep-dives/load-balancing)

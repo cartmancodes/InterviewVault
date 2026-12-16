@@ -57,14 +57,14 @@ graph LR
 
 ## 🧒 Layman's Explanation
 
-Picture a diner with one extremely fast cook working from a whiteboard on the wall. The whiteboard is **memory (RAM)**, so every order is read in an instant. Because there is only one cook (**single-threaded**), orders are handled one at a time, nobody fights over the fryer, and no locks are needed. The catch is that one 17-ingredient omelet (a **slow command** such as `KEYS *`) makes the whole line wait. At closing, the manager photographs the board (an **RDB snapshot**) and also keeps a logbook of every chalk mark (the **AOF**), so a wiped board can be rebuilt.
+Picture a diner with one extremely fast cook working from a whiteboard on the wall. The whiteboard is **memory (RAM)**, so every order is read in an instant. Because there is only one cook (**single-threaded**), orders are handled one at a time, nobody fights over the fryer, and no locks are needed. The catch is that one 17-ingredient omelet (a **slow command** such as `KEYS *`) makes the whole line wait. Every so often the manager photographs the board (an **RDB snapshot**) and also keeps a logbook of every chalk mark (the **AOF**), so a wiped board can be rebuilt.
 
 ```mermaid
 flowchart LR
     C["Customers<br/>(clients)"] --> Q["Order rail<br/>(command queue)"]
     Q --> K["One fast cook<br/>(single thread)"]
     K --> B["Whiteboard<br/>(in-memory data)"]
-    B -->|"closing photo"| P["Photo<br/>(RDB snapshot)"]
+    B -->|"photo every so often"| P["Photo<br/>(RDB snapshot)"]
     B -->|"every chalk mark"| L["Logbook<br/>(AOF)"]
 
     style C fill:#FFFFFF
@@ -1054,14 +1054,14 @@ That is a **thundering herd**. Use **stale-while-revalidate**: store `fresh_unti
 <details>
 <summary><strong>Q16 · Staff</strong> · How do you choose the fresh and stale windows for SWR, and what happens if the database goes down?</summary>
 
-The staleness a user can see is bounded by `stale_until - fresh_until`, so set it to what the product tolerates. The page's example is 60s fresh and 30 minutes stale. If the database is down, readers keep getting stale data until `stale_until`, and a circuit breaker can extend that window instead of surfacing errors. Past `stale_until` the entry is dead and the next read must load synchronously. Add probabilistic early refresh to avoid bunching refreshes at the deadline, and cache not-found results with a shorter TTL.
+The oldest data a user can see is roughly `stale_until` minus the time the entry was written (a key nobody reads during the stale window is served at full age on the next read), so set it to what the product tolerates. The page's example is 60s fresh and 30 minutes stale. If the database is down, readers keep getting stale data until `stale_until`, and a circuit breaker can extend that window instead of surfacing errors. Past `stale_until` the entry is dead and the next read must load synchronously. Add probabilistic early refresh to avoid bunching refreshes at the deadline, and cache not-found results with a shorter TTL.
 
 </details>
 
 <details>
 <summary><strong>Q17 · Senior</strong> · Why is deleting a cache key after a DB write not race-safe, and what is the fix?</summary>
 
-Reader A reads the old value and is slow. Writer B updates the DB and deletes the key. Then A writes its old value back, so the cache is stale until the TTL. The fix is **versioned keys**: keep `product:123:ver` and read `product:123:v{ver}`, and on a write do `INCR` on the version. Readers then miss cleanly on the new key, and a late write lands on the orphaned old key, which TTL or eviction cleans up. It costs one extra read per lookup.
+Reader A misses the cache, reads the old value from the DB, and is slow. Writer B updates the DB and deletes the key. Then A writes its old value into the cache, so the cache is stale until the TTL. The fix is **versioned keys**: keep `product:123:ver` and read `product:123:v{ver}`, and on a write do `INCR` on the version. Readers then miss cleanly on the new key, and a late write lands on the orphaned old key, which TTL or eviction cleans up. It costs one extra read per lookup.
 
 </details>
 

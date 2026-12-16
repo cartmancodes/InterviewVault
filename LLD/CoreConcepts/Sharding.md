@@ -62,7 +62,7 @@ graph LR
 
 ## 🧒 Layman's Explanation
 
-Imagine a **phone book** so heavy you can't lift it. So you split it by first letter into four thin volumes: A to F, G to M, N to S, T to Z. Each volume is a **shard**. To find someone, you first decide which volume to grab, and that decision is the **routing layer**. The trap is that splitting the book evenly does not split the work evenly: if most lookups are for "Smith", the N to S volume is swamped while the others sit idle. That is a **hot shard**, and it is why the choice of split rule (the **shard key**) matters so much.
+Imagine a phone book (the **database**) so heavy you can't lift it. So you split it by first letter into four thin volumes: A to F, G to M, N to S, T to Z. Each volume is a **shard**. To find someone, a receptionist first decides which volume to grab, and that receptionist is the **routing layer**. The trap is that splitting the book evenly does not split the work evenly: if most lookups are for "Smith", the N to S volume is swamped while the others sit idle. That is a **hot shard**, and it is why the choice of split rule (the **shard key**) matters so much.
 
 ```mermaid
 flowchart LR
@@ -1446,7 +1446,7 @@ graph LR
 <details>
 <summary><strong>Q2 · Mid</strong> · How do you decide whether you need to shard at all?</summary>
 
-Show the math before proposing it. The page gives thresholds: storage above 256TB, writes above about 50K/sec, or reads above 100K/sec even with replicas. Its example is 500M users at 5KB each, which is 2.5TB and fits on one Postgres, while 25TB would need sharding. Exhaust vertical scaling and read replicas first, because sharding is a one-way door that adds complexity everywhere.
+Show the math before proposing it. Shard when one machine cannot keep up: writes above about 50K/sec, reads above about 100K/sec even with replicas, or data too large for one node to store, back up and restore comfortably. The page's example is 500M users at 5KB each, which is 2.5TB and fits on one Postgres, while 10x growth to 25TB is where it plans to shard. Exhaust vertical scaling and read replicas first, because sharding is a one-way door that adds complexity everywhere.
 
 </details>
 
@@ -1497,14 +1497,14 @@ Changing N changes the result for most keys, so a large share of data must move 
 <details>
 <summary><strong>Q9 · Senior</strong> · One celebrity account melts its shard. What are your options?</summary>
 
-First **isolate** the hot key: route VIP users to dedicated shards. You can also use a **compound shard key** such as `hash(user_id + date)` to spread one user over shards, at the cost of fan-out when reading that user's whole history. Some databases support **dynamic splitting** of hot shards (MongoDB, Vitess). For read-heavy hot keys, cache in front, as Discord does with in-process caches for busy channels.
+First **isolate** the hot key: route VIP users to dedicated shards so they stop hurting their neighbours. A dedicated shard is still one machine, so if a single account outgrows it, spread its writes with a **compound shard key** such as `hash(user_id + date)`, at the cost of fan-out when reading that user's whole history. Automatic **shard splitting** (MongoDB, Vitess) helps a hot range of keys but cannot split one key, whose rows always map to one place. For read-heavy hot keys, cache in front, as Discord does with in-process caches for busy channels.
 
 </details>
 
 <details>
 <summary><strong>Q10 · Senior</strong> · Discord shards messages by `channel_id`. Why, and what breaks?</summary>
 
-The partition key is `channel_id` with a time-ordered `message_id` as the clustering key, so the common query, the last 50 messages in a channel, hits exactly one partition. The weakness is huge channels, such as ones with 50K+ members, which create hot partitions. Discord's mitigations were an in-process cache on gateway servers and dedicated Cassandra nodes for the largest guilds.
+Messages are partitioned by `channel_id` with a time-ordered `message_id` as the clustering key, so the common query, the last 50 messages in a channel, hits one partition already sorted by time. In Discord's real schema the partition key is `channel_id` plus a **time bucket** (about 10 days), so a busy channel's partition cannot grow forever. The weakness is huge channels, such as ones with 50K+ members, which create hot partitions. The page lists an in-process cache on gateway servers and dedicated Cassandra nodes for the largest guilds as the mitigations.
 
 </details>
 
@@ -1518,7 +1518,7 @@ Shard by **`shop_id`** (the tenant) so a tenant's data and queries stay on one s
 <details>
 <summary><strong>Q12 · Staff</strong> · How do you reshard a live system without downtime?</summary>
 
-Avoid doing it at all by **over-sharding or pre-splitting** up front (the page suggests 64+ shards), because empty shards are cheap and moving data later is expensive. When you must move data, copy in throttled chunks, replay concurrent writes from the change log, then cut over atomically. The page shows this pattern with gh-ost: shadow table, chunked copy, binlog replay and an atomic rename, throttled on replica lag. Throttling protects production traffic at the price of a longer migration.
+Avoid doing it at all by **over-sharding or pre-splitting** up front (the page suggests 64+ shards), because empty shards are cheap and moving data later is expensive. When you must move data, copy in throttled chunks, replay concurrent writes from the change log, verify that source and target match, then cut over reads and writes and keep the old copy for rollback. The page shows the copy-and-replay pattern with gh-ost on a single table: shadow table, chunked copy, binlog replay and an atomic rename, throttled on replica lag. Vitess runs the same pattern across shards. Throttling protects production traffic at the price of a longer migration.
 
 </details>
 
@@ -1562,7 +1562,7 @@ Without the user, you would have to query every shard. Options: embed the shard 
 <details>
 <summary><strong>Q18 · Senior</strong> · How does Instagram's ID scheme avoid a lookup table?</summary>
 
-Each 64-bit ID packs 41 bits of epoch milliseconds, 13 bits of shard ID (8,192 shards) and 10 bits of sequence (1,024 per millisecond per shard). The shard is decoded from the ID with a bit shift and mask, so routing needs no lookup. IDs are globally unique and roughly time-sortable, as with Twitter's Snowflake. The trade-off is that the shard is fixed in the ID, so moving a record to another shard changes how it is addressed.
+Each 64-bit ID packs 41 bits of epoch milliseconds, 13 bits of shard ID (8,192 shards) and 10 bits of sequence (1,024 per millisecond per shard). The shard is decoded from the ID with a bit shift and mask, so routing needs no lookup. IDs are globally unique and roughly time-sortable, as with Twitter's Snowflake. The trade-off is that the shard is fixed in the ID, so a record can never change shard without a new ID. Instagram softened this by making those bits name one of thousands of **logical** shards, which can move between physical servers without changing any ID.
 
 </details>
 
@@ -1576,9 +1576,9 @@ Follow five steps. **Prove necessity**: 50K writes/sec at peak will strain one d
 </details>
 
 <details>
-<summary><strong>Q20 · Staff</strong> · The page recommends range sharding by timestamp for time-series logs but warns against `created_at`. How do you reconcile that?</summary>
+<summary><strong>Q20 · Staff</strong> · You are storing high-volume logs that are almost always queried by time range. Would you range-shard by timestamp?</summary>
 
-Time-range queries favor range sharding, since a scan touches few shards. But pure range-by-time sends all current writes to the newest shard, the hotspot described under bad shard keys. The practical answer is a **compound key**, for example a hash or source ID plus a time bucket, so writes spread while recent ranges stay queryable. The page's decision matrix and its anti-pattern list are in tension, so say which access pattern dominates.
+Not on the raw timestamp. Range-by-time makes a time-range scan touch few shards and makes retention cheap (drop the oldest shard), but every current write lands on the newest shard, the same hotspot as a `created_at` key. Use a **compound key**: hash a source ID (or a small random bucket) to pick the shard, and keep data ordered or partitioned by time within each shard. Writes then spread across all shards, and a time-range query fans out to every shard but reads only the matching time slice on each. Pure range-by-time is fine only when the write rate fits on one machine.
 
 </details>
 
