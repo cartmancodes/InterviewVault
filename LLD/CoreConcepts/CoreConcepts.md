@@ -58,14 +58,14 @@ mindmap
 
 ## 🧒 Layman's Explanation
 
-System design is **planning a city before you build it**. One house needs only what is at hand, but housing millions needs **roads** (networking), **neighborhoods** that split the load (sharding), a **corner shop** stocked with popular goods (caching) and a **book index** so nobody flips every page (indexing). You work all of this out on paper first. Every choice then trades off **consistency**, **latency** and **cost**, and you rarely get all three.
+System design is **planning a city before you build it**. One house needs only what is at hand, but housing millions needs **roads** (networking), **neighborhoods** that split the load (sharding), a **corner shop** stocked with popular goods (caching) and a **street directory** so nobody walks every street to find an address (indexing). You work all of this out on paper first. Every choice then trades off **consistency**, **latency** and **cost**, and you rarely get all three.
 
 ```mermaid
 flowchart TD
     CITY["City plan<br/>(system design)"] --> ROADS["Roads<br/>(networking)"]
     CITY --> HOODS["Neighborhoods<br/>(sharding)"]
     CITY --> SHOP["Corner shop<br/>(caching)"]
-    CITY --> INDEX["Book index<br/>(indexing)"]
+    CITY --> INDEX["Street directory<br/>(indexing)"]
 
     style CITY fill:#EAF5FD
     style ROADS fill:#FFF6C9
@@ -1173,20 +1173,6 @@ graph TB
 
 ---
 
-## Additional Resources
-
-- [Networking Essentials Deep Dive](https://www.hellointerview.com/learn/system-design/core-concepts/networking-essentials)
-- [API Design Guide](https://www.hellointerview.com/learn/system-design/core-concepts/api-design)
-- [Data Modeling Patterns](https://www.hellointerview.com/learn/system-design/core-concepts/data-modeling)
-- [Database Indexing Strategies](https://www.hellointerview.com/learn/system-design/core-concepts/db-indexing)
-- [Caching Patterns](https://www.hellointerview.com/learn/system-design/core-concepts/caching)
-- [Sharding Techniques](https://www.hellointerview.com/learn/system-design/core-concepts/sharding)
-- [Consistent Hashing Explained](https://www.hellointerview.com/learn/system-design/core-concepts/consistent-hashing)
-- [CAP Theorem in Practice](https://www.hellointerview.com/learn/system-design/core-concepts/cap-theorem)
-- [Performance Numbers Reference](https://www.hellointerview.com/learn/system-design/core-concepts/numbers-to-know)
-
----
-
 ## 🧪 Practice Questions
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
@@ -1210,7 +1196,7 @@ Start **normalized** in a relational model: no duplication, one source of truth 
 <details>
 <summary><strong>Q3 · Senior</strong> · In DynamoDB you need "posts by user" and also "posts by hashtag". How do you model it?</summary>
 
-You design NoSQL around known queries. For "posts by user", use partition key `userId` and sort key `timestamp`, which gives a fast single-partition lookup but slow hashtag queries. For hashtags, partition by `hashtag` with a timestamp sort key. With several access patterns, add a **Global Secondary Index** or keep multiple tables. The catch is that you must know your queries up front, since new access patterns are hard to add later, and each extra copy of the data needs updating on write.
+You design NoSQL around known queries. For "posts by user", use partition key `userId` and sort key `timestamp`, which gives a fast single-partition lookup but slow hashtag queries. For hashtags, partition by `hashtag` with a timestamp sort key, and watch for a viral hashtag becoming a hot partition. With several access patterns, add a **Global Secondary Index** or keep multiple tables. The catch is that you must know your queries up front, since new access patterns are hard to add later, and each extra copy of the data needs updating on write.
 
 </details>
 
@@ -1268,7 +1254,7 @@ Start from the most common query. **user_id**: fast user-scoped queries but slow
 <details>
 <summary><strong>Q11 · Staff</strong> · A multi-tenant SaaS needs sharding. Hash, range or directory-based?</summary>
 
-**Hash-based** gives an even distribution with no hot spots and fits most systems, but a range scan then touches every shard. **Range-based** (for example CompanyA on shard 1, CompanyB on shard 2) gives natural partitions and suits geographic or tenant splits, at the risk of hot spots. **Directory-based** uses a lookup table from key to shard, which is flexible (you can move a big tenant), but adds an extra dependency that every request must consult and that must stay available. For a SaaS with very uneven tenants, range or directory by tenant is the likely answer, while hash is the default otherwise.
+**Hash-based** gives an even distribution with no hot spots and fits most systems, but a range scan then touches every shard. **Range-based** (for example CompanyA on shard 1, CompanyB on shard 2) gives natural partitions and suits geographic or tenant splits, at the risk of hot spots. **Directory-based** uses a lookup table from key to shard, which is flexible (you can move a big tenant), but adds an extra dependency that every request must consult and that must stay available. For a SaaS with very uneven tenants, shard by `tenant_id` so each tenant's data stays together, and use a directory so a whale tenant can be moved to its own shard. Plain hashing is the default otherwise.
 
 </details>
 
@@ -1298,7 +1284,7 @@ Mix models per component. **Product catalog** and **reviews** can be eventually 
 <details>
 <summary><strong>Q15 · Staff</strong> · The page labels MongoDB as CP and Cassandra and DynamoDB as AP. How far can you trust those labels?</summary>
 
-Treat them as simplified starting points. CAP only describes behavior **during a partition**, and many databases are tunable. Cassandra lets you pick a consistency level per request, and DynamoDB offers strongly consistent reads as an option, so one system can lean either way depending on configuration. So in an interview, state the behavior you need ("reads of inventory must be strongly consistent") and then name how the chosen database provides it, rather than reciting a label.
+Treat them as simplified starting points. CAP only describes behavior **during a partition**, and many databases are tunable. Cassandra lets you pick a consistency level per request, and DynamoDB offers strongly consistent reads as an option, so one system can lean either way depending on configuration. Some labels are generous: Redis with Sentinel replicates asynchronously, so a failover can lose acknowledged writes, which is not CP behavior. So in an interview, state the behavior you need ("reads of inventory must be strongly consistent") and then name how the chosen database provides it, rather than reciting a label.
 
 </details>
 
@@ -1319,6 +1305,20 @@ That is 1B posts a year, so about 1TB a year and about 5TB over 5 years. A singl
 <details>
 <summary><strong>Q18 · Senior</strong> · Using the latency numbers, why does a cache help, and why does geography matter?</summary>
 
-An in-process hit is about 0.01ms, a Redis GET in the same AZ is typically 1-2ms, and an indexed PostgreSQL read is typically 5-15ms, rising to 20-50ms when cold. So a cache saves roughly 5x to 50x. A cross-region network call costs 80-200ms, and the speed of light cannot be optimized away. So serve data from the user's region (replicas, CDN, regional cache) rather than just adding a faster cache in the wrong place.
+An in-process hit is about 0.01ms, and a Redis GET in the same zone is around 1ms including the network hop. A database read costs a few milliseconds when it is indexed and in memory, and 20-50ms when it has to go to disk. So a remote cache saves several to tens of times per read, and an in-process cache far more. A cross-region network call costs 80-200ms, and the speed of light cannot be optimized away. So serve data from the user's region (replicas, CDN, regional cache) rather than just adding a faster cache in the wrong place.
 
 </details>
+
+---
+
+## Additional Resources
+
+- [Networking Essentials Deep Dive](https://www.hellointerview.com/learn/system-design/core-concepts/networking-essentials)
+- [API Design Guide](https://www.hellointerview.com/learn/system-design/core-concepts/api-design)
+- [Data Modeling Patterns](https://www.hellointerview.com/learn/system-design/core-concepts/data-modeling)
+- [Database Indexing Strategies](https://www.hellointerview.com/learn/system-design/core-concepts/db-indexing)
+- [Caching Patterns](https://www.hellointerview.com/learn/system-design/core-concepts/caching)
+- [Sharding Techniques](https://www.hellointerview.com/learn/system-design/core-concepts/sharding)
+- [Consistent Hashing Explained](https://www.hellointerview.com/learn/system-design/core-concepts/consistent-hashing)
+- [CAP Theorem in Practice](https://www.hellointerview.com/learn/system-design/core-concepts/cap-theorem)
+- [Performance Numbers Reference](https://www.hellointerview.com/learn/system-design/core-concepts/numbers-to-know)

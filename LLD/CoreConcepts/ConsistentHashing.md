@@ -56,13 +56,13 @@ graph LR
 
 ## 🧒 Layman's Explanation
 
-Picture a **round dinner table** with waiters standing around it. Each guest sits somewhere on the edge and is served by the next waiter **clockwise** from their seat. The table is the **hash ring**, the guests are **keys**, and the waiters are **servers**. If a waiter leaves, only their guests move to the next waiter clockwise. If a new waiter joins, they take over just the wedge of guests right before them. Everyone else keeps eating undisturbed. With **modulo hashing**, by contrast, one waiter leaving means every guest is re-seated. Real systems also give each waiter many small seats scattered around the table (**virtual nodes**), so a leaver's guests spread across many neighbors.
+Picture a **round dinner table** with waiters standing around it. Each guest sits somewhere on the edge and is served by the next waiter **clockwise** from their seat. The table is the **hash ring**, the guests are **keys**, and the waiters are **servers**. If a waiter leaves, only their guests move to the next waiter clockwise. If a new waiter joins, they take over just the wedge of guests right before them. Everyone else keeps eating undisturbed. With **modulo hashing**, by contrast, one waiter leaving means nearly every guest is re-seated. Real systems also give each waiter many small seats scattered around the table (**virtual nodes**), so a leaver's guests spread across many neighbors.
 
 ```mermaid
 flowchart LR
     G["Guest<br/>(key)"] -->|"seat position"| R["Round table<br/>(hash ring)"]
     R -->|"next waiter clockwise"| W["Waiter<br/>(server)"]
-    W -->|"clocks out"| N["Next waiter<br/>(takes over only that slice)"]
+    W -->|"clocks out"| N["Next waiter<br/>(next server clockwise)"]
 
     style G fill:#EAF5FD
     style R fill:#FFF6C9
@@ -1087,7 +1087,7 @@ graph TB
 <details>
 <summary><strong>Q1 · Mid</strong> · Why does `hash(key) % N` break down when the number of servers changes?</summary>
 
-The server for a key depends on N itself. Going from `% 3` to `% 4` changes the answer for most keys (the page's example moves event 1234 from DB1 to DB0), so most data must be moved. Removing a server does the same. In general about N/(N+1) of keys move when you add one server, which is roughly 90% going from 10 to 11 servers. The result is a flood of data movement and, for a cache, a flood of misses.
+The server for a key depends on N itself, so changing N changes the answer for most keys and most data must be moved. Removing a server does the same. A key keeps its server only if `h % N` equals `h % (N+1)`, so about N/(N+1) of keys move when you add one server: roughly 75% going from 3 to 4 servers and roughly 90% going from 10 to 11. The result is a flood of data movement and, for a cache, a flood of misses.
 
 </details>
 
@@ -1115,7 +1115,7 @@ Only that server's keys move, and they all go to the **next server clockwise**, 
 <details>
 <summary><strong>Q5 · Senior</strong> · Why do we need virtual nodes, and what do they cost?</summary>
 
-With one position per server, positions can be uneven, and a failure dumps everything on one neighbor. With **virtual nodes**, each physical server appears at many ring positions (typically 100-200, the page cites 256 for Cassandra and 150 replicas for Ketama). Load evens out, and a departing server's slices are absorbed by many different servers, so no single neighbor is overwhelmed. The costs are more complexity and more memory to track ring positions, and more places to look through when routing.
+With one position per server, positions can be uneven, and a failure dumps everything on one neighbor. With **virtual nodes**, each physical server appears at many ring positions (typically 100-200, for example 150 in Ketama, while Cassandra defaulted to 256 before 4.0 and uses 16 since). Load evens out, and a departing server's slices are absorbed by many different servers, so no single neighbor is overwhelmed. The costs are more complexity, more memory for the ring metadata and a larger sorted ring to search when routing.
 
 </details>
 
@@ -1145,7 +1145,7 @@ Only the keys on that node are affected, about 1/N of the keyspace. They now map
 <details>
 <summary><strong>Q9 · Staff</strong> · The analogy makes adding a node look free. What does rebalancing really cost?</summary>
 
-Only about 1/N of keys move, but for a database the data must be physically streamed to the new node, using network bandwidth and time while the cluster serves traffic. In the Cassandra example with 3 nodes and 256 tokens each, a fourth node takes about 64 tokens from each existing node, roughly 25% of the data in total. For a cache nothing needs moving: the moved keys just miss and refill. Throttle streaming so it does not starve live requests, and add nodes before they are urgently needed.
+Only about 1/N of keys move, but for a database the data must be physically streamed to the new node, using network bandwidth and time while the cluster serves traffic. In the page's Cassandra example (3 nodes with 256 tokens each), a fourth node takes about a quarter of each existing node's ranges, roughly 25% of the data in total, streamed from all three nodes at once. For a cache nothing needs moving: the moved keys just miss and refill. Throttle streaming so it does not starve live requests, and add nodes before they are urgently needed.
 
 </details>
 
@@ -1180,16 +1180,16 @@ The ring is computed independently by each client (Memcached clients use Ketama)
 ### 📐 Interview Strategy and Estimation
 
 <details>
-<summary><strong>Q14 · Mid</strong> · When do you bring up consistent hashing in an interview, and how deep do you go?</summary>
+<summary><strong>Q14 · Mid</strong> · With a replication factor of 3, where do a key's replicas live on the ring?</summary>
 
-Go deep when you design a **distributed database, cache, message broker** or other infrastructure. Give a one-line mention when you are simply using DynamoDB, Cassandra or Redis Cluster, which handle it internally: "we'll use consistent hashing to distribute data across cache nodes". Do not over-explain unless asked.
+Walk **clockwise** from the key's position: the first server is the primary owner and the next two **distinct physical servers** hold the replicas. This list is what Dynamo and Cassandra call the **preference list**. With virtual nodes you skip positions that belong to a physical server already chosen, otherwise two copies could land on one machine. Rack- or zone-aware placement goes further and skips servers in a rack or zone already used, so one rack failure cannot take out every copy.
 
 </details>
 
 <details>
-<summary><strong>Q15 · Senior</strong> · Explain consistent hashing to an interviewer in about a minute.</summary>
+<summary><strong>Q15 · Senior</strong> · How many virtual nodes per server? What goes wrong with too few or too many?</summary>
 
-Start with the problem: with modulo hashing, changing the server count remaps most keys. Then the fix: hash servers and keys onto a ring from 0 to 2^32, and send each key to the first server clockwise. Adding or removing a server moves only about 1/N of the data. Finish with **virtual nodes** (100-200 positions per server) so load stays balanced and a failure spreads across many servers, and name Cassandra or DynamoDB as real users.
+**Too few** and ownership is uneven: with one position per server, some servers own several times the average share, and a failure lands on one neighbor. **Too many** and the ring metadata and lookup table grow. In a replicated store each node also shares ranges with almost every other node, so repair and streaming touch the whole cluster, and with a replication factor of 3 almost any two simultaneous failures cost some range its quorum. 100-200 per server is the common middle ground (Ketama uses 150). Cassandra moved its default from 256 to 16 in version 4.0 and added a token allocation algorithm that keeps the balance even with fewer vnodes.
 
 </details>
 
@@ -1203,7 +1203,7 @@ No. Modulo is simpler, uses minimal memory and routes in O(1). The ring costs mo
 <details>
 <summary><strong>Q17 · Staff</strong> · You have 10 cache nodes and add an 11th. Compare modulo hashing with a ring.</summary>
 
-With modulo, about 90% of keys change servers (the page's figure). Almost the whole cache turns into misses at once and the database takes the full read load. With a ring, only about 1/N of keys move (about 10% by the page's rule of thumb), so the database absorbs a modest bump and the other 10 nodes keep their hot data. State that this is an average, and that unbalanced positions can make the moved share uneven unless virtual nodes are used.
+With modulo, about 10/11 of keys, roughly 90%, change servers. Almost the whole cache turns into misses at once and the database takes the full read load. With a ring, only the new node's share moves, about 1/11 or roughly 9-10%, so the database absorbs a modest bump and the other 10 nodes keep their hot data. State that this is an average, and that unbalanced positions can make the moved share uneven unless virtual nodes are used.
 
 </details>
 
@@ -1213,8 +1213,6 @@ With modulo, about 90% of keys change servers (the page's figure). Almost the wh
 Hashing the request URL sends the same content to the same origin server every time, so each server caches a subset of content and there is little duplicate caching, which improves cache efficiency. With a ring, adding or removing an origin only reshuffles about 1/N of the URLs. The trade-off is that a very popular URL concentrates load on one origin, so you may need replication or an upstream cache for hot content.
 
 </details>
-
----
 
 ---
 

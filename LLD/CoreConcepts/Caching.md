@@ -1618,7 +1618,7 @@ Both give the same read behavior. The difference is who talks to the database. I
 <details>
 <summary><strong>Q5 · Senior</strong> · When would you choose **write-through** over cache-aside, and what does it cost?</summary>
 
-Choose it when reads must always return fresh data and you can tolerate slower writes. The cache layer writes to the cache and the database synchronously before acknowledging, so there are no stale reads after a write. The costs are slower writes (they wait for the database), a cache polluted with data nobody reads, and specialized infrastructure. It still has dual-write consistency issues, because two stores are updated and one write can fail. Cache-aside instead deletes the key and lets the next read refill it.
+Choose it when reads must always return fresh data and you can tolerate slower writes. The cache layer writes to the cache and the database synchronously before acknowledging, so a read after a successful write normally sees the new value. The costs are slower writes (they wait for the database), a cache polluted with data nobody reads, and specialized infrastructure. It still has dual-write consistency issues, because two stores are updated and one write can fail. Cache-aside instead deletes the key and lets the next read refill it.
 
 </details>
 
@@ -1634,7 +1634,7 @@ The cache acknowledges the write immediately and flushes to the database in the 
 <details>
 <summary><strong>Q7 · Mid</strong> · Compare LRU, LFU, FIFO and TTL. Which is the usual default?</summary>
 
-**LRU** evicts the entry not accessed for the longest time and is the default (a linked list plus a hash map gives O(1) access and eviction). **LFU** evicts the lowest access count, which suits trending content, but new items start with low frequency and get evicted easily. **FIFO** evicts the oldest insert and ignores usage, so it is rarely used. **TTL** is not an eviction order but an expiry for freshness. In practice you combine **TTL + LRU**: expire old data, and evict the least recent when memory is full.
+**LRU** evicts the entry not accessed for the longest time and is the default (a linked list plus a hash map gives O(1) access and eviction). **LFU** evicts the lowest access count, which suits trending content, but new items start with low frequency and get evicted easily. **FIFO** evicts the oldest insert and ignores usage, so it is rarely used. **TTL** is not an eviction order but an expiry for freshness. In practice you combine **TTL + LRU**: expire old data, and evict the least recent when memory is full. Note that Redis itself ships with `noeviction` (writes fail when memory is full), so for a cache you set `maxmemory-policy allkeys-lru` explicitly.
 
 </details>
 
@@ -1685,14 +1685,14 @@ With a lease, the **cache itself** hands one client a lease token on a miss, mea
 <details>
 <summary><strong>Q14 · Senior</strong> · After a deploy, a whole batch of keys expires in the same second and the database spikes. What went wrong?</summary>
 
-Every key got the same TTL, so they all expire together, a **cache avalanche**. Add **TTL jitter**: a random 10-20% on top of the base TTL, so a 600s TTL becomes 600-660s and misses spread out over time. It differs from a stampede, which is one hot key expiring, while an avalanche is many keys expiring together. Jitter costs a little extra staleness on some keys, which is almost always fine.
+Every key got the same TTL, so they all expire together, a **cache avalanche**. Add **TTL jitter**: a random extra 10-20% on top of the base TTL, so a 600s TTL becomes anything from 600s to 720s and misses spread out over time. It differs from a stampede, which is one hot key expiring, while an avalanche is many keys expiring together. Jitter costs a little extra staleness on some keys, which is almost always fine.
 
 </details>
 
 <details>
 <summary><strong>Q15 · Senior</strong> · An attacker keeps requesting user IDs that do not exist. Every request misses the cache and hits the database. What do you do?</summary>
 
-This is **cache penetration**. Use **negative caching**: store a sentinel for "not found" with a short TTL (for example 60 seconds), so repeats are answered from the cache. Or put a **Bloom filter** in front, which cheaply answers "definitely does not exist" without a database query. A false-positive rate around 1% is acceptable, because a false positive only means one normal lookup. Keep the negative TTL short, since the entity may be created soon after.
+This is **cache penetration**. **Negative caching** stores a sentinel for "not found" with a short TTL (for example 60 seconds), so repeated bad IDs are answered from the cache. It does not help if the attacker uses a fresh random ID every time, and it fills the cache with junk. For that, put a **Bloom filter** of all existing IDs in front, which cheaply answers "definitely does not exist" without a database query. A false-positive rate around 1% is acceptable, because a false positive only means one normal lookup. The cost is keeping the filter updated on every insert, and you still rate-limit per client.
 
 </details>
 
@@ -1706,7 +1706,7 @@ A **hot key** lives on one node, so adding nodes does not help. Options: **repli
 <details>
 <summary><strong>Q17 · Staff</strong> · Redis restarts and the cache comes back empty during peak traffic. How do you avoid a meltdown?</summary>
 
-An empty cache means a 100% miss rate, and the database takes the full load. Options: **proactive warming**, a background job that preloads the hottest keys (for example the top 10,000 users from analytics) with a small sleep so it does not overwhelm the database; **snapshot restore** from an RDB snapshot, which is instant but only if it is compatible with the new code; or **lazy warming**, which is slowest because the first users pay database latency. Pair any of them with request coalescing and a circuit breaker. Warm before shifting traffic, not after.
+An empty cache means a 100% miss rate, and the database takes the full load. Options: **proactive warming**, a background job that preloads the hottest keys (for example the top 10,000 users from analytics) with a small sleep so it does not overwhelm the database; **snapshot restore** from an RDB snapshot, which is fast but serves data as old as the snapshot and only works if the cached format still matches the new code; or **lazy warming**, which is slowest because the first users pay database latency. Pair any of them with request coalescing and a circuit breaker. Warm before shifting traffic, not after.
 
 </details>
 
@@ -1715,7 +1715,7 @@ An empty cache means a 100% miss rate, and the database takes the full load. Opt
 <details>
 <summary><strong>Q18 · Mid</strong> · 10M daily active users each make 20 requests a day. Estimate the database load and what a cache changes.</summary>
 
-That is 200M reads a day, roughly 2,300 reads per second on average (200M ÷ 86,400), and peak will be higher. Even indexed, queries cost 20-50ms each. A cache hit costs under 2ms. At the page's target hit rate of 90% or more, the database sees about a tenth of the reads, roughly 230 per second on average. Say that the average hides peaks, so you size for peak. Then name what to cache, such as profiles that are read constantly but edited rarely.
+That is 200M reads a day, roughly 2,300 reads per second on average (200M ÷ 86,400), and peak will be higher. Under load a database query costs tens of milliseconds (the page uses 20-50ms). A cache hit costs under 2ms. At the page's target hit rate of 90% or more, the database sees about a tenth of the reads, roughly 230 per second on average. Say that the average hides peaks, so you size for peak. Then name what to cache, such as profiles that are read constantly but edited rarely.
 
 </details>
 
@@ -1732,8 +1732,6 @@ Reads fall through to the database. If the hit rate was around 90%, the database
 L1 is an in-process cache in each app server: small (for example 10K entries), about 0.01ms, with a short TTL (30 seconds in the page's example). L2 is a shared Redis cluster with millions of entries at about 1ms and a longer TTL (10 minutes). A miss in both goes to the database (about 50ms). On an L2 hit, populate L1. Together they serve about 99% of reads, so the database sees under 1%. The cost is consistency: each server has its own L1, so an invalidation that only deletes the Redis key can leave stale values in L1 for up to its TTL. Keep L1 TTLs short for that reason.
 
 </details>
-
----
 
 ---
 
