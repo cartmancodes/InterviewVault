@@ -606,7 +606,13 @@ Assume about 10K submissions in the first minute, each running 100 test cases at
 <details>
 <summary><strong>Q10 · Staff</strong> · A worker dies mid-submission, or a bad worker image keeps failing for one language. What happens?</summary>
 
-The queue's visibility timeout redelivers the job. Worker logic is idempotent and status transitions (`QUEUED` to `RUNNING` to terminal) are atomic, so a redelivered job that finds a completed execution skips re-running. Workers are stateless and ephemeral (the sandbox is destroyed after each submission), so nothing leaks between runs. Submissions that keep failing, for example from an image regression for one language version, land in a **dead-letter queue** for investigation. Per-language worker fleets stop one language's spike or failure from starving the others.
+The queue's visibility timeout redelivers the job, but the hard case is a worker that dies after committing `RUNNING` and before writing a verdict. The redelivered job then finds neither `QUEUED` nor a terminal result. Handle it with leases and generations:
+
+- A claim sets `RUNNING`, a `lease_expires_at` longer than the execution timeout, and a new `attempt` number, in one conditional update.
+- A replacement worker may claim the run only if it is `QUEUED`, or `RUNNING` with an expired lease, and it bumps `attempt` in the same atomic update.
+- Verdict writes are conditional on the current `attempt`, so a slow first worker that wakes up late cannot overwrite the retry's result. A run that already has a terminal verdict is skipped.
+
+Workers are stateless and the sandbox is destroyed after each submission, so nothing leaks between runs. Submissions that keep failing, for example after an image regression for one language version, go to a **dead-letter queue** after a few attempts. Per-language worker fleets stop one language's failure from starving the others.
 
 </details>
 

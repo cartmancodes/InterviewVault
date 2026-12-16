@@ -766,7 +766,9 @@ It treats reconciliation as an exception bolted on to a synchronous design. Fina
 <details>
 <summary><strong>Q12 · Staff</strong> · The service writes the payment to the database and also publishes to Kafka. What goes wrong, and how do you keep the two consistent?</summary>
 
-That is a **dual write**: if the process crashes between the two, the database and the event stream disagree, so a payment exists with no event or an event describes a payment that never committed. Avoid it by publishing only from the database: CDC tails the write-ahead log, so an event exists exactly when the commit happened (a transactional outbox table gives the same guarantee). Delivery is still at-least-once, since CDC and consumers can replay after a failure. So every consumer (ledger, webhooks, reconciliation) must be idempotent, for example by tracking the last processed event ID or state version per `payment_intent_id`.
+That is a **dual write**: if the process crashes between the two, the database and the event stream disagree, so a payment exists with no event or an event describes a payment that never committed. Avoid it by publishing only from the database: CDC tails the write-ahead log, so an event exists exactly when the commit happened (a transactional outbox table gives the same guarantee). Delivery is still at-least-once, since CDC and consumers can replay after a failure, so every consumer (ledger, webhooks, reconciliation) must be idempotent.
+
+Remembering only the last processed event ID is not enough. Process capture A, then refund B, then a replay of A arrives: the stored ID is B, so an inequality check posts the capture twice. For the ledger, insert a unique `(consumer, event_id)` row in the same transaction as the posting, so a duplicate fails the insert and the whole posting rolls back. A per-`payment_intent_id` version works when an intent's events arrive in order, but only if the consumer detects gaps before advancing the version.
 
 </details>
 

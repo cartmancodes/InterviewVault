@@ -657,7 +657,7 @@ Answer the question below to find your gaps.
 <details>
 <summary><strong>Q1 · Mid</strong> · What requirements would you clarify first for a top-K views system?</summary>
 
-The time windows, the window type, how big K can be, late-event tolerance, precision and latency. A reasonable set is tumbling windows of 1 hour, 1 day and 1 month plus all-time, K up to 1,000, results at most 1 minute behind, precise (no approximation), and responses in tens of milliseconds. Arbitrary time periods are out of scope. Small changes to these requirements change the design a lot.
+The time windows, the window type, how big K can be, late-event tolerance, precision and latency. A reasonable set is tumbling windows of 1 hour, 1 day and 1 month plus all-time, K up to 1,000, precise counts (no approximation) and responses in tens of milliseconds. Pin down what the 1-minute delay means: with tumbling windows, it means a window's result is published within about a minute after the window closes, not that every view shows up within a minute. Arbitrary time periods are out of scope. Small changes to these requirements change the design a lot.
 
 </details>
 
@@ -710,7 +710,7 @@ The topic is already partitioned by video ID, so run a consumer per partition an
 <details>
 <summary><strong>Q8 · Senior</strong> · 70 database instances is wasteful. How does batching with Flink help?</summary>
 
-Many views hit a small set of popular videos, so aggregate before writing. A Flink job sums views per video over a 1 hour tumbling window and writes one row per video per hour. Writes shrink by roughly 2 to 100 times and arrive as a big batch, which databases handle well. Shard count can drop to about 5 to 10. Also use `BoundedOutOfOrdernessWatermarkStrategy` with about 30 seconds of lateness (under the 1 minute limit), and Flink checkpoints with Kafka offsets so it can rewind after a failure.
+Many views hit a small set of popular videos, so aggregate before writing. A Flink job sums views per video over a 1 hour tumbling window and writes one row per video per hour. Writes shrink by roughly 2 to 100 times and arrive as a big batch, which databases handle well, and the shard count can drop to about 5 to 10. Be precise about what freshness this gives. A view at 10:01 only lands in the final 10:00–11:00 result at about 11:00. A `BoundedOutOfOrdernessWatermarkStrategy` with about 30 seconds of lateness bounds how long after 11:00 that result is published, but it does not make results update every minute. So the contract is "a window's result is published within about a minute after the window closes". If freshness instead means a view counts within a minute of happening, emit per-minute deltas or early-firing incremental upserts and redo the write estimate: up to 60 writes per active video per hour instead of one, which gives back much of the batching saving. Flink checkpoints with Kafka offsets let the job rewind after a failure.
 
 </details>
 

@@ -253,3 +253,8 @@ The banks now agree on roughly 1–5 ms per indexed read, 0.5–1 ms per Redis h
 - `LLD/CoreConcepts/CoreConcepts.md` ~line 446: "20-50x".
 - `LLD/SystemDesign/Patterns/ScalingWrites.md` ~line 132: "1,000 writes/second" single-node figure.
 - Borderline, optional rewording: Online Auction "15K writes/s past one Postgres primary"; Ad Click "10K clicks/s cannot go straight into OLTP".
+
+## PR review follow-up
+
+- `LLD/questions/Design YouTube Top K.md` (requirements, ~lines 31 and 46): the body asks for "a fixed set of tumbling windows" and also says a view must appear "within about a minute… hourly lag is unacceptable". Tumbling windows over the last completed hour cannot meet that. The practice answers (Q1, Q9) now state the contract as trailing windows ending at the last completed minute. The body should say the same.
+- `LLD/SystemDesign/ProblemBreakdowns/YoutubeTopK.md` (non-functional requirements, ~line 98): "at most 1 min delay between when a view occurs and when it should be tabulated" reads as per-view freshness, but the design publishes hourly tumbling results. The practice answers (Q1, Q8) now define it as a window's result published within about a minute of the window closing.

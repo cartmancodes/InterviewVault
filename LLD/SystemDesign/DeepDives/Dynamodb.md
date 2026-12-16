@@ -505,7 +505,7 @@ On-demand charges per request and suits unpredictable workloads. Provisioned req
 <details>
 <summary><strong>Q11 · Senior</strong> · When would you add DAX, and what are its caveats?</summary>
 
-Add DAX when you need microsecond reads for a read-heavy workload without introducing Redis or Memcached. It acts as a read-through and write-through cache, with an item cache and a query cache. Caveats: you must use the DAX client SDK. It does not cache strongly consistent reads, which go straight to DynamoDB. It only auto-invalidates entries for writes that go through DAX, so writes straight to DynamoDB can leave stale entries until TTL or eviction.
+Add DAX when you need microsecond reads for a read-heavy workload without introducing Redis or Memcached. It is a read-through and write-through cache with two separate caches. The **item cache** serves `GetItem` and `BatchGetItem`, and writes sent through DAX update it. The **query cache** stores `Query` and `Scan` result sets keyed by their parameters, and writes do not update it: those entries simply age out on their TTL. So after a cached `Query`, even a `PutItem` sent through DAX can leave that same query returning the old result until the entry expires. Other caveats: you must use the DAX client SDK, strongly consistent reads bypass DAX and go straight to DynamoDB, and writes made directly to DynamoDB leave both caches stale until TTL or eviction. For read-after-write on a query, issue a strongly consistent `Query` against DynamoDB or keep the query-cache TTL short.
 
 </details>
 
