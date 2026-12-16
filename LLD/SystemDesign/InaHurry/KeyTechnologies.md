@@ -22,11 +22,11 @@
 
 ## 🧒 Layman's Explanation
 
-Designing a system is like outfitting a professional kitchen before the dinner rush. You need at least one of each essential tool: a pantry (the **core database**), a walk-in freezer for bulky goods (**blob storage**), a host at the door (an **API gateway**), extra cooks so no station is swamped (a **load balancer**), a ticket rail where orders line up in a rush (a **queue**), and a warming tray of popular dishes (a **cache**). The interviewer cares that you have a tool for each job. The danger is not picking the wrong freezer, it is not knowing you need one.
+Designing a system is like outfitting a professional kitchen before the dinner rush. You need at least one of each essential tool: a pantry (the **core database**), a walk-in freezer for bulky goods (**blob storage**), a host at the door (an **API gateway**), an expediter who hands each order to a free cook so no station is swamped (a **load balancer**), a ticket rail where orders line up in a rush (a **queue**), and a warming tray of popular dishes (a **cache**). The interviewer cares that you have a tool for each job. The danger is not picking the wrong freezer, it is not knowing you need one.
 
 ```mermaid
 flowchart LR
-    A["Host at the door<br/>(API gateway)"] --> B["Extra cooks<br/>(load balancer)"]
+    A["Host at the door<br/>(API gateway)"] --> B["Expediter splitting orders<br/>(load balancer)"]
     B --> C["Warming tray<br/>(cache)"]
     C --> D["Pantry<br/>(core database)"]
     B --> E["Ticket rail<br/>(queue)"]
@@ -368,7 +368,7 @@ It forces a **full table scan**, testing every record against the predicate with
 <details>
 <summary><strong>Q5 · Mid</strong> · Do you pick an L4 or L7 load balancer, and do you draw one in front of every service?</summary>
 
-Rule of thumb: **persistent connections like WebSockets suggest L4**. Otherwise **L7** gives flexible routing to different services and keeps the connection load downstream lower. In the diagram, either omit load balancers and say the services are horizontally scaled, or draw one only at the front as an abstraction. Drawing one before every service is redundant. An API gateway usually sits first and handles routing, authentication, rate limiting, and logging, but interviewers rarely go deep on it.
+Rule of thumb: **persistent connections like WebSockets suggest L4**, because an L4 balancer just pipes long-lived TCP connections with little per-connection work. It is a preference, not a requirement: L7 balancers such as NGINX or AWS ALB also proxy WebSockets. Otherwise **L7** gives flexible routing to different services by inspecting the HTTP request, and keeps the connection load downstream lower. In the diagram, either omit load balancers and say the services are horizontally scaled, or draw one only at the front as an abstraction. Drawing one before every service is redundant. An API gateway usually sits first and handles routing, authentication, rate limiting, and logging, but interviewers rarely go deep on it.
 
 </details>
 
@@ -384,14 +384,14 @@ The queue **smooths the load**. The spike waits and is processed at the workers'
 <details>
 <summary><strong>Q7 · Senior</strong> · When do you choose a stream over a queue?</summary>
 
-Choose a **stream** when you need data **retained and replayable**, **multiple independent consumer groups**, or event sourcing. A queue hands each message to a worker for processing, while a stream keeps data for a configurable period, so consumers can re-read from a position or a past time. Examples are real-time engagement analytics with Flink or Spark Streaming, and a chat room where every participant consumes the same messages. Both scale by partitioning with a partition key so related events stay together.
+Choose a **stream** when you need data **retained and replayable**, **multiple independent consumer groups**, or event sourcing. A queue hands each message to a worker for processing, while a stream keeps data for a configurable period, so consumers can re-read from a position or a past time. Examples are real-time engagement analytics with Flink or Spark Streaming, and a chat room where every participant consumes the same messages. Both scale by partitioning with a partition key so related events stay together. In Kafka, ordering is guaranteed only **within a partition**, so pick the key (for example, a user or account ID) so that events that must stay in order share a partition.
 
 </details>
 
 <details>
 <summary><strong>Q8 · Staff</strong> · How would event sourcing with Kafka work for a banking system, and what do you gain?</summary>
 
-Each deposit, withdrawal, and transfer is stored as an **event in a stream**, not as an overwritten balance. You can replay the events to **reconstruct any account's state at any point in time**, audit transactions, and roll back changes, while still processing them in real time. A partition key keeps one account's events together, and replication across servers protects against failure. The cost is that current state is derived, so you must replay or maintain views.
+Each deposit, withdrawal, and transfer is stored as an **event in a stream**, not as an overwritten balance. You can replay the events to **reconstruct any account's state at any point in time**, audit transactions, and reverse mistakes by appending compensating events (the log is never edited), while still processing them in real time. Using the account ID as the partition key keeps one account's events together and in order, and replication across servers protects against failure. The cost is that current state is derived, so you replay from periodic snapshots or maintain read views. A transfer touches two accounts that may sit in different partitions, so it needs its own coordination.
 
 </details>
 
@@ -400,14 +400,14 @@ Each deposit, withdrawal, and transfer is stored as an **event in a stream**, no
 <details>
 <summary><strong>Q9 · Senior</strong> · How do you hold a concert ticket for about 10 minutes while a user pays, and why not a database transaction lock?</summary>
 
-Use a **distributed lock**, typically in Redis or ZooKeeper. Store a key such as `ticket-123`, and rely on the key-value store's atomicity so only one process can acquire it. Give it an **expiry** (about 10 minutes here) so a crashed process cannot leave it locked forever. Database transaction locks keep records consistent during an update but are not designed for longer-term locking across systems. The same idea fits cart holds, driver matching, and running a cron job on only one server.
+Use a **distributed lock**, typically in Redis or ZooKeeper. Acquire a key such as `ticket-123` with one atomic **set-if-not-exists** that also sets the **expiry** (about 10 minutes here), so only one process can acquire it and a crashed process cannot leave it locked forever. A separate check-then-set is not safe, because two processes can both see the key free. Database transaction locks keep records consistent during an update but are not designed for longer-term locking across systems. The same idea fits cart holds, driver matching, and running a cron job on only one server.
 
 </details>
 
 <details>
 <summary><strong>Q10 · Staff</strong> · What can go wrong with that lock, and what do you mention in an interview?</summary>
 
-The page covers two. **Expiry** frees a lock if a process crashes, which is the point. **Deadlocks** happen when two processes each hold one lock and wait for the other's. Prevent them by acquiring locks in a consistent order, and avoid pulling locks from far-flung parts of the infrastructure. Also be aware, beyond the page, that if a holder pauses past the expiry, two holders can act at once. Protect the guarded resource with an ownership check or fencing token. Locking granularity matters too: one ticket versus a whole section.
+**Expiry** frees a lock if a process crashes, which is the point, but it cuts both ways. If a holder pauses (a long GC or network stall) past the expiry, another process acquires the lock and two holders act at once. Only a **fencing token** fixes that: the lock hands out an increasing number, and the guarded resource rejects writes carrying an older one. Release needs care too: store a unique owner ID as the value and delete the key only if it still matches, so a slow holder cannot release someone else's lock. **Deadlocks**, where two processes each hold one lock and wait for the other's, are prevented by acquiring locks in a consistent order and not pulling locks from far-flung parts of the infrastructure.
 
 </details>
 

@@ -278,7 +278,7 @@ Default to **REST** with plural noun resources from your entities: `POST /v1/twe
 <details>
 <summary><strong>Q7 · Staff</strong> · Your simple Twitter design is on the board. What do you choose to deep dive on, and why?</summary>
 
-Pick the non-functional requirements the design does not meet yet. Scaling to over 100M DAU leads to horizontal scaling, caches, and database sharding. Feed latency (feeds under 200ms) is the most interesting problem for Twitter, and it leads to **fanout-on-read versus fanout-on-write** and the use of caches. The high level design is woefully inefficient at fetching feeds, so leading with that shows you can find bottlenecks yourself. Also address edge cases and update the diagram as you go.
+Pick the non-functional requirements the design does not meet yet. Scaling to over 100M DAU leads to horizontal scaling, caches, and database sharding. Feed latency (feeds under 200ms) is the most interesting problem for Twitter, and it leads to **fanout-on-read versus fanout-on-write** and the use of caches. Fanout-on-write precomputes feeds so reads are cheap, but one post from an account with millions of followers becomes millions of writes, which is why designs often fan out on read for those accounts. The high level design is woefully inefficient at fetching feeds, so leading with that shows you can find bottlenecks yourself, as long as you update the diagram as you go.
 
 </details>
 
@@ -292,7 +292,7 @@ Junior candidates can expect the interviewer to point out weaknesses. Senior can
 <details>
 <summary><strong>Q9 · Staff</strong> · You get a banking system and a social network. How do their non-functional requirements differ, and how do you say so?</summary>
 
-Use the checklist. **Durability** is the sharpest contrast: a social network can tolerate some data loss, a banking system cannot. **CAP** also differs. The social network can prioritize availability over consistency, while banking needs correctness. Banking adds security and compliance. A social network adds scale, such as 100M+ DAU and bursty traffic. State each as a quantified, system-specific requirement and keep to the top 3-5. Partition tolerance is a given in distributed systems, so the real choice is consistency versus availability.
+Walk the checklist. **Durability** is the sharpest contrast: a social network can tolerate some data loss, a banking system cannot. On **CAP**, partition tolerance is a given, so the real choice is consistency versus availability: the social network can prioritize availability, while balances need strong consistency. Banking adds security and compliance, and a social network adds scale, such as 100M+ DAU and bursty traffic. State each as a quantified, system-specific requirement and keep to the top 3-5.
 
 </details>
 

@@ -201,7 +201,7 @@ Four patterns compose here. **Large Blobs** handles the upload straight to stora
 <details>
 <summary><strong>Q2 · Mid</strong> · The interviewer says you need realtime updates. Why would you start with HTTP polling instead of WebSockets?</summary>
 
-Polling is the simplest option, and the page recommends starting there **until it no longer serves your needs**. SSE and WebSockets are purpose-built for pushing updates, but their infrastructure is tricky to get right. Move up only when polling's inefficiency actually hurts. On the server side, pub/sub decouples publisher from subscriber (the WhatsApp-style approach), while stateful servers in a consistent hash ring suit heavier processing (the Google Docs-style approach).
+Polling is the simplest option, so start there **until it no longer serves your needs**. SSE and WebSockets are purpose-built for pushing updates, but their infrastructure is tricky to get right. Move up only when polling's inefficiency actually hurts. On the server side, pub/sub decouples publisher from subscriber (the WhatsApp-style approach), while stateful servers in a consistent hash ring suit heavier processing (the Google Docs-style approach).
 
 </details>
 
@@ -231,7 +231,7 @@ There are three families. **Sharding** spreads data across servers, **vertical p
 <details>
 <summary><strong>Q6 · Senior</strong> · Two users try to buy the last concert ticket at the same moment. How do you prevent a double sale, and when do you need distributed coordination?</summary>
 
-Start with a **single database**. Use atomicity and transactions, or explicit locking: pessimistic locking, or optimistic concurrency control that detects a conflicting write. Distributed locks, two-phase commit, or queue-based serialization come in only when data is already split across systems. The trade-off is performance versus consistency guarantees, and simple database solutions versus complex coordination. Most problems should be solved before you reach the distributed options.
+Start with a **single database**. Use atomicity and transactions, or explicit locking: pessimistic locking (lock the seat row before checking it), or optimistic concurrency control, where the update only succeeds if the seat is still unsold and the loser retries or gets "sold out". Distributed locks, two-phase commit, or queue-based serialization come in only when data is already split across systems. The trade-off is performance versus consistency guarantees, and simple database solutions versus complex coordination. Most problems should be solved before you reach the distributed options.
 
 </details>
 
@@ -254,7 +254,7 @@ Routing gigabytes through app servers makes them the bottleneck. Instead the ser
 <details>
 <summary><strong>Q9 · Staff</strong> · An order-fulfillment flow spans several services and must survive crashes, retries, and slow dependencies. How do you coordinate it, and how far do you go?</summary>
 
-Match the tool to the need. The page's range runs from **simple single-server orchestration**, to **event sourcing** where each step emits events that trigger the next, to **workflow engines and durable execution** such as Temporal or AWS Step Functions that handle state, failure recovery, and retries for you. The gain from an engine is moving from scattered state and manual error handling to declarative workflow definitions with a complete audit trail. The cost is a new dependency to run and reason about. Start with the simple option and add an engine when the flow's failure handling gets painful.
+Match the tool to the need. The options run from **simple single-server orchestration**, to **event sourcing** where each step emits events that trigger the next, to **workflow engines and durable execution** such as Temporal or AWS Step Functions that handle state, failure recovery, and retries for you. The gain from an engine is moving from scattered state and manual error handling to declarative workflow definitions with a complete audit trail. Retries still mean a step can run more than once, so each step that calls another service must be **idempotent** (for example, keyed by order ID). The cost is a new dependency to run and reason about. Start with the simple option and add an engine when the flow's failure handling gets painful.
 
 </details>
 

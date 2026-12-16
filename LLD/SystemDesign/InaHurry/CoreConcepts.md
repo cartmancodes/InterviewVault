@@ -248,7 +248,7 @@ Answer the question below to find your gaps.
 <details>
 <summary><strong>Q1 · Mid</strong> · The problem says 'real-time'. When do you choose SSE over WebSockets, and why not default to WebSockets?</summary>
 
-Choose **SSE** when the server only pushes data down (live scores, notifications). The client opens a normal HTTP request and the server streams over it. It is simpler and fits standard HTTP infrastructure. Choose **WebSockets** only when the client needs to send data back often (chat, live collaboration). Both are stateful connections, so you cannot just drop them behind a standard load balancer, and you must plan for what happens when a server holding thousands of connections dies. Proposing WebSockets just because 'real-time' appears is a common mistake. HTTP long polling or SSE often works.
+Choose **SSE** when the server only pushes data down (live scores, notifications). The client opens a normal HTTP request and the server streams over it. It is simpler and fits standard HTTP infrastructure. Choose **WebSockets** only when the client needs to send data back often (chat, live collaboration). Both are stateful connections, so you cannot just drop them behind a standard load balancer, and you must plan for what happens when a server holding thousands of connections dies. Proposing WebSockets just because 'real-time' appears is a common mistake, since HTTP long polling or SSE often works.
 
 </details>
 
@@ -285,14 +285,14 @@ Invalidation is the hardest part of caching. You can **invalidate the entry imme
 <details>
 <summary><strong>Q6 · Senior</strong> · You are asked to shard the database for an Instagram-like app. How do you choose the shard key, and what does it cost?</summary>
 
-Choose the key from the **access pattern**. Sharding by `user_id` keeps a user's posts, likes, and comments on one shard, so user-scoped queries hit a single shard. The cost is that global queries such as trending posts must hit every shard and aggregate. Hash-based sharding spreads data evenly and avoids hot spots, range-based risks hot spots, and directory-based adds a dependency and latency to every request. First justify sharding with numbers. At 10K writes per second and 100GB of data you do not need it yet.
+Choose the key from the **access pattern**. Sharding by `user_id` keeps a user's posts, likes, and comments on one shard, so user-scoped queries hit a single shard. The cost is that global queries such as trending posts must hit every shard and aggregate. Hash-based sharding spreads data evenly (though one celebrity user can still overload their shard), range-based risks hot spots when one range is busy, and directory-based adds a dependency and latency to every request. First justify sharding with numbers. At 10K writes per second and 100GB of data you do not need it yet.
 
 </details>
 
 <details>
 <summary><strong>Q7 · Senior</strong> · Your cache cluster uses `hash(key) % N`, and you add one server. What goes wrong, and what do you use instead?</summary>
 
-Changing N remaps **almost every key** to a different server, so most of your data must move. With 10 servers, adding one means moving roughly 90% of the data. **Consistent hashing** places servers and keys on a ring. A key belongs to the next server clockwise, so adding or removing a server moves only the keys in the affected range (about 10% in the same example). This is what makes elastic scaling of cache nodes or shards practical. Memcached and Redis Cluster, Cassandra and DynamoDB, some load balancers, and CDNs use it.
+Changing N remaps **almost every key** to a different server, so most of your data must move. With 10 servers, adding one means moving roughly 90% of the data. **Consistent hashing** places servers and keys on a ring. A key belongs to the next server clockwise, so adding or removing a server moves only the keys in the affected range (about 10% in the same example). This is what makes elastic scaling of cache nodes or shards practical. Memcached client libraries, Cassandra and DynamoDB, some load balancers, and CDNs use it, while Redis Cluster gets the same effect by moving fixed hash slots between nodes.
 
 </details>
 
@@ -308,14 +308,14 @@ Pick **per feature, not per system**. In e-commerce, product descriptions and re
 <details>
 <summary><strong>Q9 · Staff</strong> · How do you use numbers to decide whether to add a cache or shard, without doing upfront back-of-the-envelope math?</summary>
 
-Do the math **when a decision needs it**, not at the start. A well-tuned database handles tens of thousands of queries per second and a single Redis hundreds of thousands of operations per second, so 2010-era numbers make you propose sharding and caching far too early. Use the scale triggers. Consider caching when hit rate is below 80% or memory exceeds 80%. Consider scaling the database when write throughput exceeds 10k TPS or uncached read latency exceeds 5ms. Add app servers when CPU is above 70%. For sizing, state it plainly: 50K requests per second at about 5K per server means around 10 servers plus headroom.
+Do the math **when a decision needs it**, not at the start. A well-tuned database handles tens of thousands of queries per second and a single Redis hundreds of thousands of operations per second, so 2010-era numbers make you propose sharding and caching far too early. Then use the scale triggers: consider scaling the database (replicas, a cache in front, or eventually sharding) when write throughput exceeds 10k TPS or uncached read latency exceeds 5ms. Scale or retune an existing cache when its hit rate drops below 80% or memory use passes 80%. Add app servers when CPU is above 70%. For sizing, state it plainly: 50K requests per second at about 5K per server means around 10 servers plus headroom.
 
 </details>
 
 <details>
 <summary><strong>Q10 · Staff</strong> · You shard a banking app by account. A transfer needs accounts on two shards, one shard is hot, and you must add a shard. What do you say?</summary>
 
-All three are the known costs of sharding. **Cross-shard transactions** become nearly impossible, so design shard boundaries to avoid them. If unavoidable, you need distributed transactions or sagas, which are complex and slow. **Hot spots** appear when one shard gets disproportionate traffic (think a celebrity's shard). Pick a key that distributes load, and prefer hash-based over ranges. **Resharding** is painful because you cannot add a shard without moving massive amounts of data, which is where consistent hashing helps. Sharding too early is the biggest mistake, so confirm the capacity math first.
+**Cross-shard transactions** become nearly impossible, so design shard boundaries to avoid them. If unavoidable, you need distributed transactions or sagas, which are complex and slow. **Hot spots** appear when one shard gets disproportionate traffic (think one huge merchant account). Hash-based keys spread many keys evenly, but no hash function splits a single hot key, so that key needs its own fix: split it into sub-keys, cache its reads, or give it dedicated capacity. **Resharding** is painful because you cannot add a shard without moving massive amounts of data, which is where consistent hashing helps. Sharding too early is the biggest mistake, so confirm the capacity math first.
 
 </details>
 
