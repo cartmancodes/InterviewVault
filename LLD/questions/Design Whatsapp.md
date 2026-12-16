@@ -81,20 +81,21 @@ Apps like WhatsApp and Messenger have tons of features, but your interviewer doe
 
 ## 🧒 Layman's Explanation
 
-Think of WhatsApp as a **walkie-talkie pair, but the messages are saved**. With regular walkie-talkies, both people have to be tuned in at the same time. WhatsApp upgrades this: even if your friend's phone is off, your message waits for them and gets delivered the moment they turn it back on. Or picture **the postal service with read receipts** — you mail a letter (sent ✓), the post office confirms it landed in the mailbox (delivered ✓✓), and the recipient confirms they actually opened it (read ✓✓ in blue). Another way to see it: **passing notes in class**, except the teacher (the server) could read every note before passing it on — *unless* you write the notes in a secret code only you and your friend know (that's end-to-end encryption).
+Think of the postal service with a mailbox for every device. You hand a letter to the post office, which writes it in its ledger and drops a copy into each recipient's mailbox. If the recipient is home, the letter is handed over at the door and they sign for it. If not, it waits in the mailbox for up to 30 days. **WhatsApp** works the same way: the **chat server** is the post office, each device's **inbox** is its mailbox, a client **ack** is the signature that lets the server remove the letter, and a **pub/sub** channel tells the right post office branch that a letter arrived.
 
-Now let's walk through the features:
-
-- **One-on-one chat**: Just two people swapping messages. Easy — like texting.
-- **Group chat**: Now imagine 256 people in one classroom. When Alice sends a message, the server has to deliver it to 255 other phones — but smartly. It shouldn't broadcast 256 times if 200 people are offline; instead it queues messages for offline folks and pushes immediately to those online.
-- **Online presence**: That "last seen 5 min ago" line. It feels small but is privacy-sensitive — many users hide it.
-- **End-to-end encryption**: Even WhatsApp itself can't read your messages. Each pair of users has unique keys; messages are scrambled on your phone before they leave it, and only the recipient's phone holds the key to unscramble them.
-- **Media (photos, videos)**: Sent on a separate path — you upload to the cloud first, then share the link in the chat — rather than stuffing the image into the chat protocol itself.
-- **Offline delivery**: If you're stuck on the subway with no signal, your messages queue up at the server and rush to your phone the moment you reconnect.
-
-### When the analogy breaks down
-
-Real WhatsApp serves **2B+ users**, handles **voice and video calls**, **group calls**, **status updates (Stories)**, and even **payments** in some countries — and it's all end-to-end encrypted by default. That encryption is great for privacy, but it makes building features like server-side search genuinely hard, because the server literally cannot see message content. WhatsApp has to push that work to the client.
+```mermaid
+flowchart LR
+    A["Sender<br/>(client over WebSocket)"] --> B["Post office<br/>(chat server)"]
+    B --> C["Ledger of letters<br/>(message table)"]
+    B --> D["Mailbox per device<br/>(inbox table)"]
+    B -->|"if recipient is home"| E["Recipient signs<br/>(client ack)"]
+    E -->|"remove from mailbox"| D
+    style A fill:#FCE5EA
+    style B fill:#DDF3EC
+    style C fill:#EAF5FD
+    style D fill:#FFF6C9
+    style E fill:#EDE8FA
+```
 
 ---
 
@@ -1231,6 +1232,169 @@ This comprehensive WhatsApp system design covers:
 6. ✅ **Architecture Patterns**: WebSockets, pub/sub, consistent hashing, object storage
 
 The design evolves from a simple single-host solution to a distributed system capable of handling billions of users while maintaining low latency and high reliability.
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🎯 Requirements and Estimates
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What requirements would you commit to for a WhatsApp-style chat, and what is out of scope?</summary>
+
+Core functional: group chats of 2 to 100 participants, send and receive messages, receive messages sent while offline (up to 30 days), and send and receive media. Non-functional: delivery under 500 ms to available users, guaranteed deliverability, billions of users at high throughput, no longer central storage than necessary, and resilience to single-component failures. Audio and video calls, business interactions, registration and profiles, exhaustive security and spam prevention are below the line. Offline delivery is the requirement many candidates miss, and it drives the Inbox design.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why a WebSocket instead of REST, and why does the load balancer need to be L4?</summary>
+
+Chat has high-frequency updates in both directions, so a bi-directional socket opened when the app starts beats polling. Commands such as `sendMessage` and server pushes such as `newMessage` travel over it, and the client acks each push. A plain TLS connection would also work. The L4 load balancer is needed because it can pass long-lived WebSocket connections through.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · Do the capacity math for 1B users. How many chat servers do you need?</summary>
+
+Assume about 200M of 1B users are connected at once. WhatsApp famously served 1 to 2M connections per host, so you need hundreds of chat servers. The interesting consequence is routing: the sender and recipients will usually be on different hosts. Do these estimates just in time, at the moment you hit the scaling bottleneck, rather than up front.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · How does end-to-end encryption change the design?</summary>
+
+Messages are scrambled on the sender's phone with keys only the participants hold, so the server stores and relays ciphertext it cannot read. The architecture (Inbox, pub/sub, 30-day retention) is unchanged, because it moves opaque payloads. The cost is features that need to read content, such as server-side search, which has to move to the client. The page puts exhaustive security treatment out of scope, so mention it and move on unless the interviewer asks.
+
+</details>
+
+### 🗄️ Data Model and Core Flow
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What are the core entities and tables, and how do you query "all chats for a user"?</summary>
+
+Entities are User, Client (a user's device), Chat, ChatParticipant, Message, Attachment and Inbox. In DynamoDB, `Chat` has `chatId` as key, and `ChatParticipant` has a composite key of `chatId` plus `participantId`, so a range query on `chatId` returns every participant. A **GSI** with `participantId` as partition key and `chatId` as sort key answers "all chats for a user", and DynamoDB keeps it in sync with the base table.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Why model 1:1 chats as a special case of group chats?</summary>
+
+A 1:1 chat is just a chat with 2 participants, so one model, one fan-out path and one delivery path serve both and there is nothing special to maintain. The group limit of 100 bounds fan-out per message. The trade-off is that 1:1 inherits the group machinery, which is fine at this scale.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Walk me through sending a message end to end.</summary>
+
+Upload any attachment first and get an `attachmentId`. The client sends `sendMessage` over its WebSocket. The chat server looks up participants, then in one transaction writes the Message row and an Inbox entry per recipient client, and returns SUCCESS with the message ID. It then publishes to each recipient user's pub/sub topic, and the chat servers subscribed to those topics push `newMessage` to connected clients. Each client acks, and that client's Inbox entry is deleted. Offline clients keep their entry until they reconnect.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Mid</strong> · A user was offline for three days. What happens when they reconnect?</summary>
+
+On connect, the chat server reads the user's Inbox for undelivered message IDs, loads each message from the Message table, pushes it with `newMessage`, waits for the client ack, then deletes that Inbox entry. When the Inbox is drained the client is in sync. Entries and messages older than 30 days are removed by cleanup.
+
+</details>
+
+### 📬 Delivery Guarantees
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Why must clients acknowledge messages?</summary>
+
+The ack is the only proof that a message reached the device, so the server deletes the Inbox entry only after it. If the connection drops before the ack, the entry stays and the message is redelivered on reconnect, which gives at-least-once delivery. Because redelivery is possible, clients should treat `messageId` as idempotent so a retry does not show twice.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · Why does the Inbox hold message IDs while content lives in the Message table, and why is cleanup a requirement?</summary>
+
+Content is stored once in the Message table and each recipient client gets only a small Inbox pointer, so a group message is not copied per recipient. The reconnect loop looks each ID up in the Message table. The "stored no longer than necessary" requirement is enforced by a cron job deleting messages and inbox entries older than 30 days. Without it both tables grow without bound and user data is held too long.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · Where can a message get lost, and how does the design cover each spot?</summary>
+
+Before the commit, the sender gets FAILURE, not SUCCESS, so it can retry. After the commit, the message and Inbox entries are durable. If delivery to an offline client fails, the entry remains until reconnect. The residual gap is a lost pub/sub notification to a client that is online: the Inbox still holds the entry, but nothing pushes it until the client reconnects or fetches. The page does not cover this, so propose a retry or periodic inbox sweep for connected clients and say it is an extension.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · Why not send attachments through the chat server or store them in the database?</summary>
+
+Storing media in the database is slow and expensive, and sending it through the chat server loads a real-time tier with bandwidth and storage work. The better design, and how WhatsApp works, is a separate HTTP attachment service backed by S3 with presigned URLs. The sender uploads directly to S3 and gets an `attachmentId`, the chat message carries only that reference, and the receiver asks for a presigned download URL. This decouples media from real-time messaging.
+
+</details>
+
+### 🌐 Routing at Scale
+
+<details>
+<summary><strong>Q13 · Mid</strong> · Why does simply adding more chat servers not work?</summary>
+
+Each user holds a socket to one server, so the sender and recipients may sit on different servers with no way to reach each other. A server only knows the connections in its own hash map of `userId` to WebSocket. Adding hosts without a routing mechanism means messages do not reach users connected elsewhere.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Senior</strong> · Compare a Kafka topic per user, consistent hashing with ZooKeeper, and pub/sub for routing.</summary>
+
+A Kafka topic per user means billions of topics, which Kafka is not designed for, with unmanageable overhead. Consistent hashing pins each user to a server and ZooKeeper tracks the mapping so servers can forward messages. It works but needs complex coordination. The best option offloads routing to a pub/sub system where a topic per user is cheap (Redis Pub/Sub or an SNS and SQS style service): each chat server subscribes for the users connected to it, and a sender publishes to the recipient's topic. It decouples routing from server coordination, scales horizontally and handles server failures gracefully.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Staff</strong> · Describe the pub/sub routing in detail, including what changes when a user connects or disconnects.</summary>
+
+When User B connects to Chat Server 1, that server subscribes to B's topic. User A, on Chat Server 2, sends to B and C: Server 2 publishes to topics B and C, Server 1 and Server 3 receive them and push over WebSocket, and clients ack. When B disconnects, the server unsubscribes, and later messages stay in B's Inbox. The coordination burden of consistent hashing disappears because the subscription itself is the routing table. The trade-off is that routing is only as reliable as the pub/sub layer, so the Inbox, not pub/sub, remains the source of truth for delivery.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Staff</strong> · A chat server holding 1 to 2M connections crashes. What happens to users and messages?</summary>
+
+Clients lose their sockets, reconnect through the L4 load balancer to other servers, and those servers subscribe to their topics. Messages sent during the gap were already written to each client's Inbox before delivery, so nothing is lost, and the reconnect flow drains them. Messages are never stored only on a chat server, which is what makes the tier stateless and resilient. The cost is a reconnect burst across the remaining servers, so keep headroom.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Staff</strong> · The interviewer asks about regionalization and cell-based architecture. What do you say?</summary>
+
+The page lists regionalization and cell-based architecture as Staff-level topics without detailing them. A reasonable answer is to split users into independent cells, each with its own chat servers, pub/sub and tables, so a failure or hot spot stays contained and latency stays local. The trade-off is cross-cell messages, which need a routing step between cells. State this as an extension of the single design and be clear about the limits of the page's coverage.
+
+</details>
+
+### 📱 Multi-Device and Fan-Out
+
+<details>
+<summary><strong>Q18 · Senior</strong> · How does the design change to support a user's phone, laptop and tablet?</summary>
+
+The per-user Inbox no longer works, because the laptop may be off while the phone has the message. Add a **Clients table** keyed by user, make the Inbox **per-client**, look up all of a user's clients when sending, and write one Inbox entry per client. The pub/sub side does not change, because chat servers still subscribe by `userId`. Each client then drains its own Inbox independently, so an ack removes only that client's entry.
+
+</details>
+
+<details>
+<summary><strong>Q19 · Staff</strong> · What is the cost of per-client inboxes, and how do you control it?</summary>
+
+Every message is multiplied by the client count, so unbounded devices directly inflate storage and delivery fan-out. Limit clients per account (for example 3) and deactivate dead clients so you are not storing messages for devices that no longer exist. The Clients table also needs a lifecycle for removal.
+
+</details>
+
+<details>
+<summary><strong>Q20 · Mid</strong> · Walk me through creating a group chat and the commands the client and server exchange.</summary>
+
+The client sends `createChat` with the participants and a name over its WebSocket. The chat server, inside a transaction, inserts the `Chat` row and one `ChatParticipant` row per user, then returns the `chatId`. Other commands are `sendMessage`, `createAttachment` and `modifyChatParticipants` (ADD or REMOVE). The server pushes `chatUpdate` and `newMessage`, and the client answers each push with `RECEIVED`. DynamoDB is chosen here for fast key/value performance and scalability.
+
+</details>
+
+<details>
+<summary><strong>Q21 · Staff</strong> · One message goes to a 100-person group where everyone has 3 devices. What does the write path cost?</summary>
+
+One Message row, up to 300 Inbox entries (100 users times 3 clients, fewer for the sender if you skip it), and 100 pub/sub publishes, one per recipient user topic. That is why chats are capped at 100 and clients at 3. Writing the Message and all Inbox entries in one transaction is simple and keeps them consistent, but a large transaction is a risk, so in the interview note it as a place you would batch or split the inbox writes. Delivery then happens in parallel across the chat servers that hold the subscriptions.
+
+</details>
 
 ---
 

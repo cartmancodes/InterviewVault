@@ -81,20 +81,20 @@ Tinder is a location-aware dating application where users view a vertical stack 
 
 ## 🧒 Layman's Explanation
 
-Picture a **speed-dating event with a giant deck of profile cards**. The matchmaker (the system) hands you cards one at a time, and you flip "yes" or "no" by swiping. You never see who flipped "yes" on you — it's a private decision. But if two people both flipped "yes" on each other, the matchmaker rings a bell and introduces you. That bell is a **match**.
+Imagine speed dating with a stack of profile cards. A matchmaker deals you cards of people nearby, one at a time, and you flip "yes" or "no" in private. Nobody sees your answer until it is mutual. When two people have both said yes, the matchmaker rings a bell. In **Tinder** terms, the card stack is the **feed** (built from a geo search), the matchmaker's list of faces you have already seen is a **Bloom filter**, and the bell is **match detection** in Redis with a Lua script. A real match must never be missed, even when both people swipe in the same instant.
 
-It's also like the old **dating game show**: contestants don't see who picked them until they pick someone back. The mutual-yes is the moment of revelation — anything before that stays hidden, which is what makes it feel safe to swipe right. Or imagine a **photo wall at a high school reunion**: you walk past, look at faces, and decide who you'd want to talk to. The reunion organizer quietly tracks the overlap and only tells you about the people who also wanted to talk to you.
-
-The interesting parts are all about how the matchmaker manages the deck:
-
-- **The geo-stack of cards.** The matchmaker hands you cards from people who are physically nearby first, because nobody wants a date 2,000 miles away. The deck is sorted by proximity before anything else.
-- **Don't show the same person twice.** Like a deck of cards — once you've swiped, that profile shouldn't reappear in your feed for a long time. The matchmaker keeps a list of every face you've seen and pulls those out of the next deal.
-- **Hot profiles get swarmed.** The most popular person at the speed-dating event would be approached by everyone. The matchmaker has to gently regulate this so the most-wanted person's inbox doesn't drown and the system doesn't buckle under everyone reaching for the same card at once.
-- **Match storage.** When two people both say yes, it's like signing a guest book together — that match is permanent until one person tears the page out (an unmatch).
-
-### When the analogy breaks down
-
-A real matchmaker is polite and one-at-a-time. Real Tinder uses ML ranking, Elo-like attractiveness scores that quietly tier users into pools, paid features (Boost, Super Like, Top Picks) that buy a card priority change, and fraud detection at scale to filter bots and romance scams — far beyond a polite matchmaker with a stack of cards.
+```mermaid
+flowchart LR
+    A["Card stack<br/>(feed from geo search)"] --> B["You flip yes or no<br/>(swipe)"]
+    B --> C["Matchmaker's notebook<br/>(Redis Lua script)"]
+    C -->|"both said yes"| D["Ring the bell<br/>(match event in Kafka)"]
+    B --> E["Seen-faces list<br/>(Bloom filter)"]
+    style A fill:#EAF5FD
+    style B fill:#FFF6C9
+    style C fill:#DDF3EC
+    style D fill:#FCE5EA
+    style E fill:#EDE8FA
+```
 
 ---
 
@@ -613,6 +613,118 @@ The correct solution is identical to the social feed fan-out pattern: on Boost a
 | **Mid (E4)** | 80 / 20 | Cleanly define the API. Draw a high-level design covering Profile, Feed, Swipe, Match. Identify that geo-filtering and swipe dedup need thought. Knows what a geohash or a Bloom filter is and can name-drop Elasticsearch / Redis without deep mechanics. Does not need to go deep on Cassandra internals or Lua scripting. |
 | **Senior (E5)** | 60 / 40 | Sketches the basic design quickly and pivots into depth. Spends most of the interview on (a) atomic match detection, (b) feed freshness vs. latency trade-offs, (c) how the Elasticsearch index stays in sync. Proactively raises staleness, hot partitions, and the Redis-as-cache-vs-source-of-truth question. Can sketch a Lua script and a Bloom filter API. Mentions precomputed decks, active-user ranking, and the privacy guarantee around unmatched swipes. |
 | **Staff+ (L6+)** | 40 / 60 | Breezes through requirements and high-level in the first 10 minutes, then treats the interviewer as a peer. Drives the deep dives — hot-entity isolation for celebrities, regional sharding for match detection, CDC pipeline correctness under Kafka rebalance, Bloom filter resizing strategy, graceful degradation when ES is down. Argues trade-offs with specifics: "we'd take 1% false-positive rate on the Bloom to keep it under 128KB per user; that's ~200K users per GB and we can fit the active cohort in a single Redis cluster." Raises Boost fan-out, Elo feedback loops, GPS fuzzing, H3 vs. geohash trade-offs, and rate-limit check-then-act ordering without being prompted. |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🎯 Requirements and Scale
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the core requirements and the hardest guarantees for a Tinder-style app?</summary>
+
+Users set preferences (age range, gender, max distance), view a stack of candidates, swipe yes or no, and get notified on a mutual right-swipe. The hard guarantees are **consistency** (a race must never swallow a match), **freshness** (a swiped profile must never reappear) and **low-latency geo search** (feed p99 under 300 ms). Photo upload, messaging, premium features and fraud detection are out of scope.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Estimate the swipe load.</summary>
+
+With 20M DAU at about 100 swipes per user per day, that is roughly 2B swipes per day, or about 23K swipes per second on average, with peaks several times higher. This is write-heavy, which is why the swipe store is Cassandra (LSM-tree writes and horizontal sharding) rather than a single relational database.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Why does `GET /feed` read the distance filter from the profile and not from the query string?</summary>
+
+The client must not be able to override the filter radius except through the profile update endpoint. The server also takes the `user_id` from the signed JWT and never trusts a user ID in the request body. This keeps preferences consistent with what the deck builder and cache invalidation use.
+
+</details>
+
+### ⚡ Atomic Match Detection
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Describe the race that can lose a match.</summary>
+
+A swipes yes on B at T=0 and B swipes yes on A at T=0+10 ms, on different app servers. Each reads "the other has not swiped yet" before either write lands, so no match is created and both users believe the other has not liked them. It is a classic lost-update race, and it breaks the core product promise.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Compare polling, Cassandra LWT and a Postgres SERIALIZABLE transaction for match detection.</summary>
+
+Polling is latent and wasteful: 2B reads per day chasing the tiny fraction of rows with reciprocal swipes. Cassandra LWT works if both directions share a partition keyed by the sorted pair, but it needs a Paxos exchange, adding roughly 20 to 40 ms per swipe, and cannot atomically emit a side effect such as a Kafka event. Postgres `SERIALIZABLE` is fine at small scale but is a write bottleneck that does not scale horizontally. Redis with Lua gives sub-millisecond atomicity.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · How does the Redis plus Lua design work, and why is it atomic?</summary>
+
+Keep a hash per canonical pair, `swipes:{min_id}:{max_id}`, with a field per swiper. The Lua script does `HSET` of the swiper's decision, then `HGET` of the other user's field, and returns 1 if both are YES. Redis runs a script atomically on one shard, so nothing interleaves between the write and the read. Hashing on the canonical pair key puts both directions on the same shard. On a match the handler publishes to the Kafka `matches` topic and returns `matched: true` synchronously.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · Redis is the match arbiter. What if that Redis node dies before the swipe reached Cassandra?</summary>
+
+Redis is not the system of record. Every swipe is also written durably to Cassandra, asynchronously, which is safe because the match decision is made in Redis. If a node dies before its write lands, rebuild the pair's state by replaying recent swipes for that pair from Cassandra. The scan is bounded because pair keys are TTL'd out once both users swiped or after about 90 days of inactivity. If the Redis match cluster is degraded, swipes queue to Kafka and match notifications are delayed, not lost.
+
+</details>
+
+### 🔁 Dedup and Feed
+
+<details>
+<summary><strong>Q8 · Senior</strong> · How do you guarantee a swiped profile never reappears, for a user with about 180K swipes?</summary>
+
+Keep a per-user Bloom filter in Redis at `bloom:{user_id}`, insert every swiped target (YES and NO), and check each candidate before it enters the deck. Shipping 180K IDs as a `NOT IN` list is about 1.4 MB per call and suffers Cassandra replication lag. At 1 percent false positives a filter needs about 9.6 bits per element, roughly 216 KB per heavy user, and about 2 TB across 10M active users, so keep only active users' filters hot and reload cold ones on login. Bloom filters have no false negatives, and a false positive only hides a profile the user never swiped.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · The Redis node holding a user's Bloom filter is lost. What happens?</summary>
+
+Rebuild it from the user's swipe partition in Cassandra, which is a bounded scan taking about 200 ms for 180K swipes, amortized over the next session. The first feed after a cold start might show one previously swiped profile because of the race between rebuild and the first call. That is tolerable since swiping again is idempotent at the match layer. Heavy users can use Counting Bloom variants so un-match actions can remove entries.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · Why does naive SQL fail for the feed, and how do geohash, Elasticsearch and precomputed decks fit together?</summary>
+
+A multi-range query on lat, lng and age degenerates into near-full scans, and the bounding box overfetches by about 27 percent versus a circle. Geohash cells (6 characters, about 1.2 km, plus 8 neighbors) are a stepping stone with boundary problems. The chosen design uses an Elasticsearch `geo_point` index (geo filter, age and gender filters, recency score, about 200 candidates in under 50 ms) kept fresh by Debezium and Kafka within 1 to 2 seconds. A deck-builder job turns that into a ranked deck of about 500 IDs in a Redis sorted set at `deck:{user_id}`, so the warm path is about 5 ms at p99. Elasticsearch handles new users, location or preference changes and deck underruns.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · When is a deck refreshed, and what keeps it from going stale?</summary>
+
+When the deck falls below a low-water mark (for example 50 candidates), an async refresh is enqueued. Decks have a TTL of about an hour so location staleness does not accumulate, and a deck is invalidated when the user edits their profile or location. If Elasticsearch is slow, refresh falls back to a cached geohash bucket query on Cassandra with lower quality but non-empty decks.
+
+</details>
+
+### 🔔 Notifications and Hot Spots
+
+<details>
+<summary><strong>Q12 · Senior</strong> · A match is detected. Walk through notification delivery and why Kafka sits in the middle.</summary>
+
+The swipe returns `matched: true` immediately so the client can show the overlay. A Notification Service consumes the Kafka event idempotently on `match_id`: insert the `Match` row with `ON CONFLICT DO NOTHING`, add to each user's Redis inbox (`matches:{user_id}` sorted set), and send APNS and FCM pushes carrying the other user's card. Kafka decouples side effects, so a partition between the broker and APNS delays pushes but never stalls swipes. If the consumer crashes after the Postgres write, Kafka redelivers, the conflict clause dedups, and `apns-collapse-id` or `collapse_key` prevents double notifications.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · A celebrity gets tens of thousands of swipes per day. Where does that hurt?</summary>
+
+Match detection itself scales, because each pair is an independent key spread across shards. The pain is elsewhere: the celebrity's Bloom filter and deck entries, and per-pair Cassandra partitions that can grow to millions of rows and make compaction painful. The page moves accounts receiving more than about 10K swipes per day onto a dedicated Redis shard class with more memory and replicas, and salts their pair keys so swipes distribute across sub-keys that merge on read. Salting is a trade-off: it spreads load but makes the match check read several sub-keys.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · Users in Tokyo see 180 ms swipe latency to a single us-east Redis cluster. What do you do?</summary>
+
+Use **regional Redis clusters** for match detection. Pairs route to a region by the users' home regions, and cross-region pairs go to a designated home region chosen by hashing the canonical pair key modulo the number of regions, so both swipe directions still meet in one place. Most swipes stay local. Back it with a multi-region Kafka swipe log (MirrorMaker 2 or a managed equivalent) with local Cassandra and Elasticsearch consumers per region. The trade-off is that a cross-region pair still pays one long round trip.
+
+</details>
 
 ---
 

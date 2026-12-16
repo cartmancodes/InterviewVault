@@ -68,21 +68,20 @@ Ticketmaster is an online ticketing platform where fans discover events (concert
 
 ## 🧒 Layman's Explanation
 
-Picture the **concert box office during a Taylor Swift onsale**: there are 50,000 seats inside the stadium, but at 10:00 AM there are 2 million people online refreshing their browsers. Somebody — some piece of software — has to make sure no two fans get assigned the same seat, that nobody walks away with 100 seats while others get zero, and that the line behaves fairly. That's the entire job of Ticketmaster's backend.
+Picture a high-school dance with a limited number of tickets. A velvet rope outside lets people in a few at a time. At the desk, a volunteer puts your seat on hold for 10 minutes while you fetch cash, and if you do not come back, the next person gets it. That is **Ticketmaster**: the **waiting room** is the velvet rope, the **seat hold** is the 10-minute reservation (a Redis key that expires on its own), and **payment** is the moment the seat is truly yours (a write to the database). At a hot on-sale, millions of fans arrive at the same second, so the rope and the hold are what keep one seat from being sold twice.
 
-Now think about the **high-school dance with limited tickets**: when you finally get to the front of the line, the volunteer "holds" a ticket for you for 10 minutes while you run to the ATM for cash. If you don't come back in time, your hold is released and the next person in line gets it. That 10-minute hold is exactly the seat-hold pattern — a temporary reservation, not a final purchase.
-
-Or the **movie theater kiosk seating chart**: you tap a seat, it turns yellow (held just for you), then green (purchased) once you pay. If two people somehow tap the same seat at the same instant, only one wins — the system has to pick a winner deterministically and tell the loser "sorry, try another seat."
-
-**Key challenges:**
-
-- **The thundering herd**: at 10:00:00 AM exactly, 2 million browsers refresh in the same second. You need a **waiting room** — like a velvet rope at a club — to admit users in controlled waves rather than letting them all stampede the door at once.
-- **Holding a seat without paying yet**: the 10-minute purchase window is a real auction-house concept. You get a brief, exclusive option to buy. If it expires, the seat falls back into the pool for someone else.
-- **Bots vs humans**: bots are like scalpers who hire 100 friends to stand in line for them. Captchas, rate limits, and reCAPTCHA are your bouncers — they don't catch everyone, but they make the cost of cheating much higher.
-
-### When the analogy breaks down
-
-A real venue is far stranger than a high school dance. It has dozens of price tiers (floor vs nosebleed), dynamic pricing that changes by the minute, presales for credit-card holders and fan-club members, fan codes that gate access, geographic restrictions ("UK residents only"), and a parallel resale market where the same ticket can be sold a second time at a markup. Ticketmaster is less "one ticket booth" and more "an entire financial exchange for seats" — with all the regulatory, fraud, and arbitrage problems that implies.
+```mermaid
+flowchart LR
+    A["Crowd outside<br/>(millions of fans)"] --> B["Velvet rope<br/>(waiting room queue)"]
+    B --> C["Volunteer holds a seat<br/>(Redis TTL hold)"]
+    C -->|"pays in time"| D["Ticket desk<br/>(Postgres BOOKED)"]
+    C -->|"10 minutes pass"| E["Seat released<br/>(hold expires)"]
+    style A fill:#FCE5EA
+    style B fill:#FFF6C9
+    style C fill:#DDF3EC
+    style D fill:#EAF5FD
+    style E fill:#EDE8FA
+```
 
 ---
 
@@ -569,6 +568,118 @@ The traffic curve for a hot on-sale is unlike normal traffic patterns: flat base
 | **Mid (E4)** | 80 : 20 | Clean API and data model. Correct high-level diagram. Can explain at least one workable double-booking solution (status + expiry). Interviewer drives the deep dives; candidate answers correctly when prompted. |
 | **Senior (E5)** | 60 : 40 | Moves through breadth quickly and confidently. Proactively deep-dives on seat locking (Redis TTL hold vs atomic SQL, trade-offs, why SELECT FOR UPDATE breaks at scale), search (ES vs Postgres FTS, sync strategy), and scale (caching, read replicas, CDN for seat maps). Articulates trade-offs without being asked. Mentions idempotency for the checkout flow. |
 | **Staff (L6+)** | 40 : 60 | Minimal hand-holding on basics. 2 to 3 expert deep dives with real operational detail: virtual waiting room token design and admission rate calculus, CDC from Postgres to ES with exactly-once semantics, sharding by `event_id` with explicit reasoning why not `venue_id`, capacity pre-warming playbook for on-sales, intentional oversell modeling for GA events. References the Taylor Swift failure as an admission control problem, not a database problem. Offers perspective the interviewer learns from. |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🎯 Requirements and Core Flow
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the core requirements, and which ones conflict?</summary>
+
+Functionally: view an event with a live seat map, search events, and book tickets (select, reserve, pay, confirm). The conflict is between reads and the booking write path. Browsing and search are read-heavy (about 100:1) and want high availability, while booking needs **strong consistency** because no two users may own the same seat. The design accepts a small availability hit on the booking write path and keeps everything else available. Targets are search under about 500 ms at p95 and seat reservation under about 200 ms, with capacity for a 10M-concurrent-user spike.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Describe the states of a ticket and where each one lives.</summary>
+
+A ticket is `AVAILABLE`, `RESERVED` or `BOOKED`. In the recommended Redis-hold design, Postgres only stores `AVAILABLE` and `BOOKED`. `RESERVED` exists only as a Redis key with a 10-minute TTL that expires on its own, so an abandoned checkout releases the seat with zero cleanup code. Postgres is written only when payment is confirmed.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · A checkout request times out right after Stripe charged the card, and the client retries. How do you avoid charging twice?</summary>
+
+Generate one **idempotency key** client-side when checkout begins and send it with every call: `POST /bookings`, `POST /bookings/{id}/confirm` and the Stripe charge. The server stores each (key, operation) pair with its result and returns the stored result for duplicates instead of re-executing. Keys are kept for 24 hours. Without it, a timeout between a successful charge and the confirmation response causes a double charge.
+
+</details>
+
+### 🔒 Preventing Double-Booking
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Why is `SELECT FOR UPDATE` the wrong answer for a hot on-sale?</summary>
+
+It holds a pessimistic row lock for the whole 2 to 10 minute human payment window. At 500K concurrent checkouts the Postgres connection pool exhausts within seconds, and head-of-line blocking spreads to unrelated rows on the same page. It is correct for 100 users and fails at scale. Hold seats in Redis and write Postgres only on confirmed payment.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Compare the status-column-plus-cron approach, the atomic SQL update with implicit expiry, and the Redis hold. When do you pick each?</summary>
+
+The cron approach (status plus `reserved_until`) works, but the cron is a single point of failure and users see stale "reserved" seats until the sweep runs. The atomic `UPDATE ... WHERE status = 'AVAILABLE' OR (status = 'RESERVED' AND reserved_until < now())` needs no cron or long locks and is one round trip. If fewer rows return than requested, roll back and tell the user. It suits events up to a few thousand concurrent buyers. For hot on-sales use the Redis `SETNX seat:{event}:{ticket} user EX 600`, which is sub-millisecond, and Postgres sees only the roughly 5 to 10 percent of attempts that complete payment. The cost is that the read path must consult Redis for held seats.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · How does the event page show which seats are currently held if holds live in Redis?</summary>
+
+Either do a `MGET` over the seat keys when rendering availability, or push hold events through pub/sub. The event page API returns a CDN reference for the seat map plus a small JSON of `ticket_id` to `AVAILABLE`, `HELD` or `BOOKED`. For live updates, the Booking Service publishes `{ticket_id, status: RESERVED}` to a Redis pub/sub channel keyed by event, and the Event Service relays it to clients over SSE or WebSocket so seats grey out in real time.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · The 10-minute hold expires while a slow payment is in flight and another user takes the seat. What goes wrong and how do you guard it?</summary>
+
+Both users could pay for one seat, because the confirm step trusts a hold that no longer exists. The guard is to make the Postgres write conditional: only flip a ticket to `BOOKED` if it is still `AVAILABLE` and the hold key is still owned by this user, and treat a failed condition as a failed booking that triggers a refund of the charge. The idempotency key keeps that refund and retry path safe. The page body does not spell out this edge, so say it explicitly in the interview and note that a shorter payment timeout than the hold TTL reduces how often it happens.
+
+</details>
+
+### 🚪 Handling the On-Sale Burst
+
+<details>
+<summary><strong>Q8 · Mid</strong> · What is a virtual waiting room and why is it the real scaling lever?</summary>
+
+Users are assigned a position in a Redis sorted set `queue:{event_id}` scored by arrival time, and an admission worker dequeues the top N per second into an `admitted:{event_id}` set with a short TTL. The Booking Service rejects any reserve call from a user who is not admitted. This turns a thundering herd into a controlled trickle, and ops get one knob, the admission rate, to throttle the sale live. Queue depth and admission rate become the main operational metrics.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · How do you stop a client from cheating its queue position?</summary>
+
+Position is always server-side because the server owns the sorted set. The client receives a signed JWT encoding position, a server timestamp and an expiry, which is evidence of the server's claim and not a value the client controls. The server validates it on every status poll, and a modified token is rejected. Admission is enforced again at the Booking Service through the admitted set, so skipping the queue UI does not help.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · The 2022 Eras Tour presale collapsed. What was the architectural failure and what would you do differently?</summary>
+
+About 14 million people tried to enter, roughly 4 times the stated capacity. The failure was admission control, not seat locking or schema: too many users were admitted to checkout at once and overwhelmed downstream services. The fix is to size the admission rate to what the Booking Service, Redis hold cluster and payment path can sustain, pre-scale manually 30 minutes ahead because auto-scaling takes 3 to 5 minutes and the spike peaks in under 60 seconds, and cache the landing and queue pages on the CDN. Per-event feature flags let ops throttle admission, change hold TTL or disable live seat updates for one event in distress.
+
+</details>
+
+### 🔎 Search, Caching and Data
+
+<details>
+<summary><strong>Q11 · Senior</strong> · Why Elasticsearch for event search, and how do you keep it in sync with Postgres?</summary>
+
+`LIKE '%taylo%'` is a full table scan. Postgres full-text search (`tsvector` plus GIN) is fine up to a few million events, but Elasticsearch gives fuzzy matching, geo queries and facet aggregations. Keep it in sync with an outbox row written in the same transaction as the event mutation, Debezium streaming it to Kafka, and an indexer consumer applying it to ES. That preserves the source of truth. Shard ES by `event_id` so a hot event's query load is contained to one shard.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · Walk through the caching layers for search and the event page.</summary>
+
+For search, a CDN keyed by the full query string with about a 60 second TTL absorbs repeat queries for non-personalized results, and the ES shard-level request cache and filter cache handle warm patterns inside the cluster. Personalized results bypass the CDN and use a short-TTL per-user Redis cache. For the event page, use L1 in-process LRU, L2 regional Redis and L3 CDN, with keys versioned by an `event_version` counter bumped on every ticket state change. Invalidation is a single counter increment, with no key enumeration and no stampede.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Mid</strong> · Why serve the seat map from a CDN rather than the API?</summary>
+
+The venue SVG can exceed 500 KB. At 1M concurrent users that is about 500 GB of transfer in minutes, which is routine for a CDN and catastrophic for an app server. Only the small availability JSON is dynamic. This is the single biggest bandwidth win in the design.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · How would you shard the booking data, and what changes for general-admission events?</summary>
+
+Shard by `event_id`, not `venue_id`. The event is the unit of contention, so one DB shard, one Redis keyspace prefix and one admission queue isolate each sale, while sharding by venue would pile all active events at one big arena onto one shard. For general-admission events with no assigned seats, the system tracks `total_capacity` and `total_sold` and deliberately allows a small overshoot, typically 2 to 3 percent, to absorb no-shows, cancellations and failed payments. Also avoid showing exact remaining counts: it leaks inventory to bots and triggers panic traffic when the system is most fragile.
+
+</details>
 
 ---
 

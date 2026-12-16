@@ -70,15 +70,19 @@ Robinhood is a retail brokerage app: users watch prices tick in real time and su
 
 ## 🧒 Layman's Explanation
 
-Imagine a really fast lemonade stand connected to the wholesale lemonade market. Kids walk up and place orders ("I want a glass!"), and the stand checks the wholesaler's price — that's the exchange — confirms the price hasn't moved too much, takes the kid's money, and hands over the lemonade. The stand isn't squeezing the lemons; it's a middleman. That's exactly what Robinhood is: a broker sitting between you and the actual stock exchange (NYSE, Nasdaq). Or think of an old 1980s stockbroker phone-in service: customers called in orders, the broker dialed the exchange, got a fill price, and called back to confirm. Robinhood is the same thing — except the call is now an app tap and the round trip is 30 milliseconds.
+Think of a lemonade stand that buys from a wholesale market. Customers place orders at the stand, and the stand passes them on to the wholesaler. That stand is **Robinhood**, a broker, and the wholesale market is the **exchange**. The stand has two jobs. A scoreboard shows the latest price to every watcher (the **price feed**, pushed over WebSocket). An order desk reserves the customer's money before passing the order on (a **cash hold**), so the same cash is never spent twice. The hardest moment is the morning rush at 9:30 AM, when the market opens and traffic jumps 10 to 50 times.
 
-There are two completely different jobs the system has to do at once. First, the **price feed**: like a giant betting parlor scoreboard with prices flickering as trades land, the system must broadcast the new price for TSLA to every phone watching it within ~200ms. This is read-heavy — millions of phones, one ticker — and it's pushed over WebSocket so phones don't have to ask. Second, **order placement**: write-heavy and strongly consistent, because money is real. There are two flavors of orders: a **market order** ("I'll pay whatever for that lemonade right now") and a **limit order** ("I'll only pay $1 max"). When you place a buy, the system puts a **cash hold** on your buying power so you can't accidentally double-spend it across two orders — the money is reserved until the order fills or cancels.
-
-The hardest moment of the day is **9:30 AM ET market open**: every overnight order from millions of users releases at once, and traffic spikes to 10–50x normal. The system has to absorb that flood without dropping a single order or quoting a stale price.
-
-### When the analogy breaks down
-
-Real Robinhood has to comply with FINRA and SEC rules, reconcile its books against clearing firms (DTCC) every single night, and route orders through market makers via **payment for order flow (PFOF)** — which is how it claims "best execution" while making "free" trading actually pay the bills. And then there's the political fallout: when GameStop went viral in 2021, Robinhood had to halt buying, faced congressional hearings, and learned that being a broker in a meme-stock era is as much a public-relations problem as a systems problem.
+```mermaid
+flowchart LR
+    A["Customer<br/>(mobile app)"] -->|"places order"| B["Order desk<br/>(order service + cash hold)"]
+    B --> C["Wholesale market<br/>(exchange)"]
+    C -->|"price changes"| D["Scoreboard<br/>(price feed)"]
+    D --> A
+    style A fill:#EAF5FD
+    style B fill:#DDF3EC
+    style C fill:#EDE8FA
+    style D fill:#FFF6C9
+```
 
 ---
 
@@ -560,6 +564,118 @@ Robinhood routes retail orders not directly to exchanges but to market makers (C
 | Consistency | Note ACID Postgres for balances. | Cash holds on order placement, idempotent fill processing, optimistic concurrency on accounts. | Event-sourced ledger as system of record, reconciliation against clearing broker, policy for slippage and overfills, replay for disputes. |
 | Market-open / scaling | Acknowledge spikes exist. | Async order pipeline, rate limits, pre-warming. | Randomized release of queued orders, priority queues for cancels, tiered quote rates by user class, end-to-end load-shedding playbook. |
 | Failure modes | Handles "server crashes." | Retries, exchange timeouts, duplicate-order prevention via clientOrderId. | Partial exchange outages, cancel-vs-fill races, multi-region DR strategy, per-subsystem kill switches, observability and on-call runbooks. |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🎯 Scope and Architecture
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the two data paths in a brokerage like Robinhood, and why keep them separate?</summary>
+
+The **price feed** is read-heavy and eventually consistent: exchange ticks fan out over WebSocket to millions of phones within about 200 ms at p95. **Order management** is write-heavy and strongly consistent, because the money is real. They have opposite scaling and correctness needs, so one failure or spike in the price firehose must not block order acceptance. They share only the WebSocket gateway layer, which carries both price ticks and per-user order events on one connection.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What non-functional requirements would you state first, and which ones drive the design?</summary>
+
+Price fanout under about 200 ms at p95, strong consistency on balances and positions, high availability during market hours (9:30 AM to 4:00 PM ET), durability of every order and fill, elasticity for the market-open spike, and idempotent order submission. Consistency and idempotency shape the order path (Postgres, holds, unique `clientOrderId`). The latency target shapes the price path (push over WebSocket, quote cache). Out of scope are microsecond HFT routing and multi-region active-active, since the exchange is in one region.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · A mobile client retries `POST /orders` after a timeout. How do you make sure the order is not placed twice?</summary>
+
+The client generates a UUID `clientOrderId` and sends it on every retry (also as the `Idempotency-Key` header). The Order Service stores it under a unique constraint in Postgres, so a retry collapses into the same insert instead of creating a second order. The trade-off is that the client must persist the ID across retries, otherwise a fresh ID defeats the protection.
+
+</details>
+
+### 📬 Order Routing
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Why put Kafka between accepting an order and sending it to the exchange, instead of calling the exchange from the request handler?</summary>
+
+Exchange round-trip time can spike to seconds, and a synchronous call ties the user's HTTP connection to the exchange's SLA. With Kafka in the middle, the Order Service only validates, places the hold, commits and publishes, so it can keep accepting orders even when the exchange is slow. The cost is that the fill arrives asynchronously, so the client gets `pending` immediately and learns the result over the WebSocket or by polling `GET /orders/{id}`.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Staff</strong> · The order row is committed in Postgres, then the process crashes before it publishes to Kafka. How do you avoid a lost or phantom order?</summary>
+
+Use the **outbox pattern**. In the same Postgres transaction, write the order row, the cash or share hold, and an `outbox` row. A relay process tails the outbox table and produces `order.accepted` to Kafka. The event is then published if and only if the commit succeeded, even if the service dies right after commit. The trade-off is at-least-once publishing, so downstream consumers such as the Order Router must be idempotent, and there is some added latency from the relay.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · A user cancels an order that is in `PendingNew`. What do you do?</summary>
+
+`PendingNew` means the FIX `NewOrderSingle` has been sent but the exchange has not acknowledged it, so the exchange does not know the order exists. Sending an `OrderCancelRequest` now would target an unknown order. Queue the cancel locally and flush it as soon as the ack moves the order to `Accepted`. If the exchange rejects the order instead, the cancel becomes moot. This is why the internal state machine must track every exchange state, not just "pending" and "done".
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · The user taps cancel, but the order has already filled at the exchange. How should the system behave?</summary>
+
+The router still sends the cancel, and the exchange may answer with a cancel reject saying the order is already filled. The exchange's response is authoritative, so we show the fill, not a cancelled order. Our database is the source of truth that the order exists, while the exchange is the source of truth for what actually traded. A periodic drop-copy feed and a nightly reconciliation job catch any disagreement.
+
+</details>
+
+### 💰 Balances and Consistency
+
+<details>
+<summary><strong>Q8 · Mid</strong> · Two buy orders race for the same $1,000 of buying power. How do you prevent a double spend?</summary>
+
+Place a **cash hold** in the same Postgres transaction that creates the order. The transaction reads the account row, checks `cash - held_cash >= order_value`, bumps `held_cash`, inserts the order and bumps `version`. The second order sees the first hold and fails the check. Releasing happens on fill (permanent debit) or cancel (hold dropped). If you only deduct cash at fill time, both orders pass the check and the account goes negative.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · For a market order the fill price is unknown at submission. How much do you hold?</summary>
+
+Hold a buffer above the last quote, typically 5 to 10 percent. For limit orders the hold is exact (quantity times limit price). At fill time the hold shrinks to the actual amount and the surplus is released. Sizing is a product trade-off: too small and you over-commit, too large and users see phantom drops in buying power. If a fill still exceeds the hold, accept the overage when it is within the pre-sized buffer, otherwise flag it for risk review.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · Why model the ledger as an event log instead of updating position rows in place, and how do you know it is correct?</summary>
+
+Append immutable events (`order_placed`, `cash_held`, `fill_received`, `cash_released`, `shares_credited`) and **fold** them to get cash and positions. You get a full audit trail, replay, and the ability to rebuild state at any timestamp to investigate a dispute. A projection keeps `positions` and `account_snapshot` tables for fast reads, tolerating a second or two of lag. Correctness is checked against the outside world: fill processing is idempotent by exchange fill ID, and a nightly job compares our ledger with the clearing firm's position file (DTCC in the US). Any discrepancy is treated as a bug that pages on-call.
+
+</details>
+
+### 📡 Price Feed and Market Open
+
+<details>
+<summary><strong>Q11 · Senior</strong> · TSLA produces thousands of ticks per second and has hundreds of thousands of watchers. How do you fan it out?</summary>
+
+Give each symbol a single writer (an ingestor chosen by consistent hashing on the symbol) so ticks are never reordered, and publish to a bus partitioned by symbol. Each WebSocket gateway keeps a `symbol → connectionIds` interest map and only walks that entry per tick. For hot symbols, shard the subscriber list by `hash(connectionId) % N` so several gateways each own a slice. Add binary framing such as protobuf, which cuts payload size by 3 to 5 times against JSON.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Mid</strong> · A client on a slow mobile connection cannot keep up with the tick rate. Do you buffer the ticks?</summary>
+
+No. **Coalesce**: keep only the latest tick per symbol for that connection and drop superseded ones. Unbounded buffering exhausts gateway memory and delivers stale prices late, and users only want the current price, not a replay of intermediate states.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · Walk me through how you survive the 9:30 AM open, when volume jumps 10 to 50 times.</summary>
+
+Pre-scale on a schedule from about 8:45 AM instead of relying on reactive autoscaling. Release overnight-queued orders over a randomized window (for example 9:30:00 to 9:30:30) with per-order jitter, which avoids a thundering herd internally and at the exchange's per-participant FIX rate limits. Keep the order path asynchronous with bounded queues, apply per-user token-bucket limits, and give cancels their own higher-priority topic. On the price path, shed load by capping tick rate per symbol (for example 10 per second), dropping idle clients, or serving stale cached quotes with a banner. Per-subsystem kill switches let you stop one misbehaving component without taking down the rest.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · Kafka producer lag crosses your threshold during the open. Do you keep accepting orders?</summary>
+
+No. Return **503 with a `Retry-After` header** so the client backs off. Accepting an order you cannot durably commit risks silently losing it, which in a brokerage is real money and regulatory exposure. An explicit, visible rejection is far better than a spinner or a silent drop. The trade-off is lower order acceptance during the incident, which is why the capacity work, pre-scaling and per-user rate limits matter.
+
+</details>
 
 ---
 

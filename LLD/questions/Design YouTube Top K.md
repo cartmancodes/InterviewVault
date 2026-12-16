@@ -51,20 +51,20 @@ The goal is to build a service that answers a single question fast: "What are th
 
 ## 🧒 Layman's Explanation
 
-Think of the Billboard Hot 100. Every week, the music industry counts radio plays, sales, and streams across the entire country to figure out the top 100 songs. Nobody actually listens to every single play — they aggregate counts from sample stations and projection models, then publish a chart. That's exactly the Top-K problem: out of millions of songs, surface the handful that matter most right now.
+Think of a library that wants a "most borrowed books this month" board. Reading every checkout slip would take all night, so each book's card carries a **tally** that goes up by one per checkout. That is **counting views per video**. Once in a while the librarian looks only at the tallies of the busiest books and posts the top 10 (**Top-K**). For a huge library, every shelf keeps its own tally book and the librarian merges the shelves' top lists (**partitioned Kafka and Flink**). A tally is also kept per hour, day and month, so each board is quick to build (**time windows**). The posted board is just a stored copy (**cache**).
 
-A simpler version: a school's "most-borrowed library books" leaderboard. Every book has a checkout counter on its card. The librarian wants the top 10 most popular books this month. Reading every single checkout slip would take all night — instead, every checkout adds 1 to a tally per book, and once a day the librarian sorts the tally to find the top 10. Or imagine a bakery owner with a clicker by the cash register for each pastry; at end of day, she sorts the clickers to see whether croissants or muffins won.
-
-YouTube's challenge is that same idea, but with a few twists that make it brutal:
-
-- **Counting at scale**: YouTube has billions of views per day. You can't write every view to one single counter — that counter would melt (a "hot key"). Instead, each region or datacenter keeps its own counter, and they're summed together periodically.
-- **Approximate counting**: counting every view exactly is wasteful when all you need is "approximately the top 100." Algorithms like Count-Min Sketch trade a tiny bit of accuracy for huge memory savings.
-- **Time windows**: "top 10 today" needs different math than "top 10 ever." The system maintains rolling windows or buckets of counts so it can answer either question quickly.
-- **Heavy hitters vs the long tail**: 99% of videos get only a few views; 1% get millions. The system has to be efficient for both extremes — it can't waste memory on every obscure cooking video, but it can't lose the viral hits either.
-
-### When the analogy breaks down
-
-Real YouTube fights view fraud (bots inflating counts), shifts top-K constantly across regions, genres, and timeframes, and balances "actual top" vs "personalized recommendations" — the trending chart you see is sometimes filtered just for you, mixing global popularity with what your account is likely to click. The Billboard chart is one global list; YouTube's "top K" is really thousands of overlapping lists computed simultaneously.
+```mermaid
+flowchart LR
+    A["Checkout slips<br/>(view events in Kafka)"] --> B["Tally per book per shelf<br/>(Flink counters by video_id)"]
+    B --> C["Hour, day, month tallies<br/>(rollup store)"]
+    C --> D["Merge shelves' top lists<br/>(top-K merge)"]
+    D --> E["Posted board<br/>(Redis cache)"]
+    style A fill:#FFF6C9
+    style B fill:#DDF3EC
+    style C fill:#EAF5FD
+    style D fill:#DDF3EC
+    style E fill:#EDE8FA
+```
 
 ---
 
@@ -457,6 +457,111 @@ Requiring strong consistency (every reader sees the exact same top-K at the same
 | **Mid-level (E4/L4)** | ~80% breadth, 20% depth | End-to-end correct design at modest scale. Clear API, reasonable data model, identifies at least one scaling pinch point (e.g., "this query will get slow"). Can name Kafka and Redis but may not reason about partitioning or exactly-once. Interviewer drives the deep dives. |
 | **Senior (E5/L5)** | ~60% breadth, 40% depth | Near-optimal topology. Proactively reaches for stream processing and pre-aggregation without prompting. Can explain tumbling vs sliding windows, watermarks, and why partitioning by `video_id` matters. Discusses cache invalidation and request coalescing. Comfortable with one approximate algorithm (CMS or Space-Saving) and knows when to apply it. |
 | **Staff+ (E6+/L6+)** | ~40% breadth, 60% depth | Drives the conversation into hyperscale trade-offs unprompted. Compares multiple approximate algorithms, discusses hot-key mitigation, fault tolerance with exactly-once semantics, multi-region aggregation, and tiered storage. Can quantify error bounds and memory footprints. Draws on production experience: "we ran into this at X, here is what broke and why." Minimal interviewer steering; interviewer is mostly probing for gaps. |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🎯 Requirements and Estimates
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the requirements and scale for a YouTube Top-K service?</summary>
+
+Return the top K videos (K up to 1,000) for fixed tumbling windows of 1 hour, 1 day, 1 month and all-time, anchored to now. Scale is roughly 70 billion Shorts views per day, about 700K events per second on average and multi-million at peak, over roughly 3 to 4 billion videos. Reads need tens of milliseconds at p99 and a view should show up within about a minute. Reads must be highly available, and writes can tolerate brief outages because ingest is buffered. Arbitrary ranges, regional slices and fraud detection are out of scope.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why is `GROUP BY video_id ORDER BY count DESC LIMIT K` not an answer here?</summary>
+
+It scans and aggregates every event at read time, which cannot give tens of milliseconds over this write volume. The mature design is a streaming pipeline: client beacons into Kafka partitioned by `video_id`, a Flink job maintaining per-window counters, a materialized rollup store, and a Redis or CDN cache in front of reads. Work moves to write time so reads become a cheap lookup.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Why is `window` an enum in the API, and why cap K at 1,000?</summary>
+
+A fixed set of windows is what makes streaming pre-aggregation feasible, because the system knows in advance which counters to maintain. Arbitrary ranges would need raw-event scans. Capping K at 1,000 means no pagination is needed and the response is small enough for one payload. `generated_at` lets clients show "updated N seconds ago" and lets caches reason about staleness.
+
+</details>
+
+### 🧮 Counting Algorithms
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Explain Count-Min Sketch and why it fits here.</summary>
+
+It is a 2D array with `d` rows (hash functions) and `w` columns. An insert increments one cell per row and a read returns the minimum across rows, which bounds overestimation since collisions only add. An exact map of 3 to 4 billion video IDs to 64-bit counters is about 60 to 80 GB per window, while a sketch with about 0.1 percent error fits in a few hundred MB. Size it with `w = ceil(e / ε)` and `d = ceil(ln(1/δ))`; for 1 percent error, `w` is about 272. The limitation is that it estimates any key but does not tell you which keys are the heavy hitters.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Space-Saving versus CMS plus a heap: which would you use to get the top K?</summary>
+
+Prefer **Space-Saving** (or Misra-Gries) when you need a guarantee about which items appear. It keeps a fixed number of slots (for example 10K for a top-1K query), uses O(K) memory regardless of cardinality, and any item with true frequency above `N / m` is guaranteed to be tracked, so no genuinely popular item is missed. CMS can overcount obscure items and push them into a candidate heap. Use CMS alongside it when you also need point estimates for arbitrary video IDs outside the tracked set.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Staff</strong> · Sketches never forget. How do you handle a rolling window?</summary>
+
+Counts only go up, so old events never age out. For all-time windows that is fine. For rolling windows either rebuild a sketch per tumbling interval, or use a sliding-window variant with G generations of equal time span: increment the current generation, estimate a key as the sum over non-expired generations, and discard the oldest generation when it leaves the window.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Approximate or exact counts? When is each acceptable?</summary>
+
+Ask the interviewer whether being off by about 0.1 percent is acceptable in exchange for tens-of-milliseconds reads at any scale. For a trending page yes, for a creator's ad-revenue dashboard no. Exact all-time counts are tractable with sharding (about 32 bytes per entry, roughly 120 GB across a modest cluster), but exact per-hour cardinality is much worse. A hybrid works: approximate streaming counts drive the trending UI, and an offline exact Spark batch over event logs in S3 reconciles daily for billing and analytics. This is the Lambda architecture.
+
+</details>
+
+### 🌊 Streaming Pipeline
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Why Flink, and what is the shape of the job?</summary>
+
+Flink handles event-time semantics, watermarks, exactly-once sinks and large keyed state in RocksDB. The job consumes Kafka `view-events` keyed by `video_id`, uses a bounded-out-of-orderness watermark with about 30 seconds of slack, keeps per-key counters in RocksDB with checkpoints to S3 or HDFS every minute or two, and upserts to the rollup table or Redis sorted sets. Each task owns a disjoint set of keys, so aggregation needs no coordination, and only the top-K reduction is a periodic fan-in.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Tumbling, sliding or hopping windows for a trending page?</summary>
+
+Tumbling windows are disjoint and easy to materialize, but results jump at window boundaries. Sliding windows are smoother but need per-event timestamps and far more state. Hopping windows (for example 1 hour advancing every 5 minutes) are a common compromise. The page defaults to tumbling, and gets "last hour ending now" cheaply by composing tiered buckets: sum 60 per-minute buckets, 24 per-hour buckets or 30 per-day buckets. Folding also amortizes writes, since many events become one bucket update.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · A mobile client sends a view that arrives 10 minutes late. What happens?</summary>
+
+Flink's watermark estimates how far event time has advanced. Events behind the watermark minus the allowed lateness are dropped or sent to a side output for reconciliation. Too little lateness loses legitimate events, too much delays window finalization. For trending, 30 to 60 seconds covers most real network delay without hurting freshness, and the offline exact pipeline reconciles the rest.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · How do you get exactly-once results into Redis, and what fails when the pipeline crashes?</summary>
+
+Flink's exactly-once needs idempotent or two-phase-commit sinks, and Redis has no native 2PC. Either write exactly-once to a Kafka sink and let a separate job load Redis, or accept at-least-once and tolerate a small overcount, which is fine for trending. After a crash, Flink restores from the last checkpoint and replays Kafka from that offset, giving effectively-once state. Keep the checkpoint interval well under the 1-minute freshness target. If the cache is cold, read the rollup store, and if that is down, serve the last cached list with a stale `generated_at` and a `stale` flag.
+
+</details>
+
+### 🔥 Sharding and Hot Videos
+
+<details>
+<summary><strong>Q12 · Senior</strong> · How do you answer a global top-K from sharded counters?</summary>
+
+Partition by consistent hash of `video_id` at every layer so each video lives on one path. For a query, ask each shard for its local top-K and merge on a coordinator, which is the classic MapReduce top-K pattern. Request at least K from each shard. At 100 shards and K of 1,000 the coordinator merges 100K items, which is trivial for one node.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · A single video goes viral and saturates one Kafka partition and one Flink task. What do you do?</summary>
+
+Salt the hot key: split its events across `N` sub-keys (`video_id:0`, `video_id:1`, ...), each on a different partition and task, and sum the sub-key counters at read time, at the cost of N lookups for point queries. Pre-aggregate locally before the keyed shuffle, buffering briefly (for example 100 ms) to batch bursts. For known events such as major premieres, route the top 0.01 percent of videos to a dedicated, pre-provisioned path, chosen reactively by event rate or predictively by subscriber count or premiere metadata.
+
+</details>
 
 ---
 

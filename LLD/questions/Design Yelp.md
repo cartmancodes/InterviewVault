@@ -52,13 +52,20 @@ Yelp is a local-business discovery platform. A user standing on a street corner 
 
 ## 🧒 Layman's Explanation
 
-Picture the **community bulletin board at the corner coffee shop** — the one plastered with handwritten "best plumber in town" notes and curling flyers for the dumpling place two blocks over. Yelp is that bulletin board scaled to every street corner of every city on the planet. Or think of the **Michelin Guide**, except instead of a small army of anonymous inspectors handing down rankings once a year, anyone with an opinion and a phone can review anything, and the rankings reshuffle every single day. Better yet, imagine a friend who has eaten everywhere — the kind who, when you say "I'm at Union Square and I want Thai," instantly answers "walk three blocks to that little place on 16th, skip the one on the corner, the pad see ew is the move."
+Picture the bulletin board at the corner coffee shop, covered in handwritten notes like "best plumber in town". **Yelp** is that board for every street corner on the planet. To find "ramen within half a mile," you do not read every note. The board is split into small map squares (**geohash cells**), and you look only at your square and its neighbours, then measure the exact distance (**Haversine**). A shop with one glowing note is treated with caution, while one with 500 mostly good notes is trusted (**Bayesian average**). Photos go straight to the cabinet in the back (**S3**), not through the front desk.
 
-Several pieces of machinery quietly make that fantasy work. **Geospatial search** is how the system answers "Italian within 1 mile" without scanning ten million businesses — it carves the world into grid tiles using geohashes, R-trees, or H3 cells so a radius query becomes a handful of indexed lookups. **Reviews aggregation** is trickier than it looks: a single 5-star review is suspicious in a way that 500 reviews averaging 4.6 are not, so we use Bayesian averaging that pulls thin samples toward the global mean until enough evidence accumulates. **Photos** are heavy, so users upload directly to S3 and we serve resized variants through a CDN — the API never sees the bytes. **Search ranking** is a weighted blend of distance, ratings, review count, business hours, and recency, because a 4.8-star place ten miles away usually loses to a 4.2-star place half a mile away. And because money attracts mischief, **spam and fake-review detection** has to handle businesses paying for 5-stars, competitors planting 1-stars, and coordinated review-bombing — fast heuristics at write time and ML classifiers running asynchronously catch most of it.
-
-### When the analogy breaks down
-
-The friend-who-knows-everywhere picture skips a lot. Real Yelp runs a serious **content moderation** operation with human reviewers and policy appeals. It runs **sponsored ad auctions** so businesses can pay to appear above organic results, which adds a whole bidding and pacing system. It supports **business owner responses**, public replies that turn reviews into two-sided conversations. It tracks **check-ins**, geofenced presence signals that feed ranking and fraud detection. And it fights an ongoing **fake-review arms race** against review brokers, bot farms, and reputation-laundering services that evolve faster than any single ML model — the real defense is a continuously retrained pipeline plus human investigators, not a clever algorithm shipped once.
+```mermaid
+flowchart LR
+    A["You ask for ramen nearby<br/>(search request)"] --> B["Map squares of the board<br/>(geohash cell + 8 neighbours)"]
+    B --> C["Measure exact distance<br/>(Haversine filter)"]
+    C --> D["Notes with trust weighting<br/>(Bayesian average rating)"]
+    D --> E["Ranked list<br/>(Elasticsearch results)"]
+    style A fill:#FFF6C9
+    style B fill:#EAF5FD
+    style C fill:#EAF5FD
+    style D fill:#DDF3EC
+    style E fill:#EDE8FA
+```
 
 ---
 
@@ -648,6 +655,116 @@ If a spam review reaches the public index, users see it during the moderation wi
 | **Spam/abuse** | Out of scope or a brief mention. | Describes synchronous lightweight heuristics at write time + PENDING status for new accounts. | Full two-tier pipeline: sync heuristics + async ML classifier; velocity detection for bombing; reviewer quality weighting in Bayesian average; human review queue routing. |
 | **Scaling** | Read replicas and a cache. | Splits into services, introduces Elasticsearch and CDC, shards reviews by `business_id`. | Regional sharding by metro, cross-region federation for travel queries, global directory replication, degradation modes (Elasticsearch down -> PostGIS fallback), cost modeling. |
 | **Failure modes** | Mentions availability. | Identifies hot-key, cache stampede, DB write contention, and review bombing. | Articulates SLOs per path, designs graceful fallback, plans for chaos/load testing, defines acceptable lag bounds per pipeline stage. |
+
+---
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🎯 Requirements and Search
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the requirements and scale for a Yelp-style system, and what shapes the design?</summary>
+
+Users search businesses by name, location and category, view a detail page with aggregate rating and reviews, and post a review with 1 to 5 stars and optional text. Targets are search under 500 ms at p99, availability over strong consistency (a stale count for a few seconds is fine), 100M daily active users and about 10M businesses. The workload is read-heavy by orders of magnitude, which drives caching and indexing, while writes are a trickle of reviews and slow business edits.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · How do you answer "Thai within 1 mile" without scanning 10M businesses?</summary>
+
+Use a two-stage lookup. First a coarse geohash filter: encode the center, query its cell plus the 8 neighbors (9 indexed key lookups). Then an exact filter, Haversine or PostGIS `ST_DWithin` on the `geography` type, which drops the false positives, because rectangular cells extend beyond the circular radius. The candidate set is already small, so the exact filter is cheap.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · Why always query the 8 neighboring cells, and how do you pick geohash precision?</summary>
+
+A user on a cell boundary would otherwise miss a business 1 meter away in the next cell. Precision is adaptive: start around level 6 (about 1.2 km by 0.6 km), and if the coarse result is below a minimum, drop one level or query the next ring. Level 5 (about 5 km by 5 km) is too coarse for dense city centers and too fine cells leave suburbs empty. Near the 180th meridian and the poles geohash neighbor logic breaks, which is a reason to use PostGIS as the source of truth.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Compare a B-tree bounding box, a geohash index, PostGIS and Elasticsearch `geo_point`. What do you recommend?</summary>
+
+A B-tree box has poor composite selectivity and still needs a Haversine post-filter. A geohash string index works in any SQL or KV store and doubles as a cache key, but cells are rectangular and neighbors are manual. PostGIS GiST is a true 2D index that handles the sphere, poles and antimeridian but needs the extension. Elasticsearch combines geo, text and facets in one query but must be kept in sync. Recommend PostGIS as the source of truth for exact distance, Elasticsearch as the read-optimized search index, and geohash as the Redis cache key for hot results.
+
+</details>
+
+### ⭐ Reviews and Ratings
+
+<details>
+<summary><strong>Q5 · Mid</strong> · How do you keep `avg_rating` correct without recomputing it for every request?</summary>
+
+Store `sum_stars` and `review_count` as integers on the Business row and update them incrementally on insert, edit and delete. Compute `avg_rating = sum_stars / review_count` on read or when indexing. Never store a floating-point running average, because drift accumulates with many updates.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Why not rank by the raw average, and what do you use instead?</summary>
+
+A business with a single 5-star review would outrank one with 500 reviews averaging 4.8. The **Bayesian average** `(global_mean * C + sum_stars) / (C + review_count)` pulls thin samples toward the global mean, with `C` typically 10 to 50 and tuned empirically. Compute it at indexing time rather than storing it, because `C` and the global mean change over time. The same damping limits how far a small burst of fake reviews can move a rating.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · Incrementing counters in the review transaction causes lock contention on a hot business. What do you do?</summary>
+
+Move aggregation off the write path. The review service only inserts the review row, then a Kafka consumer reading the CDC event updates `sum_stars` and `review_count` with an idempotent upsert keyed on `review_id`, and triggers re-indexing in Elasticsearch. Lag is typically seconds, which the eventual-consistency requirement allows. The idempotency key matters because Kafka delivers at least once, so a redelivery must not double count.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Staff</strong> · A competitor posts hundreds of 1-star reviews overnight. How do you defend?</summary>
+
+Layer three defenses: velocity detection (a spike in reviews per business within a short window holds new reviews and routes them to human review), reviewer quality weighting (new accounts with no history count for less), and Bayesian dampening that requires a large sample before the mean moves. The page gives two example thresholds, more than 20 reviews per hour and more than 30 per hour for a business that normally gets about one per day, so state your own threshold as configurable and tune it per business. Alert trust and safety when the hold triggers.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · How do you run spam detection without letting spam appear publicly?</summary>
+
+Two tiers. Synchronously, run cheap heuristics (too short, all caps, duplicate text, suspicious URLs, profanity) and reject with a 400 so the user can revise. Hold reviews from new or flagged accounts (for example under 7 days old with fewer than 2 approved reviews) in `PENDING`, visible only to the author. Asynchronously, a Kafka consumer sends text and reviewer metadata to an ML classifier (template similarity, reviewer graph, business velocity). A spam verdict moves the review from `APPROVED` to `REJECTED`, decrements the aggregates and re-indexes. Heavy detection stays off the write path so latency is unaffected, at the cost of a short window where an approved review may later be removed.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · A user submits a review and immediately reloads the page. How do they see it without synchronous replication everywhere?</summary>
+
+Use read-your-own-write for just that user. After the commit, tag the session (a short-lived cookie or flag) as having a pending write and route their next business page request to the primary, bypassing replicas and the cached review list. Everyone else reads replicas and cache and sees the review after CDC propagation and cache expiry, about 30 to 60 seconds. Always reading the primary wastes load, and ignoring the problem gives a stale page to the one user who notices.
+
+</details>
+
+### ⚡ Caching, Photos and Ranking
+
+<details>
+<summary><strong>Q11 · Senior</strong> · How do you cache search at the scale of 100M DAU?</summary>
+
+Separate data by change rate: business profile cache with a 24-hour TTL and a rating summary cache with a 5-minute TTL. Layer an edge cache for logged-out generic queries keyed by `(geohash_prefix, category, open_now_bucket)`, Redis in front of Elasticsearch keyed by normalized query parameters with nightly prewarming of top queries for hot cities, and short memoization of the assembled detail page. A tile approach precomputes top businesses per 6-character geohash cell and category, so a radius search becomes a union of a few tile lists, an exact distance filter and a re-rank.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · A hot tile expires and 1,000 concurrent requests miss. What happens, and how do you prevent a stampede?</summary>
+
+Without protection, all 1,000 hit Elasticsearch at once. Use single-flight (request coalescing) in the search service: one request fills the cache and the rest wait and reuse the result. Invalidation is driven by the CDC stream, which computes the changed business's tile and publishes an invalidation, with a small fan-out to neighboring tiles so radius queries stay correct.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Mid</strong> · How should photo uploads work?</summary>
+
+Never pass bytes through the API servers. The client calls `POST /v1/photos:initiate-upload`, the server creates a `PENDING` row and returns an S3 presigned POST URL with a short expiry (about 15 minutes), a size limit and an allowed content type. The client uploads straight to S3, an event triggers a worker that validates the file, scrubs EXIF, creates variants (100 by 100 thumbnail, 400 by 400 preview, 1200 by 900 full) and marks it `READY` with CloudFront URLs. A sweeper reaps abandoned `PENDING` rows. This keeps API throughput independent of upload size and leaves room for moderation before a photo goes public.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Senior</strong> · Why is "nearest" not the same as "best", and how do you rank?</summary>
+
+A 4.8-star place 10 miles away often loses to a 4.2-star place half a mile away. Score a weighted blend of distance decay (steep penalty beyond the radius, not a hard cutoff), Bayesian rating, BM25 text relevance, review recency and popularity signals such as clicks and direction requests. The weights are determined by A/B testing on engagement (click, directions and call taps), not intuition. Also remember `open_now` must use the business's local timezone via `hours_utc_offset`, not the caller's.
+
+</details>
 
 ---
 
