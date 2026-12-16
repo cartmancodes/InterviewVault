@@ -611,7 +611,7 @@ Replicas may be missing the latest writes, so promoting one loses some updates, 
 
 </details>
 
-### 📈 Sharding and Capacity
+### 📈 Sharding and Hot Keys
 
 <details>
 <summary><strong>Q6 · Senior</strong> · How many nodes does the cluster need? Walk through the estimate.</summary>
@@ -626,8 +626,6 @@ Estimate two ways. For throughput, assume a benchmarked host handles 20,000 requ
 With modulo, changing the node count, say from 4 to 5, changes the result for most keys, so most of the cache must be remapped. **Consistent hashing** places nodes and keys on a circular keyspace. A key goes to the first node clockwise from its hash position. When a node is added or removed, only the keys in that node's range move. It also means clients can compute the owning node themselves, without a round trip to a central routing service.
 
 </details>
-
-### 🔥 Hot Keys
 
 <details>
 <summary><strong>Q8 · Senior</strong> · A viral key gets 100,000 reads per second. How do you handle hot reads?</summary>

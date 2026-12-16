@@ -703,7 +703,7 @@ Polling is simple but wasteful and slow. **Webhooks** push status changes to the
 
 </details>
 
-### 🔒 Security
+### 🔒 Security, Durability and Audit
 
 <details>
 <summary><strong>Q4 · Senior</strong> · Static API keys versus signed requests: what is the difference?</summary>
@@ -718,8 +718,6 @@ Static keys are replayable if intercepted, and often leak into repos or client c
 If merchants collect card data on their own servers, every merchant server becomes an attack target and carries PCI liability. Better: a JavaScript SDK loads an **iframe from your domain**, which the same-origin policy keeps out of the merchant's code. The most secure option also encrypts the card data in the browser with your public key before it leaves the device, and the private key lives in HSMs. If the iframe or HTTPS layer fails, the data is still protected.
 
 </details>
-
-### 💾 Durability and Audit
 
 <details>
 <summary><strong>Q6 · Senior</strong> · Compare in-place updates, audit tables and CDC with an event stream for auditability.</summary>

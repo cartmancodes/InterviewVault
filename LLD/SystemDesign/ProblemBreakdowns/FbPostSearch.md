@@ -469,7 +469,7 @@ First option: intersect the post ID lists for "Taylor" and "Swift", fetch the co
 
 </details>
 
-### ⚡ Read Scale
+### ⚡ Read and Write Scale
 
 <details>
 <summary><strong>Q7 · Senior</strong> · How do you serve 10k searches per second, with bursts above that?</summary>
@@ -484,8 +484,6 @@ Use caching, because there is no personalization (same query, same results) and 
 No. The delays **add up**. In the worst case the post reaches the index after 20 seconds, just after a result was cached, and that stale result is served for another 55 seconds, which is already past a minute before the CDN adds its own TTL. Treat 1 minute as a budget shared by ingestion lag, the search cache TTL and the CDN TTL, for example about 20 seconds each. Shorter TTLs lower the hit rate, so measure ingestion lag under burst load before deciding how much of the budget caching can have.
 
 </details>
-
-### ✍️ Write Scale
 
 <details>
 <summary><strong>Q9 · Senior</strong> · How do you absorb the high post-creation write volume?</summary>

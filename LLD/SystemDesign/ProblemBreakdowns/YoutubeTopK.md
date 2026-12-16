@@ -714,7 +714,7 @@ Many views hit a small set of popular videos, so aggregate before writing. A Fli
 
 </details>
 
-### 🏆 Optimizing Top-K Queries
+### 🏆 Top-K Optimization and Approximation
 
 <details>
 <summary><strong>Q9 · Staff</strong> · A month-long top-K query scans hundreds of gigabytes. How do you fix it?</summary>
@@ -736,8 +736,6 @@ Yes. Keep window counts in Flink state (RocksDB moves state to disk), have a rol
 Aggregate at minute grain. Each minute, read the minute that is exactly 60 minutes old as the decrement, write the new minute's views, and apply increment minus decrement to the window table. This is complex: you now read as well as write, and minute-grain data must be kept for a month. A smart alternative is sliding for the last hour and tumbling for day and month, since long windows change slowly. Another option is a second consumer group that decrements on a lag, needing a month or more of Kafka retention. Flink native sliding windows with a 1 minute slide multiply memory by 43,200.
 
 </details>
-
-### 🎯 Approximation and Specialized Stores
 
 <details>
 <summary><strong>Q12 · Staff</strong> · How can approximation make this cheaper, and what are the risks?</summary>

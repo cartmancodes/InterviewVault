@@ -535,7 +535,7 @@ Two options. **Validation by committee**: hold reports as pending until N indepe
 
 </details>
 
-### 🔔 Notifications
+### 🔔 Notifications and Price History
 
 <details>
 <summary><strong>Q7 · Senior</strong> · The first design runs a cron every 2 hours. Why does it fail, and what replaces it?</summary>
@@ -557,8 +557,6 @@ It can delay alerts up to 2 hours, missing the 1-hour requirement, and repeatedl
 Kafka delivers at least once, so a consumer can see the same price-change event twice. Record each send keyed by subscription and price-change event (a unique constraint), so a retry or reprocessed event does not resend. Also notify only when the price **crosses** the threshold, from above it to at or below it, so a price bouncing around one level does not email the user every time.
 
 </details>
-
-### 📊 Price History
 
 <details>
 <summary><strong>Q10 · Senior</strong> · How do you serve a 2-year chart under 500ms?</summary>
