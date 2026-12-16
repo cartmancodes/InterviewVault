@@ -17,7 +17,7 @@
 
 ## 🧒 Layman's Explanation
 
-Think of WhatsApp as a global **postal system**. The post office (the **chat server**) first writes a copy of your letter into the recipient's **mailbox** (the inbox table) so it can never be lost. Then it hand-delivers the letter at once if the recipient is home (online over a WebSocket). The recipient signs for it (an **ack**), and only then is the mailbox copy thrown away. With billions of people, a directory sends each person to one branch by their ID, and a fast internal courier (**Redis Pub/Sub**) carries letters between branches.
+Think of WhatsApp as a global **postal system**. The post office (the **chat server**) first writes a copy of your letter into the recipient's **mailbox** (the inbox table) so it can never be lost. Then it hand-delivers the letter at once if the recipient is home (online over a WebSocket). The recipient signs for it (an **ack**), and only then is the mailbox copy thrown away. With billions of people there are many branches, and a fast internal courier (**Redis Pub/Sub**) carries each letter to whichever branch the recipient is visiting.
 
 ```mermaid
 flowchart LR
@@ -665,7 +665,7 @@ Answer the question below to find your gaps.
 <details>
 <summary><strong>Q1 · Mid</strong> · What are the core requirements and non-functional goals of a chat app like WhatsApp?</summary>
 
-Group chats up to 100 participants, sending and receiving messages, receiving messages sent while offline (up to 30 days), and media. Non-functional goals are delivery under 500ms to available users, guaranteed deliverability, billions of users at high throughput, no longer central storage than necessary, and resilience to component failures. The offline requirement is the one candidates often miss.
+Group chats up to 100 participants, sending and receiving messages, receiving messages sent while offline (up to 30 days), and media. Non-functional goals are delivery under 500ms to available users, guaranteed deliverability, billions of users at high throughput, keeping messages on central servers no longer than necessary, and resilience to component failures. The offline requirement is the one candidates often miss.
 
 </details>
 

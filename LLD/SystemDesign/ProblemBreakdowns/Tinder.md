@@ -641,14 +641,14 @@ Polling for reciprocal swipes cannot notify the swiper immediately, so it fails 
 <details>
 <summary><strong>Q7 · Staff</strong> · How do you put both swipes of a pair in one place, and what are the costs?</summary>
 
-Build a pair key by sorting the two user IDs, such as `smaller_id:larger_id`, and use it as the partition key. Both directions of a pair then share a partition and can be handled with single-partition atomicity. The costs are partitions that grow as histories accumulate and hot partitions for very active users. Also note that the page's example puts a `SELECT` inside a batch. Treat it as a sketch, since CQL batches do not return reads, and be ready to explain how you would check atomically.
+Build a pair key by sorting the two user IDs, such as `smaller_id:larger_id`, and use it as the partition key. Both directions of a pair then share a partition. That alone does not make "write my swipe, read theirs" atomic: a CQL batch can only hold writes, so the page's `SELECT` inside a batch is a sketch, not valid CQL. Once the pair lives in one partition, a **lightweight transaction** works, because LWTs are limited to a single partition. Another option is to write your swipe and then read the partition, both at `QUORUM`: a later reader always sees the earlier write, so a match is never missed, though both sides may detect it, so match creation must be idempotent. The costs are partitions that grow as histories accumulate and hot partitions for very active users.
 
 </details>
 
 <details>
 <summary><strong>Q8 · Staff</strong> · Why add Redis in front of Cassandra for swipes, and what happens if Redis loses data?</summary>
 
-The same sorted-pair idea gives a key like `swipes:123:456` holding both users' decisions in a hash. A **Lua script** runs the write and the read of the other user's swipe as one atomic step, in memory and so with low latency. Nodes scale out with consistent hashing, and Cassandra remains the durable store. Redis holds only recent swipes and is flushed to Cassandra periodically. If a node fails, you lose only the ability to detect matches for very recent swipes. The operational cost is managing the cluster and rebalancing.
+The same sorted-pair idea gives a key like `swipes:123:456` holding both users' decisions in a hash. A **Lua script** runs the write and the read of the other user's swipe as one atomic step, in memory and so with low latency. Cassandra remains the durable store and Redis holds only recent swipes. Two details matter. If the other user's swipe is not in Redis because it is old, fall back to Cassandra. That is safe, because the race only involves near-simultaneous swipes, and both of those are in Redis. And if swipes reach Cassandra only by a periodic flush, a Redis node failure loses the unflushed swipes themselves, not just match detection, so also write each swipe durably (to Cassandra or a log) before acknowledging it. The operational cost is managing the cluster and rebalancing.
 
 </details>
 
@@ -678,7 +678,7 @@ Use a strict TTL under an hour and recompute with a background job on a schedule
 <details>
 <summary><strong>Q12 · Senior</strong> · How do you avoid re-showing profiles the user already swiped on?</summary>
 
-Filter the feed against the swipe database using a contains check, which is efficient because it routes to one partition by `swiping_user_id`. Two problems follow. Replicas may lag, so recent swipes can be missed, and large histories make the check slow. The fix for lag is a client-side cache of the K most recent swipes, which works because the user is assumed to use one device. The client also filters newly fetched feeds.
+Filter the feed against the swipe database using a contains check, which is efficient when swipes are partitioned by `swiping_user_id`. If you re-keyed swipes by user pair for match detection, "everyone A swiped on" is no longer one partition, so keep a second table keyed by swiping user for this read. Two problems follow. Replicas may lag, so recent swipes can be missed, and large histories make the check slow. The fix for lag is a client-side cache of the K most recent swipes, which works because the user is assumed to use one device. The client also filters newly fetched feeds.
 
 </details>
 

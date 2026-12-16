@@ -499,7 +499,7 @@ Storing first matters because if we submitted first and then crashed, an order w
 <details>
 <summary><strong>Q11 · Staff</strong> · The service crashes right after the exchange accepted the order but before the database update. How do you recover?</summary>
 
-The order is stuck as `pending`. A background **clean-up job** scans old pending orders and asks the exchange whether each one went through, using the `clientOrderId` we sent with the submission. If it did, it records the `externalOrderId`. If not, it marks the order `failed`. This only works because the intent was recorded first and the exchange lets us look an order up by our own id.
+The order is stuck as `pending`. A background **clean-up job** scans old pending orders and asks the exchange whether each one went through, using the `clientOrderId` we sent with the submission. If it did, it records the `externalOrderId`. If not, it marks the order `failed`. A timeout on the exchange call is ambiguous in the same way, so leave that order `pending` for the job rather than marking it `failed` straight away. This only works because the intent was recorded first and the exchange lets us look an order up by our own id.
 
 </details>
 
@@ -511,7 +511,7 @@ Set the status to `pending_cancel` first, call the exchange to cancel, then reco
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · Summarize every way this design keeps exchange connections low, and the cost of each.</summary>
+<summary><strong>Q13 · Staff</strong> · The exchange charges per client connection. Which levers keep exchange traffic low, and what does each cost?</summary>
 
 For prices, one price processor listens to the exchange, writes the cache and publishes to Redis, so thousands of users cost one feed. For orders, the NAT gateway makes all traffic appear from a few IPs, and batching orders into single requests is another option. The costs are that the processor is a critical component to keep highly available, and the order service carries more logic and must be scaled or over-provisioned for bursts.
 

@@ -536,7 +536,7 @@ Lock the driver while a request is outstanding. Application-level locks fail wit
 <details>
 <summary><strong>Q9 · Staff</strong> · What are the risks of relying on Redis for the driver lock, and how do you mitigate them?</summary>
 
-The system now depends on Redis availability and performance, so it needs monitoring and failover. Locks only live for 10 seconds, so losing them has a small blast radius. The usual lock states are available, outstanding request (lock with TTL), then accepted, or back to available on decline or expiry. The TTL doubles as the cleanup mechanism, so no cron job is needed.
+The system now depends on Redis availability, so it needs monitoring and failover. Failover itself is a risk: replication is asynchronous, so a lock written just before the primary dies can vanish and a second matcher can lock the same driver. Keep the database as the final guard, so accepting a ride is a conditional update that succeeds only if the driver has no active ride. A lost lock then costs a duplicate request at worst, never a double assignment. Acquire with `SET NX` plus a TTL, and release only if the stored value is still yours, so a slow matcher cannot delete another's lock. Locks live only 10 seconds and the TTL doubles as cleanup, so the blast radius is small and no cron job is needed.
 
 </details>
 
@@ -545,7 +545,7 @@ The system now depends on Redis availability and performance, so it needs monito
 <details>
 <summary><strong>Q10 · Senior</strong> · How do you avoid dropping ride requests during a surge or when a matcher instance crashes?</summary>
 
-Put a queue in front of the Ride Matching Service with dynamic scaling. With Kafka, commit the offset only after a match is found, so a crashed instance's request is picked up again. A managed service (SQS, MSK, Confluent Cloud) reduces operational work. A plain FIFO queue can block requests behind a slow one, so a priority queue can reorder by factors like driver proximity. The cost is running the queue.
+Put a queue in front of the Ride Matching Service with dynamic scaling. With Kafka, commit the offset only after a match is found, so a crashed instance's request is picked up again. Offsets commit in order within a partition, so one slow match holds back the commits behind it, and a crash redelivers those requests too, which means matching must be idempotent. A plain FIFO queue can block requests behind a slow one, so a priority queue can reorder by factors like driver proximity. The cost is running the queue, which a managed service (SQS, MSK, Confluent Cloud) reduces.
 
 </details>
 

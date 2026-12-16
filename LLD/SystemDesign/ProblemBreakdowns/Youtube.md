@@ -471,7 +471,7 @@ The outputs are segment files in several formats and manifest files in S3. Steps
 <details>
 <summary><strong>Q8 · Senior</strong> · How do you make large uploads resumable?</summary>
 
-The client splits the file into chunks of about 5 to 10MB, each with a fingerprint hash, and posts `VideoMetadata` with a `chunks` list marked `NotUploaded`. It uploads each chunk to S3, which returns a part number and ETag. The client relays that to the backend, which verifies it and marks the chunk `Uploaded`. After `CompleteMultipartUpload`, S3 emits one event that starts processing. To resume, the client reads the metadata and skips uploaded chunks. In practice, S3 multipart upload handles this.
+The client splits the file into chunks of about 5 to 10MB, each with a fingerprint hash, and posts `VideoMetadata` with a `chunks` list marked `NotUploaded`. It uploads each chunk to S3, which returns a part number and ETag. The client relays that to the backend, which verifies it and marks the chunk `Uploaded`. After `CompleteMultipartUpload`, S3 emits an `ObjectCreated` event that starts processing. S3 event notifications are delivered at least once, so starting the pipeline must be idempotent. To resume, the client reads the metadata and skips uploaded chunks. In practice, S3 multipart upload handles this.
 
 </details>
 
@@ -497,9 +497,9 @@ The base design uploads the whole file before processing. To speed it up, pipeli
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · What would you add to resume watching where the user left off, or to count views?</summary>
+<summary><strong>Q12 · Staff</strong> · The interviewer adds view counts. With 100M views a day and some videos going viral, how do you count them?</summary>
 
-Resuming needs more data stored per user per video, such as the last position. View counts can be a dedicated deep dive, choosing between exact and estimated counts. Both are out of scope in the base design, so call out the extra storage and write load, and confirm with the interviewer before designing them.
+100M views a day is only about 1,200 a second on average, but a viral video concentrates them on one key. Incrementing a counter on the video's metadata row for every view would make that partition hot, the same problem as hot metadata reads. Instead, log view events to a stream such as Kafka, aggregate per video over a few seconds, and add each batch to the stored count. Sharded counters (several counter keys per hot video, summed on read) are an alternative. The count becomes eventually consistent, which fits availability over consistency. Settle exact versus estimated with the interviewer, since deduplicating repeat or bot views costs much more than a raw count.
 
 </details>
 

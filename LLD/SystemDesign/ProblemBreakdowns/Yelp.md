@@ -650,7 +650,7 @@ Never use Elasticsearch as the primary database, since it is not built for ACID 
 <details>
 <summary><strong>Q10 · Staff</strong> · Would you use Elasticsearch or Postgres with extensions, given this data size?</summary>
 
-At about 1TB, Postgres with PostGIS for geospatial indexing and a text search extension is reasonable, and it avoids a second system and its consistency problems. Elasticsearch is stronger for full-text search at very large scale and for ranking. The page notes that staff candidates are expected to spot this simpler option because the write throughput is tiny. State the trade-off: simplicity and consistency versus search power at scale.
+At about 1TB, Postgres is reasonable: PostGIS for geospatial indexing, built-in full-text search (`tsvector` with a GIN index) for names, and `pg_trgm` if you need substring or typo-tolerant matching. (`pg_trgm` is trigram similarity, not full-text search.) This avoids a second system and its consistency problems, and staff candidates are expected to spot it because the write throughput is tiny. Elasticsearch is stronger for full-text search at very large scale and for ranking. State the trade-off: simplicity and consistency versus search power at scale.
 
 </details>
 

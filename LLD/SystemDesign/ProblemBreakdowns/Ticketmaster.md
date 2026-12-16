@@ -550,14 +550,14 @@ A status plus expiry with a cron sweep is simple, but tickets stay unavailable u
 <details>
 <summary><strong>Q7 · Senior</strong> · Walk me through the Redis lock reservation flow, and how you avoid races.</summary>
 
-The user selects a seat, and the Booking Service locks the ticket ID in Redis with a 10 minute TTL and the user ID as value, and writes an in-progress booking. If the user abandons, the lock expires. After payment, a Stripe webhook triggers a database transaction that marks the ticket sold and the booking confirmed. The lock is acquired with the atomic `SET key value NX EX seconds`, so only one client wins. For multiple seats, lock one by one and release those already taken if one fails.
+The user selects a seat, and the Booking Service locks the ticket ID in Redis with a 10 minute TTL and the user ID as value, and writes an in-progress booking. If the user abandons, the lock expires. After payment, a Stripe webhook triggers a database transaction that marks the ticket booked and the booking confirmed. The lock is acquired with the atomic `SET key value NX EX seconds`, so only one client wins. For multiple seats, lock one by one and release those already taken if one fails.
 
 </details>
 
 <details>
 <summary><strong>Q8 · Staff</strong> · What if the lock TTL expires while payment is still processing?</summary>
 
-If User A's lock expires at minute 10 and payment completes at minute 11, User B may have taken the lock. The final database transaction uses optimistic concurrency control or row-level locking, so only one write succeeds. The loser gets an automatic refund through Stripe. The database is the final authority, so the failure costs user experience, not correctness.
+If User A's lock expires at minute 10 and payment completes at minute 11, User B may have taken the lock. The final database transaction uses optimistic concurrency control or row-level locking, so only one write succeeds. The loser gets an automatic refund through Stripe. Make it rare with a generous TTL and by extending the lock when payment starts. Stripe also retries webhooks, so the handler must be idempotent, keyed on `bookingId`. The database is the final authority, so the failure costs user experience, not correctness.
 
 </details>
 
@@ -580,7 +580,7 @@ Cache event details, venue information and performer bios, which are read often 
 <details>
 <summary><strong>Q11 · Staff</strong> · Millions of users hit a hot event and the seat map empties in seconds. What would you do?</summary>
 
-SSE pushes seat changes to keep the map fresh, but for a hugely popular event the map still fills instantly and the experience is disorienting. Add an admin-enabled **virtual waiting queue** in front of the Booking Service. Users wait in a Redis-backed queue (a sorted set by timestamp) over an SSE connection that reports their position. Admitted users are added to an `admitted:{eventId}` set with a TTL, which the Booking Service checks before allowing a reservation. The risk is frustration from inaccurate wait estimates, so keep sending live updates.
+SSE pushes seat changes to keep the map fresh, but for a hugely popular event the map still fills instantly and the experience is disorienting. Add an admin-enabled **virtual waiting queue** in front of the Booking Service. Users wait in a Redis-backed queue (a sorted set by timestamp) over an SSE connection that reports their position. Admitted users are marked in Redis with an expiry, which the Booking Service checks before allowing a reservation. A Redis TTL applies to a whole key, not to one member of a set, so use a key per admitted session or a sorted set scored by expiry time. The risk is frustration from inaccurate wait estimates, so keep sending live updates.
 
 </details>
 

@@ -580,21 +580,21 @@ The friend's client deliberately lags the displayed location by one or two updat
 <details>
 <summary><strong>Q11 · Senior</strong> · Design a leaderboard of top athletes by distance. How does the design evolve?</summary>
 
-Start with a `GROUP BY` and `SUM` over all completed activities, which gets slow as rows grow. Next, a periodic batch job fills a pre-aggregated table. That is fast but eventually consistent and stale between runs. The scalable version uses **Redis sorted sets**, with user ID as member and total distance as score. On each activity, `ZINCRBY` the score, and read the top N with `ZRANGE`. The trade-off is keeping Redis consistent with the primary database.
+Start with a `GROUP BY` and `SUM` over all completed activities, which gets slow as rows grow. Next, a periodic batch job fills a pre-aggregated table. That is fast but eventually consistent and stale between runs. The scalable version uses **Redis sorted sets**, with user ID as member and total distance as score. On each activity, `ZINCRBY` the score, and read the top N with `ZRANGE` in descending order (`REV`, or `ZREVRANGE`), since plain `ZRANGE` returns the lowest scores first. The trade-off is keeping Redis consistent with the primary database.
 
 </details>
 
 <details>
 <summary><strong>Q12 · Staff</strong> · How do you add country and time-range filters to the Redis leaderboard?</summary>
 
-For country, keep a sorted set per country and update both the global and country sets on each activity. For time ranges, store a sorted set of activity IDs scored by timestamp and a hash per activity with user ID and distance. Query with `ZRANGEBYSCORE`, fetch the hashes, aggregate by user in memory and sort. Cache results with a short TTL. The risks are consistency between Redis and the database and the memory cost of many combinations of type, range and region.
+For country, keep a sorted set per country and update both the global and country sets on each activity. For time ranges, store a sorted set of activity IDs scored by timestamp and a hash per activity with user ID and distance. Query with `ZRANGEBYSCORE`, fetch the hashes, aggregate by user in memory and sort, and cache results with a short TTL. Be ready to say this does not scale: at about 100M activities a day, a "last week" query reads hundreds of millions of hashes. Fixed ranges are better served by one sorted set per period (for example per day or week), each updated with `ZINCRBY` and given an expiry, so a read stays a single top-N lookup. The remaining risks are consistency with the database and the memory cost of many type, range and region combinations.
 
 </details>
 
 <details>
 <summary><strong>Q13 · Staff</strong> · How do you keep Redis leaderboards correct when Redis updates fail or the data grows too big?</summary>
 
-The page says this needs a robust way to handle failures and retries when updating Redis, since the primary database stays the source of truth. For memory, storing every combination of activity type, time range and geography is too much, so you limit which combinations you keep. Say clearly that the leaderboard is a derived view that can be rebuilt from completed activities, so some staleness is an acceptable trade-off.
+Treat the leaderboard as a **derived view** of the primary database, which stays the source of truth, so it can always be rebuilt from completed activities. Retries need care because `ZINCRBY` is not idempotent: a retried update adds the distance twice. So record which activity IDs have been applied, or run a periodic job that recomputes the sets from the database and fixes drift. For memory, keep only the most-used combinations of activity type, time range and geography in Redis and compute rare ones on demand. Some staleness is the accepted trade-off.
 
 </details>
 

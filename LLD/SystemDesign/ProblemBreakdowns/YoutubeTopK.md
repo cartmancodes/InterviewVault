@@ -671,7 +671,7 @@ A **sliding** last-hour window at 10:06 covers 9:06 to 10:06. A **tumbling** win
 <details>
 <summary><strong>Q3 · Senior</strong> · Estimate the write rate and storage for this system.</summary>
 
-70B views a day over about 100k seconds is about 700k writes a second, far beyond the 10k or so writes a second a relational node handles. Video count: about 1M new videos a day over 10 years is about 3.6B videos. An ID and count at 8 bytes each is about 16 bytes, so about 64GB for a table of all videos and counts. That 64GB is a useful number to remember for any full counter set.
+70B views a day over about 100k seconds is about 700k writes a second, far beyond the 10k or so writes a second a relational node handles. Video count: about 1M new videos a day over 10 years is about 3.6B videos. Round up to 4B, and with an ID and count at 8 bytes each (16 bytes), that is about 64GB for a table of all videos and counts. That 64GB is a useful number to remember for any full counter set.
 
 </details>
 
@@ -742,7 +742,7 @@ Aggregate at minute grain. Each minute, read the minute that is exactly 60 minut
 <details>
 <summary><strong>Q12 · Staff</strong> · How can approximation make this cheaper, and what are the risks?</summary>
 
-Top videos usually differ by large margins, so a **Count-Min Sketch** can estimate counts in far less memory than a full table. A sketch only supports `add` and `estimate`, so pair it with a trimmed sorted list or heap of 1,000 entries. On each view, add, estimate, and update the sorted list. Do this per window. In Redis you get CMS commands and sorted sets, but a crash between steps can lose data, and rebuilding from Kafka is slow. In Flink, the state is checkpointed, which is more resilient. Plain sketches do not handle sliding windows, since you must remove old views.
+First, it breaks the "precise" requirement, so the interviewer must agree to relax it. Top videos usually differ by large margins, so a **Count-Min Sketch** can estimate counts in hundreds of megabytes instead of a 64GB-plus table. Its estimates can only overcount, never undercount. It supports only `add` and `estimate`, so pair it, per window, with a sorted list or heap trimmed to 1,000 entries: on each view, add, estimate and update the list. In Redis, a crash between steps can lose data and rebuilding from Kafka is slow, while Flink checkpoints the state, which is more resilient. Sliding windows also need removals, which a sketch supports only for views you previously added.
 
 </details>
 

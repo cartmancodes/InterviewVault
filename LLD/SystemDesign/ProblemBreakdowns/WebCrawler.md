@@ -498,7 +498,7 @@ Fetch and store each domain's `robots.txt` in the Metadata DB. When a URL is pul
 <details>
 <summary><strong>Q9 · Staff</strong> · How would you rate limit per domain across N crawlers, and what is the synchronization problem?</summary>
 
-Use a central store such as Redis to track requests per domain per second with a sliding window, with a limit of about one request a second. If the limit is hit, the crawler waits. The problem is synchronized behavior: crawlers that wait all retry when the window resets, and only one succeeds, repeatedly. Add **jitter**, a small random delay, so retries spread out.
+Use a central store such as Redis to track requests per domain per second with a sliding window, with a limit of about one request a second. If the limit is hit, the crawler waits. The problem is synchronized behavior: crawlers that wait all retry when the window resets, and only one succeeds, repeatedly. Add **jitter**, a small random delay, so retries spread out. A design that avoids the shared counter is to partition the frontier by domain (for example a Kafka key on the host), so each domain belongs to one crawler that paces it locally. The cost is skew, since a few huge domains load their owners unevenly.
 
 </details>
 
