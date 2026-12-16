@@ -544,7 +544,7 @@ A **dataflow graph**: **sources** read from systems like Kafka, **operators** (m
 <details>
 <summary><strong>Q4 · Mid</strong> · What is a watermark and what problem does it solve?</summary>
 
-A watermark flows with the data and declares that all events before a timestamp have arrived. It tells Flink when to trigger window computations and how to handle late and out-of-order events. It is configured at the source. The common strategy is **Bounded Out-Of-Orderness**, which waits a set time for late events. The alternative, no watermarks, does not wait.
+A watermark flows with the data and declares that all events before a timestamp have arrived. It tells Flink when to trigger window computations and how to handle late and out-of-order events. It is configured at the source. The common strategy is **Bounded Out-Of-Orderness**, which lets the watermark trail the largest timestamp seen by a set delay, so events up to that late are still counted. The delay is the trade-off: a longer one is more accurate but emits results later.
 
 </details>
 
@@ -595,7 +595,7 @@ No. Exactly-once applies to Flink's internal state. After a failure and replay, 
 <details>
 <summary><strong>Q11 · Senior</strong> · Your job keeps a lot of state. How do you pick a state backend?</summary>
 
-Memory keeps state on the JVM heap, which is fast but limited by RAM. The filesystem backend stores state on a filesystem. **RocksDB** supports state larger than memory and can handle terabytes, at higher latency. All can be configured to store state remotely in S3 or GCS in the cloud. State growth and recovery are the main operational challenges, so be ready to discuss them.
+A heap backend (`HashMapStateBackend` in current Flink, which replaced the old Memory and FS backends) keeps state as objects on the JVM heap, which is fast but limited by RAM and garbage collection. **RocksDB** keeps state on local disk, supports state larger than memory and can handle terabytes, at higher latency because every access serializes. RocksDB also supports incremental checkpoints, which matters when state is large. Either way, checkpoints go to durable remote storage such as S3 or GCS. State growth and recovery are the main operational challenges, so be ready to discuss them.
 
 </details>
 

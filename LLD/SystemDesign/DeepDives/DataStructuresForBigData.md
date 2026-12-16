@@ -563,7 +563,7 @@ Check the filter first. If the item is definitely not cached, skip the cache loo
 <details>
 <summary><strong>Q5 · Senior</strong> · Why is a Bloom filter acceptable for web crawler deduplication?</summary>
 
-The crawler needs "have we probably seen this URL?" over a huge set of URLs, and storing every URL in a hash table is expensive. A false positive only means the crawler skips a page it has not actually visited, which the page says is often acceptable. A false negative never happens, so a URL that was seen is not crawled again.
+The crawler needs "have we probably seen this URL?" over a huge set of URLs, and storing every URL in a hash table is expensive. A false positive only means the crawler skips a page it has not actually visited, which is usually acceptable for a crawler. A false negative never happens, so a URL that was seen is not crawled again.
 
 </details>
 
@@ -600,7 +600,7 @@ Keep a Count-Min Sketch and a sorted list of the top K videos. On each view of a
 <details>
 <summary><strong>Q10 · Staff</strong> · Why does Redis not use a Count-Min Sketch for LFU eviction, and what does that teach you?</summary>
 
-Redis keeps a pseudo-counter in 16 bits alongside each key, combining recency and frequency information. That makes it easier to implement both LRU and LFU policies. The lesson is that a sketch is a poor fit when other parts of the system depend on the counts, because saving bytes is not worth losing precision there.
+Redis already stores a small metadata field in every key's header, so it keeps the counter there: in LFU mode an 8-bit logarithmic frequency counter plus a 16-bit decay time, which together carry frequency and recency. That costs no extra memory, needs no extra hashing, and lets counts decay over time, which a Count-Min Sketch cannot easily do. The lesson: a sketch pays off only when you would otherwise need a separate per-item table, and it is a poor fit when other parts of the system depend on precise counts.
 
 </details>
 
@@ -635,9 +635,9 @@ Use a **histogram of buckets**. Increment the counter for each value's range, th
 </details>
 
 <details>
-<summary><strong>Q15 · Staff</strong> · An interviewer asks which structure fits each of: "is X seen", "how often is X seen", "how many distinct", "what is p99". Anything to caution?</summary>
+<summary><strong>Q15 · Staff</strong> · You count unique visitors per page on 50 servers and need global daily and weekly uniques. How do you combine them?</summary>
 
-Membership is a **Bloom filter**, counts are a **Count-Min Sketch**, distinct counts are **HyperLogLog**, and percentiles are **bucketed histograms**. The caution is to justify the approximation. Each trades accuracy for memory, so use one only under a real space constraint with tolerable error. Otherwise a plain hash table or exact count is simpler, and over-engineering counts against you.
+Keep a **HyperLogLog** per page on each server and ship the sketches, not the counts, to an aggregator. HLLs are **mergeable**: taking the register-wise maximum of two sketches gives the sketch of the union, so the merged result is as accurate as one HLL that saw every event (Redis does this with `PFMERGE`). For weekly uniques, merge the seven daily sketches. You cannot add daily unique counts, because the same visitor would be counted on every day they return. The trade-off is that you must store sketches per page per day to answer new time ranges later.
 
 </details>
 

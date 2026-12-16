@@ -307,9 +307,9 @@ It keeps a **routing table** that maps requests to services, typically by URL pa
 </details>
 
 <details>
-<summary><strong>Q4 · Staff</strong> · Clients speak HTTP and JSON, but an internal service speaks gRPC. Where does the translation happen?</summary>
+<summary><strong>Q4 · Senior</strong> · Clients speak HTTP and JSON, but an internal service speaks gRPC. Where does the translation happen?</summary>
 
-In the gateway. It turns the client's HTTP request into the internal gRPC call, then turns the gRPC response back into JSON. Services can then use whatever protocol is most efficient, and clients never need to know. The trade-off is that the gateway now holds mapping logic that must change whenever the service contract changes. The page notes this is relatively uncommon in practice.
+In the gateway. It turns the client's HTTP request into the internal gRPC call, then turns the gRPC response back into JSON. Services can then use whatever protocol is most efficient, and clients never need to know. The trade-off is that the gateway now holds mapping logic that must change whenever the service contract changes. In practice this translation is relatively uncommon.
 
 </details>
 
@@ -353,9 +353,9 @@ It becomes a single point of failure and a possible bottleneck, since every requ
 </details>
 
 <details>
-<summary><strong>Q10 · Mid</strong> · In an interview, how much time should you spend on the gateway?</summary>
+<summary><strong>Q10 · Staff</strong> · Which concerns belong in the gateway, and which should stay in the services?</summary>
 
-Very little. Say you will add a gateway for routing and basic middleware, and move on. The gateway is not the interesting part of most designs, and spending too long on it is a more common mistake than spending too little. If you do mention middleware, pick authentication, rate limiting and IP allow or deny lists, and say why.
+Put cross-cutting, request-level concerns that are the same for every service in the gateway: **authentication**, **rate limiting**, SSL termination, IP allow or deny lists and request validation. Then each team does not reimplement them slightly differently. Keep business logic and fine-grained **authorization** (may this user edit this order?) in the service that owns the data needed to decide. Rate-limit counters must live in a shared store such as Redis, because gateway instances are stateless. The trade-off: every rule moved into the gateway is one more thing a shared team must change and redeploy, and a gateway full of business logic becomes a bottleneck for both traffic and teams.
 
 </details>
 

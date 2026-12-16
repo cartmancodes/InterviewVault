@@ -909,9 +909,9 @@ An **inverted index** maps each token to the documents that contain it. Finding 
 </details>
 
 <details>
-<summary><strong>Q6 · Mid</strong> · How does Elasticsearch order results when you do not specify a sort?</summary>
+<summary><strong>Q6 · Mid</strong> · How does Elasticsearch rank results by default, and how would you order them by rating instead?</summary>
 
-By relevance score, `_score`. The page describes the default scoring as closely related to TF-IDF. You can override it with a `sort` on fields, multiple fields, a script, or a nested sort when sorting on nested fields.
+By relevance score, `_score`. Modern Elasticsearch computes it with **BM25** by default, a refinement of TF-IDF: a term scores higher when it is frequent in the document and rare across the index, with diminishing returns for repeats and a correction for document length. You can override the order with a `sort` on one or more fields (such as rating, then `_score`), a script, or a nested sort. Sorting reads **doc values**, so sort on `keyword` or numeric fields, not tokenized `text`.
 
 </details>
 
@@ -948,14 +948,14 @@ The **master** node coordinates the cluster and is the only one that can add or 
 <details>
 <summary><strong>Q11 · Senior</strong> · Walk me through how a search executes across shards.</summary>
 
-The coordinating node distributes the query to the relevant shards, which run it in parallel. In the **query phase** each shard returns matching document IDs and scores, and the coordinating node merges and sorts them. In the **fetch phase** it pulls the `_source` for the top IDs. The ideal query is answered by the index alone and never needs the fetch phase.
+The coordinating node distributes the query to the relevant shards, which run it in parallel. In the **query phase** each shard returns matching document IDs and scores, and the coordinating node merges and sorts them. In the **fetch phase** it pulls the `_source` for the top IDs. The cheapest queries avoid loading `_source` documents, for example aggregation-only queries or ones that read only fields kept in the index.
 
 </details>
 
 <details>
 <summary><strong>Q12 · Senior</strong> · What are shards and replicas for? How do you scale for more data versus more read traffic?</summary>
 
-**Shards** split documents and their index structures across nodes, which scales data and performance. **Replicas** are exact copies of shards. They give high availability and more read throughput, since the coordinating node can spread searches across primary and replica copies. By the page's estimate, if a shard handles `X` TPS then `Y` replicas handle about `X * Y` TPS, all else equal. Each shard maps 1:1 to a Lucene index.
+**Shards** split documents and their index structures across nodes, which scales data and performance. **Replicas** are exact copies of shards. They give high availability and more read throughput, since the coordinating node can spread searches across primary and replica copies. Read throughput scales with the number of copies: if one copy of a shard handles `X` searches per second, a primary plus `Y` replicas handles about `X * (Y + 1)`, all else equal. Replicas do not help writes, since every write is applied to every copy. Add shards for more data or write volume (the shard count is fixed when the index is created, short of a split or reindex), and add replicas for read traffic and availability. Each shard maps 1:1 to a Lucene index.
 
 </details>
 
@@ -969,7 +969,7 @@ Immutable segments are easy to cache and compress, simplify concurrent reads, ma
 <details>
 <summary><strong>Q14 · Staff</strong> · Searching "bill nye": "bill" has millions of postings and "nye" a few hundred. How should the engine execute it?</summary>
 
-The query planner uses statistics on fields, popular keywords and document lengths to choose a plan. A good plan starts from the rare term, "nye", and intersects with or checks the common one, instead of scanning the millions of "bill" entries first. The page says the options can differ by orders of magnitude in cost.
+The query planner uses statistics on fields, popular keywords and document lengths to choose a plan. A good plan starts from the rare term, "nye", and intersects with or checks the common one, instead of scanning the millions of "bill" entries first. The plans can differ by orders of magnitude in cost.
 
 </details>
 

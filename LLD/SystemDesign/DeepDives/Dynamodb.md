@@ -482,7 +482,7 @@ Yes. `TransactWriteItems` and `TransactGetItems` give serializable isolation acr
 <details>
 <summary><strong>Q8 · Staff</strong> · One availability zone or node holding a partition replica fails. What happens to writes and reads?</summary>
 
-Writes continue, because they need only 2 of 3 replicas to persist the log record, so losing one node or zone loses no data and does not block writes. Eventually consistent reads can be served by the remaining replicas. For global resilience across regions, enable Global Tables. The replica placement across three AZs is managed by AWS and is not user-configurable.
+No acknowledged data is lost, because every write was persisted on 2 of 3 replicas. If a follower fails, writes continue on the leader and the other follower. If the leader fails, the replication group (Multi-Paxos) elects a new leader. Writes and strongly consistent reads for that partition pause briefly during the election, while eventually consistent reads keep being served by the remaining replicas. For global resilience across regions, enable Global Tables. The replica placement across three AZs is managed by AWS and is not user-configurable.
 
 </details>
 
@@ -491,7 +491,7 @@ Writes continue, because they need only 2 of 3 replicas to persist the log recor
 <details>
 <summary><strong>Q9 · Senior</strong> · Estimate the partitions needed to store 10 million video views per second.</summary>
 
-Each write consumes at least 1 WCU, since sizes round up to 1KB. A partition supports 1,000 WCU, so about 1,000 writes per second. 10,000,000 per second needs roughly **10,000 partitions**. At the page's provisioned price of about $0.00065 per WCU-hour, 10,000,000 WCU for 24 hours is about $156,000 per day. That shows why very high write volumes can make DynamoDB expensive, and why you would batch or aggregate writes in an interview.
+Each write consumes at least 1 WCU, since sizes round up to 1KB. A partition supports 1,000 WCU, so about 1,000 writes per second. 10,000,000 per second needs roughly **10,000 partitions**. At a provisioned price of about $0.00065 per WCU-hour, 10,000,000 WCU for 24 hours is about $156,000 per day. That shows why very high write volumes can make DynamoDB expensive. The fix is to **aggregate** before writing, for example count views in a stream processor and write one total per video every few seconds. `BatchWriteItem` alone does not help, since each item in a batch still consumes its own WCU.
 
 </details>
 

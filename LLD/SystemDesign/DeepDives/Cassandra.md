@@ -459,7 +459,7 @@ All of a channel's messages live in one partition, so busy channels create very 
 <details>
 <summary><strong>Q6 · Senior</strong> · Your interviewer says the system needs strong consistency and multi-row transactions. Is Cassandra a fit?</summary>
 
-Usually not. Cassandra leans toward availability, offers no ACID transactions, and only gives atomic and isolated writes at the row level within a partition. QUORUM reads and writes get you visibility of writes, but not transactions or joins. For strict consistency pick a relational or other transactional store, and keep Cassandra for availability-first, write-heavy parts.
+Usually not. Cassandra leans toward availability, offers no ACID multi-row transactions, and only gives atomic and isolated writes at the row level within a partition. **Lightweight transactions** (`IF` conditions, run with Paxos) give compare-and-set on a single partition, but they are slow and are not general transactions. QUORUM reads and writes get you visibility of writes, but not transactions or joins. For strict consistency pick a relational or other transactional store, and keep Cassandra for availability-first, write-heavy parts.
 
 </details>
 
@@ -482,14 +482,14 @@ A write is appended to the **commit log** (a write-ahead log for durability) and
 <details>
 <summary><strong>Q9 · Senior</strong> · Walk me through a read. Why can reads be slower than writes?</summary>
 
-Cassandra checks the Memtable first. If the key is not there, a **bloom filter** tells it which SSTables might hold it, and it reads those from newest to oldest to find the latest row state. A key's data may be spread across several SSTables, so a read can touch more than one. **Compaction** merges SSTables and removes deleted rows with their tombstones, which keeps reads cheaper.
+A write is one append, but a read may have to look in several places and merge them. Cassandra checks the Memtable first, then a **bloom filter** per SSTable says which SSTables might hold the key. It reads those candidates and merges the row, with the newest timestamp winning for each column, because a key's columns can be spread across several SSTables. **Compaction** merges SSTables and removes deleted rows with their tombstones, so reads touch fewer files.
 
 </details>
 
 <details>
 <summary><strong>Q10 · Senior</strong> · A replica goes offline for a few minutes during writes. What happens to those writes, and what if it is down for a long time?</summary>
 
-The coordinator stores a **hint** for the offline node and replays it when the node returns, so short outages do not lose writes. Hints have a short lifespan, so a node that is gone for a long time is rebuilt or fixed by read repair instead. Cassandra also does not treat a failed node as truly down until an administrator decommissions or rebuilds it, which stops brief glitches from triggering a data rebalance.
+The coordinator stores a **hint** for the offline node and replays it when the node returns, so short outages do not lose writes. Hints are only kept for a limited window (3 hours by default), so a node that is gone longer must be brought back in sync by a full **repair** (anti-entropy, `nodetool repair`) or rebuilt. Read repair alone only fixes the rows that happen to be read. Cassandra also does not treat a failed node as truly down until an administrator decommissions or rebuilds it, which stops brief glitches from triggering a data rebalance.
 
 </details>
 
