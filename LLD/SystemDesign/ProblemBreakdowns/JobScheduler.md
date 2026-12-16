@@ -16,9 +16,20 @@ Practice with guided hints and real-time feedback
 
 ## 🧒 Layman's Explanation
 
-Think of a job scheduler like a very reliable personal assistant with a calendar and a to-do list. A **task** is a skill your assistant knows how to do ("send an email"). A **job** is a specific reminder you write down: "send *this* email to John at 10 AM every Friday". The assistant doesn't want to re-read your entire calendar every second to check what's due, so instead they keep a short list of everything happening in the next few minutes and set a kitchen timer for each item.
+Think of a job scheduler as a very reliable personal assistant. Your **calendar** is the **database** holding every job. Re-reading the whole calendar every second would be hopeless, so each few minutes the assistant copies only what is coming up and sets a **kitchen timer** for each item (a **delayed queue**). When a timer rings, a **helper** (a **worker**) does the task. If a helper drops the ball, the timer quietly resets and another helper tries again, so nothing is forgotten. The catch is that the same letter might get sent twice, so the task must be safe to repeat (**idempotent**).
 
-When a timer goes off, the assistant hands the task to one of several helpers to actually do the work. If a helper drops the ball — spills coffee on the letter, or steps out of the room entirely — the timer quietly resets and another helper picks it up, so nothing gets silently forgotten. The trick is making sure that if the *same* letter accidentally gets sent twice, John doesn't end up with two identical emails — that is the idempotency problem, and it is why "at-least-once" delivery needs careful handling downstream.
+```mermaid
+flowchart LR
+    A["Calendar of all jobs<br/>(database)"] --> B["Copy next 5 minutes<br/>(cron every 5 min)"]
+    B --> C["Kitchen timers<br/>(delayed queue)"]
+    C --> D["Helpers<br/>(workers)"]
+    D -->|"dropped ball"| C
+
+    style A fill:#e1f5ff
+    style B fill:#FFE4B5
+    style C fill:#FFE4B5
+    style D fill:#90EE90
+```
 
 ## 🎯 Understanding the Problem
 
@@ -467,6 +478,107 @@ Answer the question below to find your gaps.
 - **A two-layered scheduler marries durability with precision.** A cron queries the DB every ~5 minutes for durability, then pushes jobs to a delayed-delivery queue (SQS) so workers can execute within the 2s window without hammering the database every few seconds.
 - **Use delayed delivery, not a log-based queue, for scheduling.** Kafka processes in-order within a partition, so a sooner-scheduled job would wait behind earlier ones; SQS `DelaySeconds` (capped at 15 min) keeps messages invisible until near their execution time.
 - **At-least-once means idempotency is your problem.** SQS visibility timeouts + heartbeating handle invisible worker crashes, `ApproximateReceiveCount` + a dead-letter queue cap visible-failure retries at 3 — but duplicate execution is still possible, so design tasks to be naturally idempotent.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧱 Requirements and Data Model
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is the difference between a task and a job, and why does the design split a job from its executions?</summary>
+
+A **task** is reusable work ("send an email"). A **job** is one instance of it with a schedule and parameters. The `Jobs` table holds the definition, and the `Executions` table holds each individual time it should run. Without the split you would store a CRON expression and have to evaluate every one to find what is due soon. With it, a recurring job just creates its next `Executions` row when the current one completes.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · How does a user see the status of all their jobs efficiently?</summary>
+
+Add a **global secondary index** on `Executions` with `user_id` as partition key and `execution_time` plus `job_id` as sort key. One query then returns that user's executions, sorted and paginated, with optional status filtering. Without it you would scan `Jobs` for the user's job IDs and then look up each one. The trade-off is extra write cost on every execution row, which is worth it so the main access pattern (find work due soon) is untouched.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Senior</strong> · Why is `time_bucket` the partition key of `Executions`, and what goes wrong with it?</summary>
+
+An hourly bucket means the scheduler only queries 1-2 partitions to find upcoming work. The downside is that all writes for the current hour land on one partition, a **hot partition** under heavy load. The fix is **write sharding**: append a random suffix such as `time_bucket#shard_3`, and have workers query all shards of the bucket in parallel.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Which database would you pick, and does it matter?</summary>
+
+The page picks a key-value store such as DynamoDB (or Cassandra if open source is preferred) because the data has few relationships and needs no strong consistency, and it makes scaling easier. It also says Postgres or MySQL would work, you would just pay closer attention to scaling. The honest answer is that access patterns (by time bucket, by user) matter more than the brand.
+
+</details>
+
+### ⏱️ Precision and Scale
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Why not simply run the database query every 2 seconds to meet the 2s precision requirement?</summary>
+
+At 10k jobs per second, each query would fetch around 20k jobs. Even indexed, that could take several hundred milliseconds, and with network and serialization it might cost 500ms before any work starts. It also loads the database heavily. The page's fix is a **two-layered scheduler**: a cron queries the DB every ~5 minutes for durability, then pushes jobs to a delayed queue that provides the precision.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Why not put scheduled jobs into Kafka?</summary>
+
+Kafka orders messages within a partition, so a newly created job that should run sooner lands behind everything already queued. It cannot be made visible at its scheduled time, which breaks the 2s requirement. You need a queue with **delayed delivery**, such as SQS `DelaySeconds`, a RabbitMQ TTL plus dead-letter exchange, or a Redis sorted set scored by execution timestamp.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · A job is created to run in 90 seconds, but the cron only runs every 5 minutes. How does it still run on time?</summary>
+
+The cron would never see it until the next run, up to 5 minutes later. So when the create request arrives with a scheduled time under 5 minutes away, it is sent straight to SQS with the matching delay, in addition to being stored in the database. SQS `DelaySeconds` is capped at 15 minutes, so the 5-minute window fits. Note that it is a minimum delay, not a precision guarantee, but continuously polling workers keep the extra latency negligible.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Estimate the queue load for 10k jobs per second.</summary>
+
+Each 5-minute window holds about 3 million jobs (`10k * 300 s`). At roughly 200 bytes per message (job ID, execution time, metadata), that is about 600MB per window. SQS Standard queues scale on their own, so extra queues are only for functional separation such as priorities. Even a Redis priority queue would hold 3 million entries in memory, though you would then worry about Redis fault tolerance.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · Containers or Lambda for workers, and what would make you change your mind?</summary>
+
+The page picks containers (ECS with auto-scaling) because the load is steady at 10k per second and needs 2s precision. Lambda has cold starts that threaten that precision and costs more at steady high volume. Lambda fits short jobs under 15 minutes with spiky load. Containers can also use spot instances, queue-depth scaling and a pre-warmed pool. Long-running jobs also favor containers.
+
+</details>
+
+### 🔁 Failures and Idempotency
+
+<details>
+<summary><strong>Q10 · Mid</strong> · How do you retry a job that fails visibly?</summary>
+
+Wrap the task in try/catch, set the execution to `RETRYING` with the attempt count, and re-enqueue it with an increasing delay, for example 5s, 25s, then 125s. After 3 failed retries mark it `FAILED`, and a dead-letter queue catches messages over the limit. The backoff stops a broken task from hammering its dependencies.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · A worker crashes mid-job. How does the system notice and recover?</summary>
+
+Compare the options. **Health checks** do not scale to thousands of workers and cause false positives on network blips. **Job leasing** works but needs frequent renewals (around 50k lease updates per second at 5s intervals), clock sync, and can double-execute after a partition. The page prefers **SQS visibility timeouts**. A short timeout (30s) plus a periodic `ChangeMessageVisibility` heartbeat (every 15s for a long job) means a crashed worker's message reappears within 30 seconds, with no extra infrastructure.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · Can a job still run twice, and how do you make that harmless?</summary>
+
+Yes. The design is **at-least-once**, so a crash after the task finished but before the message was deleted causes a re-run. Tasks must be idempotent. Options: a deduplication table keyed by job ID plus execution time (adds a write per execution and has a small race window between check and write), or make the task naturally idempotent with idempotency keys and conditional writes ("set counter to X", not "increment"). The latter is the most robust because downstream services can deduplicate on the key.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · What status does an execution end up in if its worker crashes every time?</summary>
+
+A crashed worker never writes `FAILED`. The visibility timeout expires and the message reappears for another worker. Only visible failures that exhaust 3 retries reach `FAILED`. If crashes repeat, the receive count passes the limit and the dead-letter queue catches the message, but the `Executions` row will not say so unless something updates it, so you need an alert or a DLQ consumer that does.
+
+</details>
 
 ## 📚 Related Concepts
 

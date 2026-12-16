@@ -18,9 +18,20 @@ Practice with guided hints and real-time feedback
 
 ## 🧒 Layman's Explanation
 
-Imagine a chain of corner stores scattered across your city, each stocking snacks, drinks, and household basics. When you open the app and ask "what can reach me in the next hour?", the answer isn't the shelf of any single store — it's the *combined* shelves of every store close enough to drive to you in time. The app quietly figures out which stores are near (not just as-the-crow-flies, but by real drive time through traffic), then adds up their stock and shows you the total.
+Imagine a chain of corner stores across your city. When you ask "what can reach me in the next hour?", the answer is the *combined* shelves of every store close enough by **drive time**, found by a **nearby service**. At checkout, the cashier sets your exact items aside, records the order and removes them from stock in one **atomic transaction**, so the same bag of chips is never promised to two people.
 
-Ordering is the tricky part. If two people both grab the last bag of chips from the same store at the same second, someone has to lose. So the moment you check out, the system "holds" those exact physical items — like a cashier setting your basket aside — records the order, and subtracts them from stock, all in one indivisible motion so the same bag is never promised to two people.
+```mermaid
+flowchart LR
+    A["Shopper asks<br/>(availability request)"] --> B["Which stores can reach me in 1 hour<br/>(nearby service)"]
+    B --> C["Add up their shelves<br/>(inventory read replicas + cache)"]
+    D["Checkout<br/>(order request)"] --> E["Hold items and record order in one step<br/>(atomic Postgres transaction)"]
+
+    style A fill:#f3e5f5
+    style B fill:#FFE4B5
+    style C fill:#e1f5ff
+    style D fill:#f3e5f5
+    style E fill:#90EE90
+```
 
 ## 🎯 Understanding the Problem
 
@@ -313,6 +324,100 @@ Answer the question below to find your gaps.
 - **Orders demand strong consistency.** Colocating orders and inventory in one Postgres database and using a single `SERIALIZABLE` transaction prevents double-booking — sidestepping the deadlocks and orphaned-lock failure modes of manual cross-store locking.
 - **Reads vastly outnumber writes** (~20k availability QPS derived from 10m orders/day). Scale reads with a short-TTL Redis cache (invalidated by the Order Service), region partitioning by the first 3 zip digits, and read replicas for availability while orders write to the leader.
 - **One ACID datastore is a deliberate trade-off.** It simplifies atomicity but couples the scaling of orders and inventory and forgoes picking the best-fit store per workload.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧱 Requirements and Data Model
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the functional and non-functional requirements, and which one drives the hardest design choice?</summary>
+
+Functionally: query item availability deliverable within 1 hour by location (the union of nearby DC inventory), and order several items at once. Non-functionally: availability under 100ms, strongly consistent ordering, 10k DCs and 100k items, and O(10m) orders per day. The strong consistency on ordering (no two customers buy the same physical product) drives the transaction design, while the 100ms target drives the read-scaling work.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why separate `Item` from `Inventory`?</summary>
+
+`Item` is the catalog type customers see (Cheetos). `Inventory` is a physical instance at a specific DC. Think class versus instance. Availability sums `Inventory` for an `Item` across the DCs near the user, and an order reserves actual `Inventory` rows.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Why does the order API also take the user's location?</summary>
+
+Before processing, the backend must confirm the inventory is close enough to deliver within 1 hour. The Orders Service uses the Nearby Service just like availability does.
+
+</details>
+
+### 📍 Availability and Nearby DCs
+
+<details>
+<summary><strong>Q4 · Senior</strong> · How do you find the DCs that can deliver within an hour, and why not straight-line distance?</summary>
+
+Straight-line math (Euclidean or Haversine) ignores rivers, borders, roads and traffic, and may count several DCs in one city equally. The better design syncs the DC table into service memory every ~5 minutes since DCs rarely change, prunes candidates with a fixed radius (about 60 miles, the most optimistic distance in an hour), and sends only those candidates to an external travel-time service. Calling the travel-time service for every DC makes far too many external calls.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Estimate the availability query rate.</summary>
+
+Work back from 10m orders per day. Assume each buyer views 10 pages before buying, and only 5% of shoppers buy. That gives `10M / 100k seconds * 10 / 0.05`, about 20k queries per second. That clearly needs caching and replicas, because reads vastly outnumber orders.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · How do you scale availability reads to 20k QPS within 100ms?</summary>
+
+Three layers. A **Redis cache** with a short TTL (about 1 minute), where the Order Service expires affected entries when it writes inventory. **Partitioning** inventory by a region ID made of the first 3 digits of the zip code, so a query touches mostly 1 or 2 partitions. And **read replicas** for availability, since small inconsistency is tolerable there.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · A customer sees an item as available, then the order fails. Is that a bug?</summary>
+
+No, it is the designed trade-off. Availability reads use a cache with a ~1 minute TTL and read replicas, so they are slightly stale on purpose. The order path goes to the Postgres leader in a transaction and is the source of truth. The system should return a clear error on a failed order, and the cache invalidation by the Order Service narrows the window of staleness.
+
+</details>
+
+### 🛒 Ordering and Consistency
+
+<details>
+<summary><strong>Q8 · Senior</strong> · How do you prevent two customers from buying the last item?</summary>
+
+Put orders and inventory in the same Postgres database and run check stock, mark inventory "ordered" and insert the order and order items in one transaction at `SERIALIZABLE` isolation on the leader. If an item is out of stock, or a concurrent transaction conflicts, the transaction fails to commit and one customer is rejected.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Why not keep inventory in a key-value store and orders in a relational database with locks?</summary>
+
+You get the best store per workload, but the failure modes are nasty. A crash after creating the order but before decrementing inventory lets the next user buy what was promised, so you need sweeping to reverse it. Two orders needing A and B can **deadlock** if each holds one lock. Cross-store transactions are possible, but their complexity is what the page avoids.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · What are the downsides of one Postgres database for inventory and orders?</summary>
+
+It couples scaling of inventory and orders and forgoes the best data store per use case. Atomicity and simplicity are the payoff. Partitioning by region and sending reads to replicas keeps the leader focused on order transactions.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Mid</strong> · A customer orders A, B and C and B just sold out. What happens?</summary>
+
+The whole transaction fails and the order is rejected. This is preferable to a partial order that might make no sense, such as a device without its battery. The user should get a meaningful error message.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · Why does the page keep the catalog in the same database, and what would you change in production?</summary>
+
+It is a simplification for the interview: it lets the inventory query join `Item` for name and description. In production you would separate the catalog (different consumers and workload) and add a search index such as Elasticsearch, and tell the interviewer so.
+
+</details>
 
 ## 📚 Related Concepts
 

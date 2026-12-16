@@ -20,9 +20,23 @@ Practice with guided hints and real-time feedback
 
 ## 🧒 Layman's Explanation
 
-Imagine you want to buy a specific camera, but only if it goes on sale. You could walk into the store every single day to check the price tag, but with 500 million products and only so many hours in the day, you'd never keep up, and the store guard only lets you check one tag per second anyway.
+Imagine you want to buy a camera, but only if it goes on sale. Checking the store's price tag every day is hopeless with 500 million products, and the guard lets you check one tag per second. So you recruit the *other shoppers*: a million people wear a badge (the **Chrome extension**) that quietly radios back the price of whatever they are looking at. You keep a **notebook of price history** per product, and a **wish list** of who wants what at which price, so a matching drop triggers a tap on the shoulder. Since a prankster might radio a fake $0.01, you send your own **runner** (a verification crawler) to double-check anything suspicious.
 
-So instead, you do two clever things. First, you recruit the *other shoppers*: a million people already browsing the store are wearing a badge (the Chrome extension) that quietly notes the price of whatever they happen to be looking at and radios it back to you. You get fresh prices for exactly the popular items people care about, for free. Second, you keep a **notebook of price history** for each product so you can draw a chart of how the price moved over months. And you keep a **wish list** matching each shopper to the products they want and the price they'd pay, so the moment a matching price drop comes in, you can tap them on the shoulder and say "now's the time to buy." The only catch: a prankster shopper might radio in a fake "$0.01" price, so before you alert everyone you either wait for a few independent people to report the same thing, or you send your own runner to double-check.
+```mermaid
+flowchart LR
+    A["Shoppers wearing badges<br/>(Chrome extension reports)"] --> B["Notebook of prices<br/>(price database)"]
+    C["Our own runners<br/>(web crawlers)"] --> B
+    B --> D["Wish list match<br/>(price-change events + subscriptions)"]
+    D --> E["Tap on the shoulder<br/>(email alert)"]
+    A -.->|"looks fishy"| F["Runner double-checks<br/>(verification crawl)"]
+
+    style A fill:#f3e5f5
+    style B fill:#e1f5ff
+    style C fill:#FFE4B5
+    style D fill:#FFE4B5
+    style E fill:#90EE90
+    style F fill:#FCE5EA
+```
 
 ## 🎯 Understanding the Problem
 
@@ -470,6 +484,111 @@ Answer the question below to find your gaps.
 - **Trust but verify.** Crowdsourced prices can be malicious ($0.01 iPhone) — accept extension data immediately for fast alerts, but auto-queue high-priority verification crawls for suspicious changes and adjust user reputation.
 - **Event-driven beats polling for notifications.** Replace the 2-hour cron scan with CDC or dual-writes to Kafka so price changes immediately answer "who cares about this?" — meeting the sub-1-hour delivery requirement without expensive table scans.
 - **Right tool for time-series reads.** Separate the append-only Price Database from the operational Primary DB, and lean on TimescaleDB for on-demand `time_bucket` aggregations to serve chart queries under 500ms without complex pre-aggregation jobs.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧱 Requirements and Data Model
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the core requirements and the hidden one?</summary>
+
+Users view price history (website or Chrome extension) and subscribe to price drop notifications with a threshold. Non-functionally: availability over consistency, 500 million products, price history queries under 500ms, and notifications within 1 hour of a price change. The hidden requirement is getting the price data in the first place, since Amazon has no API and rate limits to about 1 request per second per IP.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why keep price history in a separate database from users, products and subscriptions?</summary>
+
+Price history grows to billions of rows, is append-only, needs time-series optimizations, and tolerates eventual consistency. Users, products and subscriptions are small, CRUD-style data. Separating them lets each scale and be tuned independently.
+
+</details>
+
+### 🕷️ Data Acquisition
+
+<details>
+<summary><strong>Q3 · Senior</strong> · Why can't you just crawl all 500 million products?</summary>
+
+At about 1 request per second per IP, one crawler needs over 15 years to visit each page once. Even 1,000 servers with distinct IPs take 5+ days per refresh, so many price changes go unnoticed, new products are found late, and the infrastructure cost is prohibitive.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Senior</strong> · How would you spend limited crawl capacity wisely?</summary>
+
+Popularity is Pareto-distributed, so tier crawling by user interest. Products with many subscriptions or frequent searches get the highest priority (every few hours), medium ones daily, the long tail weekly or less. Notifications that lead to clicks boost priority. The gap is new or trending products with no interest signals yet.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Staff</strong> · How does the Chrome extension change the design?</summary>
+
+Its 1 million users become a distributed data collection network: the extension parses product pages the user is already viewing and reports product ID and price to a price reporting API. It naturally covers the popular products and discovers new ones. Crawlers then only handle products not seen recently. The costs are dependence on user adoption, coverage gaps for niche items, and the trust problem of user-generated data.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · A user reports the latest iPhone for $0.01. How do you stop false alerts?</summary>
+
+Two options. **Validation by committee**: hold reports as pending until N independent users report the same price (for example 3, or 5 for big drops on popular items, weighted by reputation). It resists lone bad actors but delays legitimate changes on niche products and can still be gamed by colluding accounts. **Trust but verify** (the page's preference): accept immediately, but queue a high-priority verification crawl within 1-5 minutes when the change looks suspicious (huge drop, low-trust user, popular product, conflicting reports). If wrong, send corrections and lower that user's trust. The cost is extra crawler load on Amazon and complexity.
+
+</details>
+
+### 🔔 Notifications
+
+<details>
+<summary><strong>Q7 · Senior</strong> · The first design runs a cron every 2 hours. Why does it fail, and what replaces it?</summary>
+
+It can delay alerts up to 2 hours, missing the 1-hour requirement, and repeatedly scans large tables. Switch to event-driven: on each price change, publish an event to Kafka and have notification consumers query the subscriptions table for users whose thresholds are met (`threshold >= new_price`), then email them. Only actual changes are processed.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · CDC or dual writes for publishing price-change events?</summary>
+
+**CDC** publishes events from the database automatically, so application code cannot forget to publish. **Dual writes** let the collection services write to the database and Kafka together, which allows filtering tiny fluctuations or batching rapid changes and avoids trigger overhead. The cost of dual writes is that the two writes can diverge. Either way, consumers behave the same.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Mid</strong> · How do you avoid sending duplicate notifications?</summary>
+
+In the first design, the batch job marks notifications as sent. In general, record which subscription has been notified for which price change, so a retry or reprocessed event does not resend.
+
+</details>
+
+### 📊 Price History
+
+<details>
+<summary><strong>Q10 · Senior</strong> · How do you serve a 2-year chart under 500ms?</summary>
+
+Raw aggregation over thousands of rows per popular product is too slow. Option one is nightly **pre-aggregation** into a table (daily, weekly, monthly averages, min, max, open, close) indexed on `(product_id, granularity, date)`, which returns dozens of rows in milliseconds but is up to 24 hours stale. Option two, preferred, is **TimescaleDB**, a Postgres extension using automatic partitioning and compression, so you can run `time_bucket` aggregations on demand without batch jobs. ClickHouse is faster still but splits the stack.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Mid</strong> · Why is `product_id` in the URL path and what does `granularity` do?</summary>
+
+The path form is better for caching and REST conventions. The `granularity` parameter returns daily averages for long periods or hourly data for recent ones, so charts fetch only as many points as they need.
+
+</details>
+
+### 🏗️ Trade-offs
+
+<details>
+<summary><strong>Q12 · Staff</strong> · What would you flag proactively at a staff level?</summary>
+
+Anti-scraping measures and IP blocking (verification crawls add load), user privacy of extension data, and what happens when Amazon changes page structure and breaks the DOM parsing. Also data validation affects user trust and retention, not only correctness, and the system should start simple and evolve toward the scale it needs.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · During a mass sale thousands of prices change at once. What breaks and what do you do?</summary>
+
+With committee validation, thousands of items sit in pending state and notifications back up even for products that reach consensus quickly. With trust-but-verify, many suspicious changes can flood the verification crawl queue and stress Amazon's rate limits. Prioritize the verification queue (large drops and heavily subscribed products first), and rely on Kafka to buffer notification consumers so alerts stay near the 1-hour target.
+
+</details>
 
 ## 📚 Related Concepts
 

@@ -18,9 +18,21 @@ Practice with guided hints and real-time feedback
 
 ## 🧒 Layman's Explanation
 
-Think of Google News as the world's fastest newsstand clerk. Every few minutes the clerk walks past thousands of newspaper stands (the **publishers**), notes each new headline and cover photo, and pins them onto one giant board arranged by neighborhood (the **region**), newest on top. When you walk up, you don't wait for the clerk to re-read every paper — the board is already arranged, so you just scroll. If a headline catches your eye, the clerk hands you directions to the original stand (a redirect to the **publisher's website**) rather than reading you the whole story, because the aggregator never keeps the full article — only the headline, a thumbnail, and a pointer.
+Think of Google News as the world's fastest newsstand clerk. Every few minutes the clerk walks past thousands of newspaper stands (the **publishers**), notes each new headline and cover photo, and pins them onto a board for each neighborhood (the **regional feed**), newest on top. You never wait for the clerk to re-read every paper, because the board is already arranged. Tap a headline and you get directions to the original stand (a redirect to the **publisher's site**), since the clerk keeps only the headline, thumbnail and pointer. For breaking news, the clerk keeps pre-printed copies of the popular boards by the door (the **Redis cache**).
 
-And because a million people crowd the same board during breaking news, the clerk keeps pre-printed copies of the most popular boards right by the door (the **Redis cache**), and opens identical newsstands in each neighborhood (**regional deployments** and **read replicas**) so nobody waits in one giant line. The whole design is this trade: spend effort up front arranging and copying the popular boards, so that reading is instant even at enormous scale.
+```mermaid
+flowchart LR
+    A["Newspaper stands<br/>(publishers)"] --> B["Clerk collecting headlines<br/>(data collection service)"]
+    B --> C["Filing cabinet<br/>(database)"]
+    C --> D["Pre-printed boards by the door<br/>(Redis regional feeds)"]
+    D --> E["Reader scrolling<br/>(feed service and client)"]
+
+    style A fill:#f3e5f5
+    style B fill:#FFE4B5
+    style C fill:#e1f5ff
+    style D fill:#90EE90
+    style E fill:#f3e5f5
+```
 
 ## 🎯 Understanding the Problem
 
@@ -535,6 +547,109 @@ Answer the question below to find your gaps.
 - **CDC beats TTL for freshness.** Change Data Capture pushes new articles into regional caches immediately (bounded by `ZADD` + `ZREMRANGEBYRANK` to the latest ~1-2K articles), avoiding both 30-minute staleness and cache-expiry thundering herds.
 - **Freshness needs a hybrid ingestion pipeline.** Tiered RSS polling, web scraping for feed-less sites, and publisher webhooks all normalize into one pipeline so breaking news lands in minutes, not hours.
 - **Lean on regional locality to absorb spikes.** News consumption is regional, so per-region deployments plus stateless Feed Service auto-scaling and Redis read replicas handle breaking-news traffic without one global bottleneck; thumbnails ride S3 + CloudFront CDN.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧱 Requirements and Basic Design
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are the requirements, and which trade-off do the non-functional ones set?</summary>
+
+Users view an aggregated feed from thousands of publishers, scroll infinitely, and click through to the publisher's site. Non-functionally: availability over consistency (stale news beats no news), 100M daily active users with spikes up to 500M, and feed loads under 200ms. The system is read-heavy, so it splits into an ingestion path (write side) and a delivery path (read side).
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why do you separate the Feed Service from the Data Collection Service?</summary>
+
+They have different scaling needs (read-heavy versus write-heavy), update frequency (real-time versus batch), and operational profile (user-facing versus background). They can be scaled and deployed independently.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Why download publisher thumbnails instead of linking to the publisher's images?</summary>
+
+Publisher servers may be slow, overloaded or down, URLs change, and you want consistent sizes and quality. Store thumbnails in object storage (never as blobs in the database), then add a CDN such as CloudFront with multiple sizes (for example 150x100, 300x200, 600x400) for global latency. The CDN reduces S3 requests by over 90%.
+
+</details>
+
+### 📜 Pagination
+
+<details>
+<summary><strong>Q4 · Senior</strong> · What is wrong with page-number pagination for an infinite news feed?</summary>
+
+New articles arrive at the top while the user scrolls, so the content shifts. Page 3 can repeat items from page 2 or skip some (pagination drift). With 50-100 new articles per hour in peak periods, a 10-minute session can hit this repeatedly. `OFFSET` queries also get slower deeper into the list.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Compare timestamp cursors, composite cursors and monotonic ID cursors.</summary>
+
+A **timestamp cursor** (`published_at < cursor`) fixes drift but misses articles sharing the cursor's exact timestamp, common with batch imports. A **composite cursor** `(published_at, article_id)` with a composite index gives total ordering, at the cost of encoding and parsing complexity. The simplest is a **monotonic ID** such as a ULID or auto-increment, where `article_id < cursor` is a single indexed column. The cost is planning IDs up front, and coordinating generation in distributed systems.
+
+</details>
+
+### ⚡ Low Latency and Freshness
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Estimate load and explain how you reach 200ms.</summary>
+
+100M DAU each refreshing 5-10 times a day is 500 million to 1 billion feed requests daily, with relatively few writes. Querying the database per request is too slow. Cache regional feeds in Redis sorted sets (`feed:US`) keyed by region, scored by timestamp, falling back to the database on a miss (cache-aside with a 30 minute TTL on the whole feed).
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · What are the problems with a 30-minute TTL cache, and how does the CDC design fix them?</summary>
+
+Users may not see new articles for up to 30 minutes, which breaks freshness, and when a regional feed expires, many requests hit the database at once (a thundering herd). The better design uses **change data capture**: new articles trigger CDC events, Feed Generation Workers add them to the right regional sorted set with `ZADD`, and `ZREMRANGEBYRANK` keeps only the latest 1,000-2,000 entries. Reads are fast (under 5ms) and fresh. The cost is a more complex pipeline to operate and monitor.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Articles should appear within 30 minutes of publication, but you poll RSS every 3-6 hours. What do you do?</summary>
+
+Use a hybrid. **Tiered RSS polling** (high priority 5-10 minutes, medium 30 minutes, low 2-3 hours) with ETags and last-modified headers. **Web scraping** for publishers without RSS, scraped every 10-15 minutes for big sites, as a fallback because it is brittle and has legal concerns. **Webhooks** (`POST /webhooks/article-published`) for push-based updates within seconds, but they need publisher buy-in and authentication. All three feed the same ingestion pipeline.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Staff</strong> · What are the cost and risk of polling more often?</summary>
+
+With 10,000+ publishers and fast polling of the high-priority ones you reach 100,000+ HTTP requests per hour instead of 2,000-3,000. Costs rise and small publishers may block your IPs. It is also still reactive, with up to 5 minutes of delay even at a 5-minute interval, and some publishers have no RSS.
+
+</details>
+
+### 🚀 Spikes and Extensions
+
+<details>
+<summary><strong>Q10 · Staff</strong> · Breaking news pushes 10M concurrent users into a region. How do you scale each layer?</summary>
+
+News is regional, so build regional deployments. The stateless Feed Service scales horizontally behind load balancers with auto scaling (one server handles 10,000-100,000 connections). Reads go to the cache, offloading the database. One Redis instance serves about 100k requests per second, so 10M users need about 100 instances, realized as read replicas of the regional master, with Sentinel for failover and typical replication lag under 200ms. The data is only about 2,000 articles per region, so sharding is not needed. The page admits this is an overestimate and regions can scale independently.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · How do you add category feeds (Sports, Politics, ...)?</summary>
+
+Three options. Filter in the database by `(region, category, published_at)`, which hits the database at every request and gets expensive. Pre-compute a sorted set per category and region such as `feed:sports:US` (250+ sets for 25 categories and 10 regions), which is fast but costs memory and complicates cache cleanup. The page prefers storing category in each cached article JSON in `feed:US`, reading the latest 1,000 and filtering in memory (about 10ms read plus 1-2ms filter), which duplicates nothing.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · How would you personalize the feed without breaking the latency target?</summary>
+
+Scoring articles per request against 100M profiles is too slow, and a cache per user is enormous (1,000 articles for 50M active users means 50 billion entries). The page's design stores a lightweight preference vector (kilobytes) per user and assembles the feed on demand by mixing category feeds, such as 60% technology, 30% business and 10% trending. It boosts trending during breaking news. The cost is shallower personalization than a full recommender, plus tuning for diversity.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Mid</strong> · How does the click flow work, and how would you track clicks?</summary>
+
+No API is needed: the browser follows the article `url` to the publisher. To track analytics, link to a tracking endpoint such as `GET /article/{article_id}` that logs the click and returns a 302 redirect to the publisher. The page treats this as out of scope.
+
+</details>
 
 ## 📚 Related Concepts
 

@@ -59,9 +59,21 @@ Here's how it might look on your whiteboard:
 
 ## 🧒 Layman's Explanation
 
-Think of the payment system as a trusted cashier standing between a shop (the **merchant**) and a shopper's bank. When you check out, the shop doesn't touch your card itself — it hands you off to the cashier, who takes your card details behind a soundproof glass booth (the **iframe**), so the shop never sees the sensitive numbers. The cashier writes down a receipt of *intent* first ("this shop wants to collect $24.99 from this shopper" — a **PaymentIntent**), then walks over to the bank's private back office (the **payment network**) to actually pull the money.
+Think of the payment system as a trusted cashier between a shop (the **merchant**) and the shopper's bank. You type your card behind a soundproof glass booth (the **iframe**), so the shop never sees it. The cashier first writes a receipt of *intent* ("collect $24.99", a **PaymentIntent**), then asks the bank's slow back office (the **payment network**) to move the money. If the bank's answer never arrives, that does not mean it failed, so every step goes into a permanent ledger (the **event stream**), and a follow-up clerk (the **reconciliation service**) checks the bank's records to learn what really happened.
 
-The tricky part: that back office is slow and far away. Sometimes the cashier asks the bank "did it go through?" and gets no answer back before giving up. That doesn't mean it failed — the money may have moved anyway! So the cashier never throws away a receipt. Every step is written down in permanent ink in a ledger that is never erased (the **event stream / audit log**), and if an answer goes missing, a follow-up clerk (the **reconciliation service**) checks the bank's official daily records to find out what truly happened — so nobody gets charged twice and no payment silently vanishes.
+```mermaid
+flowchart LR
+    A["Shopper types card in glass booth<br/>(iframe with encryption)"] --> B["Cashier writes receipt of intent<br/>(PaymentIntent + database)"]
+    B --> C["Bank back office<br/>(payment network)"]
+    B --> D["Permanent ink ledger<br/>(CDC to Kafka event stream)"]
+    D --> E["Follow-up clerk checks bank records<br/>(reconciliation service)"]
+
+    style A fill:#f3e5f5
+    style B fill:#e1f5ff
+    style C fill:#FFE4B5
+    style D fill:#90EE90
+    style E fill:#FCE5EA
+```
 
 ## 🔑 The Set Up
 
@@ -663,6 +675,125 @@ Answer the question below to find your gaps.
 - **Treat payment-network timeouts as uncertainty, not failure.** Record every attempt before calling out, enforce idempotency via a unique constraint on merchant ID + idempotency key, and let a reconciliation service resolve `pending_verification` states against authoritative network files — this is what prevents double-charging.
 - **Scale each layer independently.** Stateless services scale horizontally behind load balancers, Kafka needs 3–5 partitions keyed by `payment_intent_id` to preserve per-intent ordering, and the operational database shards by `merchant_id` with read replicas, caching, and cold-storage archival for ~180 TB/year of growth.
 - **Webhooks are the production-grade alternative to polling.** A Webhook Service consumes the same CDC event stream and pushes signed notifications to merchant callback URLs with exponential-backoff retries — server-to-server, not WebSockets/SSE.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧱 Requirements and Data Model
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is the difference between a PaymentIntent and a Transaction?</summary>
+
+A **PaymentIntent** is the merchant's intention to collect an amount, and it owns the lifecycle state machine and idempotency. A **Transaction** is a money-movement record (charge, refund, dispute, payout) linked to one intent. It is one-to-many: a failed attempt retried on the same intent creates a new Transaction, and a refund is a new Transaction with a negative amount. Merchants only see the intent.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What are the core non-functional requirements?</summary>
+
+High security, durability and auditability (no transaction data lost), transaction safety and financial integrity despite asynchronous payment networks, and scale to 10,000+ TPS with bursts such as holiday sales.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Why does the merchant poll `GET /payment-intents/{id}` and what is the better alternative?</summary>
+
+Polling is simple but wasteful and slow. **Webhooks** push status changes to the merchant's callback URL, which is how Stripe-style systems work. Webhooks are server-to-server, not WebSockets or SSE. Deliveries are signed, retried with exponential backoff (for example 5s, 25s, 125s up to about 1 hour), and merchants return 2xx to acknowledge.
+
+</details>
+
+### 🔒 Security
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Static API keys versus signed requests: what is the difference?</summary>
+
+Static keys are replayable if intercepted, and often leak into repos or client code. **Request signing** pairs a public API key with a secret key that stays on the merchant's server. The merchant sends an HMAC-SHA256 signature over method, path, body, a timestamp and a nonce. The gateway recomputes it, checks the timestamp window (typically 5-15 minutes), and rejects reused nonces, giving authenticity, integrity and replay protection.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · How do you keep raw card data off the merchant's servers?</summary>
+
+If merchants collect card data on their own servers, every merchant server becomes an attack target and carries PCI liability. Better: a JavaScript SDK loads an **iframe from your domain**, which the same-origin policy keeps out of the merchant's code. The most secure option also encrypts the card data in the browser with your public key before it leaves the device, and the private key lives in HSMs. If the iframe or HTTPS layer fails, the data is still protected.
+
+</details>
+
+### 💾 Durability and Audit
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Compare in-place updates, audit tables and CDC with an event stream for auditability.</summary>
+
+In-place updates destroy history, so a bad deploy silently corrupts data, and they fail audits. Audit tables written in the same transaction preserve history, but code can forget the audit insert, and the busy 10k TPS database also stores years of audit rows. **CDC** reads the database's write-ahead log and publishes every committed change to Kafka keyed by `payment_intent_id`, with before and after state. It cannot be forgotten by application code, and audit, analytics, reconciliation and webhooks consume independently. Events are replicated 3x and archived to S3.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · Isn't CDC a single point of failure?</summary>
+
+Yes, if it stops, events stop flowing even though writes continue. Mitigations from the page: multiple independent CDC instances reading the same database into different Kafka clusters, alerting within seconds on CDC lag, recovery procedures that replay missed events from database logs, and possibly application-level fallbacks that write directly to Kafka when CDC has not confirmed an event in time.
+
+</details>
+
+### ⚖️ Asynchronous Networks and Idempotency
+
+<details>
+<summary><strong>Q8 · Senior</strong> · A call to the bank times out after 30 seconds. What status do you record, and why not "failed"?</summary>
+
+A timeout is uncertainty, not failure. The bank may have approved and debited while the response was lost. Marking it failed lets the merchant retry and charge the customer twice (a $200 charge becomes $400). Record the attempt as `timeout` (or `pending_verification`) and resolve the true outcome through reconciliation.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · How do you prevent a retried request from charging twice?</summary>
+
+Require an **idempotency key** with a unique constraint on merchant ID plus key. A retry with the same key returns the existing payment instead of creating a new charge. Combined with recording each attempt and its network reference ID, you can tell retries from new charges.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · Walk through the robust flow for calling a payment network.</summary>
+
+1. Write an attempt record (network, reference ID, intent) before calling, producing a CDC event of your intention. 2. Call the network with a timeout. 3. Update the attempt as `succeeded`, `timeout` or `failed`, each emitting an event. 4. A **reconciliation service** consumes timeout events, queries the network by reference ID for real-time status, and also processes the network's daily or hourly settlement files, the authoritative record. Every step is an immutable event, so the history is complete.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · Why is the "pending_verification plus manual review" approach weaker than event-driven reconciliation?</summary>
+
+It treats reconciliation as an exception bolted on to a synchronous design. Finance reviews stuck payments by hand (thousands on busy days like Black Friday), and the operational database carries the reconciliation lookups, degrading performance at peak. The event-driven version automates this and moves load to the consumers of the stream.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · What is the two-phase event model used in production systems like Stripe?</summary>
+
+A "transaction created" event is emitted before the database write completes, and a "transaction completed" event after it succeeds. If an emit fails, the transaction goes into a locked/failed state that blocks further updates until it is resolved. On retry the system compares the created event with actual database state, so if the write already happened it only re-emits the completion event instead of redoing the transaction.
+
+</details>
+
+### 📈 Scale
+
+<details>
+<summary><strong>Q13 · Senior</strong> · How do you size and partition Kafka for 10k TPS?</summary>
+
+A single partition typically handles about 5,000-10,000 messages per second, so use multiple partitions, likely 3-5, with replication factor 3. Partition by `payment_intent_id` so one intent's transitions stay ordered while different intents run in parallel. Services run as consumer groups. Note that consumer groups scale consumption but do not by themselves give exactly-once semantics.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Senior</strong> · Estimate the database write load and storage, and say how you would scale it.</summary>
+
+About 10k TPS means about 10k writes per second, right on the edge of a well-optimized Postgres. At roughly 500 bytes per row that is 5MB per second, about 500GB per day and about 180TB per year. Shard by `merchant_id`, add read replicas and a Redis or Memcached layer for recent statuses, and move transactions older than 3-6 months to cold storage such as S3, kept available for audits.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Staff</strong> · What are the trade-offs of putting card handling and network access in one Transaction Service?</summary>
+
+It gives one point of responsibility, fewer network hops and keeps PCI scope in one place. The cost is mixing concerns (transaction records plus network protocols) in a single service that also touches sensitive data. Payment networks are reached over private, specially certified connections (HSMs, ISO 8583, mutual TLS), which is rarely asked in depth.
+
+</details>
 
 ## 📚 Related Concepts
 

@@ -15,11 +15,23 @@ Practice with guided hints and real-time feedback
 
 ## 🧒 Layman's Explanation
 
-Imagine a giant building with 500,000 rooms, and every room has sensors reporting its temperature, occupancy, and noise level every few seconds. That firehose of readings is *metrics ingestion*. You can't have every sensor phone the front desk directly (5M calls a second would jam the switchboard), so each room has a little assistant (an **agent/collector**) that jots readings down locally and mails a batch to a sorting room (**Kafka**) that never loses a letter even when the mailroom is backed up.
+Imagine a giant building with 500,000 rooms, each with sensors reporting every few seconds. Calling the front desk directly would jam the switchboard, so each room has a little assistant (an **agent**) who jots readings down and mails them in batches to a sorting room that never loses a letter (**Kafka**). The readings go into a logbook built for timestamped entries (a **time-series database**), where old detail is summarized into hourly and daily digests (**rollups**). A watchful supervisor checks the logbook against rules like "above 90 degrees for 5 minutes" (**alert evaluation**), and a dispatcher (the **notification service**) sends one page for the whole floor instead of 100 buzzes.
 
-The readings get filed in a special logbook designed for timestamped entries (**time-series database**), where old detailed pages get summarized into hourly and daily digests (**rollups**) so you don't re-read millions of lines to answer "what was the average last month." The control room screens are the **dashboards**, and a **caching** shelf keeps the most-requested summaries ready so nobody waits.
+```mermaid
+flowchart LR
+    A["Room assistant<br/>(agent)"] --> B["Sorting room<br/>(Kafka)"]
+    B --> C["Timestamped logbook with digests<br/>(time-series DB + rollups)"]
+    C --> D["Control room screens<br/>(dashboards)"]
+    C --> E["Supervisor with rules<br/>(alert evaluator)"]
+    E --> F["Dispatcher, one page per floor<br/>(notification service)"]
 
-Finally, a watchful supervisor keeps checking the logbook against rules like "if a floor stays above 90°F for 5 minutes, sound the alarm" (**alert evaluation**). A smart dispatcher (**Notification Service**) makes sure that if 100 rooms on the same floor overheat at once, the on-call person gets *one* page for the incident — not 100 buzzes — and only when the situation starts and ends. And because there's a limit to how many uniquely-labelled sensors the logbook can track, a gatekeeper caps runaway label combinations (**cardinality control**).
+    style A fill:#f3e5f5
+    style B fill:#FFE4B5
+    style C fill:#e1f5ff
+    style D fill:#e1f5ff
+    style E fill:#FCE5EA
+    style F fill:#90EE90
+```
 
 ## 🎯 Understanding the Problem
 
@@ -499,6 +511,116 @@ Answer the question below to find your gaps.
 - **Separate evaluation from notification.** A dedicated Notification Service handles grouping, deduplication (notify only on firing→resolved transitions), silencing, and escalation, so one incident is one page — not 100 buzzes.
 - **Fast dashboards come from rollups + caching.** Multi-resolution rollups pick the right granularity for the time range, and a Redis layer with query splitting and precomputation serves most dashboards from cache; rollups are lossy, so store histograms/sketches for percentiles.
 - **Cardinality explosion is the sneaky central challenge.** Every unique metric-name + label combination is a new series with write and read overhead; cap it with a policy store (allowed labels + series cap) and a Redis cardinality tracker that drops over-cap series.
+
+## 🧪 Practice Questions
+
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
+
+### 🧱 Scale and Data Model
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Estimate the ingestion load for 500k servers.</summary>
+
+If each server emits 100 data points every 10 seconds, that is **5 million metrics per second**. At roughly 100-200 bytes per point, it is about **1GB per second** of raw ingestion. That volume is the crux of the problem and drives the use of agents, Kafka and a time-series database.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is a series, and why is "cardinality explosion" the central scaling challenge?</summary>
+
+A **series** is one unique combination of metric name plus labels tracked over time. 500k servers reporting `cpu_usage` with a `host` label is 500k series, and adding a `core` label means millions. Each series has overhead (indexes, metadata, in-memory tracking), and aggregating over huge numbers of series is slow. A new label only multiplies series when it creates new unique combinations.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Why does the alert requirement allow up to a minute instead of firing instantly?</summary>
+
+Alerts are usually set on moving averages or trends, so you must accumulate enough data before you can see an event. That lets alerts be built on the same query path as dashboards instead of a separate streaming system. Instant alerting needs specially constructed metrics, such as time since the last order.
+
+</details>
+
+### 📥 Ingestion and Storage
+
+<details>
+<summary><strong>Q4 · Senior</strong> · Servers POST straight to an ingestion service that writes to the database. What breaks at 5M metrics/s, and what do you do?</summary>
+
+Adding instances behind a load balancer moves the bottleneck, since 50 instances still write 5M writes per second into the database, with no buffer, backpressure or replay. The fix is **Kafka** between ingestion and storage (partitioned by metric name or a hash of name plus labels) for backpressure, durability and parallel consumers. Cost: operational complexity, 10-50ms latency, and at-least-once handling.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Senior</strong> · Why run an agent on every server?</summary>
+
+The agent collects locally at high frequency, buffers and batches, and flushes periodically. Instead of 5M requests per second hitting ingestion, it sees about 50k. Agents can also aggregate locally, such as computing percentiles. The cost is deployment complexity: managing versions, configs and failures across 500k servers. Datadog and Prometheus-style systems use the same pattern.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Why not just use Postgres for the metrics?</summary>
+
+It works for a few hundred servers and weeks of retention. At 5M writes per second it cannot keep up, sharding breaks cross-shard queries, reads degrade as data grows, and retention `DELETE`s cause write amplification and vacuum pressure. A **time-series database** (InfluxDB, TimescaleDB, VictoriaMetrics) offers append-only writes, time-based partitioning, columnar compression and built-in rollups.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Staff</strong> · Kafka was down for 5 minutes. What happens when it returns, and what is the trade-off?</summary>
+
+You must catch up on 5 minutes of metrics before real time. If normal load is 50% of capacity, catching up takes about 5 minutes. At 75% it takes about 15. You either run with lots of headroom or choose to drop data. For most monitoring systems it is better to lose some data than to run permanently behind.
+
+</details>
+
+### 📊 Dashboards and Alerts
+
+<details>
+<summary><strong>Q8 · Senior</strong> · A 30-day dashboard query is slow. Walk through your fixes.</summary>
+
+At 10-second raw data, 30 days is 259,200 points per series, so 1,000 pods means about 259 million rows (~25GB) per panel, taking minutes. First, **rollups** at several resolutions so a 30-day query uses hourly data (720 points per series). Rollups are lossy, so percentiles need histograms or sketches. Second, a **Redis cache** with query splitting (recent ~2 hours straight from the database, history from cache), precomputed popular queries and result caching. Invalidation after backfills is the tricky part.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · How are alerts evaluated, and when would you use Flink?</summary>
+
+The default is polling: an evaluator reads rules from Postgres and queries the time-series database each interval (about a minute, as Prometheus does), reusing the dashboard query path. To go faster you can poll every 15-30s (10,000 rules at 15s is ~670 queries per second, competing with dashboards and writes) or add **Flink** as a second Kafka consumer holding windowed state, with no database query. Flink needs checkpointing and rule translation. Only use it when asked, and keep polling for most rules.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · Why a separate notification service, and what does it do?</summary>
+
+Calling Slack or PagerDuty straight from the evaluator risks losing an alert if the provider is flaky, and would send 100 pages when 100 servers breach together. The Notification Service does **deduplication** (notify only on transitions between firing and resolved), grouping (labels like cluster within about a 30s window), silencing and escalation. It mirrors Prometheus Alertmanager and keeps evaluation and delivery as separate concerns.
+
+</details>
+
+### 🛡️ Reliability and Cardinality
+
+<details>
+<summary><strong>Q11 · Staff</strong> · How do you keep the monitoring system available during an incident?</summary>
+
+Make each stage redundant (ingestion behind a load balancer, replicated Kafka, replicated database, Flink consumers in a group) and keep every step resumable: agents buffer and retry, writes are idempotent, alert state is checkpointed, and alert events go to Kafka before external notifications, with retries and a secondary channel. The design degrades freshness, not correctness. Redundancy cannot save you if Kafka retention expires while lagging.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · How would you monitor the monitoring system?</summary>
+
+Not with itself. If it goes down, you are blind exactly when you need it. Use meta-monitoring on an independent path, clear SLOs per path, and a watchdog that proactively tells clients when data or alerts may be delayed.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · Design cardinality controls.</summary>
+
+Add an enforcement step in the ingestion service before the Kafka publish. A **policy store** (Postgres) holds allowed label keys and a series cap per metric (for example 500k for `http_requests`). A **cardinality tracker** (Redis) keeps a set of series per metric. Strip disallowed labels, hash the rest into a series ID, accept if it exists, otherwise check the cap, and if over it drop the point, increment a `dropped_metrics` counter and alert. The risks are poorly tuned policies and the extra Redis lookup at 5M/s, which a local bloom filter or batching can reduce.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Senior</strong> · How would you size the cardinality risk of a metric like `http_requests{host, region, endpoint, status_code, method}`?</summary>
+
+Multiply the label value counts: 1,000 hosts times 5 regions, 200 endpoints, 10 status codes and 5 methods is up to 50 million series in theory. In practice fewer exist, but it grows fast and unpredictably, hurting write performance and memory and making large aggregations slow. That is why you allowlist labels and cap series per metric.
+
+</details>
 
 ## 📚 Related Concepts
 
