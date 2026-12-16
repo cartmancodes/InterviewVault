@@ -527,7 +527,7 @@ User, Post (one entity for photos and videos), Media (the bytes in S3) and Follo
 <details>
 <summary><strong>Q3 · Mid</strong> · Should the Post Service and the Follow Service share a database?</summary>
 
-It is a trade-off. Separate databases give isolation, independent scaling and technology freedom, but need distributed transactions or eventual consistency and add operations. A shared one gives simpler transactions and integrity, but tighter coupling and the risk that one service's queries hurt the other. Many production systems start shared and separate later. Here sharing is fine, since the domains are related. Following also happens less often than posting and viewing, so a separate service lets you scale each on its own.
+It is a trade-off. Separate databases give isolation, independent scaling and technology freedom, but need distributed transactions or eventual consistency and add operations. A shared one gives simpler transactions and integrity, but tighter coupling and the risk that one service's queries hurt the other. Many production systems start shared and separate later. Here sharing is fine, since the domains are related. Note that separate services do not require separate databases: the Follow Service is split out because following happens less often than posting and viewing, so each service scales on its own while both use one store.
 
 </details>
 
@@ -564,7 +564,7 @@ Three options. Fetch each post from DynamoDB, which adds a query per feed reques
 <details>
 <summary><strong>Q8 · Staff</strong> · How do you handle celebrities, and how do you pick the threshold?</summary>
 
-A post by an account with millions of followers triggers millions of Redis writes. Use a **hybrid**. Above a threshold such as **100,000 followers**, do not fan out. Just store the post in the Posts table. On a feed read, take the precomputed feed from Redis, query the Posts table for recent posts from the celebrities this user follows, merge chronologically and return. Too low a threshold fails to solve write amplification and too high hurts read performance for too many users. Users who follow many celebrities get slower feeds, so set SLAs per segment and consider extra caching for celebrity posts.
+A post by an account with millions of followers triggers millions of Redis writes. Use a **hybrid**. Above a threshold such as **100,000 followers**, do not fan out. Just store the post in the Posts table. On a feed read, take the precomputed feed from Redis, query the Posts table for recent posts from the celebrities this user follows, merge chronologically and return. Tuning cuts both ways. Set the threshold too high and few accounts are skipped, so large accounts still cause heavy write amplification. Set it too low and many accounts are merged at read time, which slows feeds for too many users. Users who follow many celebrities get slower feeds, so set SLAs per segment and consider extra caching for celebrity posts.
 
 </details>
 
@@ -598,7 +598,7 @@ Serving directly from S3 is slow for distant users (for example Singapore versus
 
 </details>
 
-### 📈 Capacity
+### 📈 Capacity and Evolution
 
 <details>
 <summary><strong>Q13 · Senior</strong> · Estimate the storage you need.</summary>
@@ -608,9 +608,9 @@ Media: 100M posts per day * ~2MB = **200TB per day**, about **750PB over 10 year
 </details>
 
 <details>
-<summary><strong>Q14 · Senior</strong> · Summarize the design choices that make 500M DAU work.</summary>
+<summary><strong>Q14 · Staff</strong> · You would not build all of this on day one. How does the design evolve from 1M to 500M DAU, and what tells you it is time for each step?</summary>
 
-Four. First, **hybrid feeds**, precomputed for most users and merged at read time for celebrities, which cuts read load while limiting write amplification. Second, a **CDN** with dynamic media optimization for global low-latency delivery. Third, **chunked, direct-to-S3 uploads** for reliability and parallelism. Fourth, a horizontally scalable database with good partition and sort keys. Services scale out behind load balancers on CPU or memory thresholds.
+Start simple: fan-out on read over well-indexed tables in one database (Instagram itself runs post metadata on PostgreSQL), S3 for media behind a CDN, and presigned uploads. Add **precomputed Redis feeds** when feed latency or read cost from fan-out on read threatens the 500ms target. Add the **celebrity hybrid** when large accounts make fan-out writes spike and fall behind the 2-minute freshness window. Add **media variants** and adaptive streaming when mobile and distant users dominate traffic and bandwidth cost. Tier cold media to Glacier once storage cost matters, at about 200TB of new media a day. Each step adds operational cost, so tie it to a measured symptom rather than adding it up front.
 
 </details>
 

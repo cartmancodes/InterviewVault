@@ -449,7 +449,7 @@ It checks every post at query time. Sharding over M nodes only cuts the work fro
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Describe the inverted index design and its main risks.</summary>
+<summary><strong>Q4 · Mid</strong> · Describe the inverted index design and its main risks.</summary>
 
 The Ingestion Service tokenizes each post into keywords and appends the post ID to a **Redis list per keyword**, so lookups are served from memory. Risks: durability, since Redis is in memory, which can be handled with a durable option like MemoryDB. Lists for common keywords grow huge. And a post with 10-1,000 keywords means many writes per post.
 
@@ -474,14 +474,14 @@ First option: intersect the post ID lists for "Taylor" and "Swift", fetch the co
 <details>
 <summary><strong>Q7 · Senior</strong> · How do you serve 10k searches per second, with bursts above that?</summary>
 
-Use caching, because there is no personalization (same query, same results) and a 1 minute freshness allowance. Put a distributed cache next to the search service storing results per query, with a **TTL under 1 minute** so it never serves results that miss new posts. Add a CDN using `cache-control` headers, so a hit returns in tens of milliseconds instead of hundreds through the gateway, search service and cache.
+Use caching, because there is no personalization (same query, same results) and a 1 minute freshness allowance. Put a distributed cache next to the search service storing results per query, with a **TTL under 1 minute** so cached results cannot hide new posts for longer than the freshness SLA. Add a CDN using `cache-control` headers, so a hit returns in tens of milliseconds instead of hundreds through the gateway, search service and cache.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Mid</strong> · How does the freshness requirement shape the cache TTL?</summary>
+<summary><strong>Q8 · Senior</strong> · Ingestion through Kafka takes up to 20 seconds, the search cache TTL is 55 seconds and the CDN also caches. Does a new post meet the 1-minute searchability SLA?</summary>
 
-New posts must be searchable within 1 minute, so a cached result may be at most that stale. A TTL under 1 minute guarantees you never serve a result set older than the SLA allows. A longer TTL would break the requirement, and a shorter one lowers the hit rate.
+No. The delays **add up**. In the worst case the post reaches the index after 20 seconds, just after a result was cached, and that stale result is served for another 55 seconds, which is already past a minute before the CDN adds its own TTL. Treat 1 minute as a budget shared by ingestion lag, the search cache TTL and the CDN TTL, for example about 20 seconds each. Shorter TTLs lower the hit rate, so measure ingestion lag under burst load before deciding how much of the budget caching can have.
 
 </details>
 
@@ -513,14 +513,14 @@ The index is inherently stale, but its **ordering is approximately correct**, si
 <details>
 <summary><strong>Q12 · Senior</strong> · 3.6PB of posts is too much to index in memory. How do you shrink it?</summary>
 
-Users care about a tiny slice. First, **cap every inverted index** at 1k-10k items, since nobody needs all 10M posts containing "Mark", which saves orders of magnitude. Second, a batch job uses search analytics to find keywords not searched in the past month and moves their indexes from Redis to **blob storage** such as S3 or R2. A query tries Redis first and falls back to blob storage with a small latency penalty. This matches the requirement that old or unpopular posts may take longer.
+Users care about a tiny slice. First, **cap the in-memory part of every inverted index** at 1k-10k items, since nobody pages through all 10M posts containing "Mark", which saves orders of magnitude. Simply dropping the tail would break the requirement that every post stays discoverable, so spill the older entries to cheaper storage instead of deleting them. Second, a batch job uses search analytics to find keywords not searched in the past month and moves their indexes from Redis to **blob storage** such as S3 or R2. A query tries Redis first and falls back to blob storage with a small latency penalty. This matches the requirement that old or unpopular posts may take longer.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · Walk through the full path of a search and of a new post in the final design.</summary>
+<summary><strong>Q13 · Staff</strong> · The inverted index lives in Redis memory. A shard holding thousands of keywords is lost. How do you recover, and what do you design for up front?</summary>
 
-Search: CDN, then API gateway and search service, then the search cache, then the Redis index (creation list or likes sorted set), then a cold-blob fallback if the keyword is not in Redis. Likes results are re-ranked using fresh counts from the Like Service. New post: Post Service, Kafka, ingestion instances that tokenize it, then writes to the creation and likes indexes for each keyword in a sharded Redis fleet. It should be searchable within a minute. Likes pass through the batcher and milestone logic.
+The index is **derived data**: posts are the source of truth, so it can always be rebuilt by re-tokenizing posts. Up front, either use a durable Redis-compatible store such as MemoryDB, or run replicas with persistence so a failover loses little. For a full rebuild, replay recent post events from Kafka if retention covers them, and backfill older keywords from the post store in a batch job, starting with the most searched keywords. Cold keywords already in blob storage are unaffected. While the shard rebuilds, searches on its keywords return partial results, which an available-over-consistent design can accept for a short window. Name that trade-off to the interviewer.
 
 </details>
 

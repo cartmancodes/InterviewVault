@@ -499,7 +499,7 @@ To feel near real time you would have to poll every few milliseconds, which hamm
 <details>
 <summary><strong>Q5 · Senior</strong> · WebSockets or SSE for pushing comments to viewers?</summary>
 
-**SSE.** The read/write ratio is very unbalanced, since most viewers read all comments and never post. Opening a two-way channel per viewer carries overhead that mostly goes unused. SSE is a persistent one-way connection over standard HTTP, and the rare comment write uses a normal POST. The costs are that some proxies and load balancers buffer streaming responses, browsers limit concurrent SSE connections per domain (a problem for watching several videos), and long-lived connections are harder to monitor.
+**SSE.** The read/write ratio is very unbalanced, since most viewers read all comments and never post. Opening a two-way channel per viewer carries overhead that mostly goes unused. SSE is a persistent one-way connection over standard HTTP, and the rare comment write uses a normal POST. The costs are that some proxies and load balancers buffer streaming responses, over HTTP/1.1 browsers limit concurrent connections per domain to about six (a problem for watching several videos, and not an issue over HTTP/2), and long-lived connections are harder to monitor.
 
 </details>
 
@@ -550,7 +550,7 @@ Keep a **ring buffer** of the last 100-200 comments per mega-stream. Every secon
 <details>
 <summary><strong>Q12 · Staff</strong> · When do you flip between SSE and CDN delivery, and what can go wrong at the threshold?</summary>
 
-Set it dynamically, for example when a stream crosses 100,000 concurrent viewers or 500 comments per second. The client handles the transition. When viewership falls, switching back needs **hysteresis** so the system does not flap between modes while viewership hovers near the cutoff.
+Set it dynamically, for example when a stream crosses 100,000 concurrent viewers or 500 comments per second. The client handles the transition. When viewership falls, switching back needs **hysteresis**, meaning a lower threshold to switch back than to switch over, so the system does not flap between modes while viewership hovers near the cutoff. During a switch the client should dedupe by comment ID, because the last SSE events and the first snapshot can overlap. The user's own optimistic comments must survive the switch.
 
 </details>
 

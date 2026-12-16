@@ -499,7 +499,7 @@ It is inefficient, potentially hundreds of KB per keystroke. It is also wrong. I
 <details>
 <summary><strong>Q4 · Senior</strong> · Explain the problem with raw edits using "Hello!" and show how OT fixes it.</summary>
 
-User A sends `INSERT(5, ", world")` and User B sends `DELETE(6)` meaning the "!". If A is applied first, B's delete removes the comma, giving `Hello world!`. OT **transforms B's operation against A's** so `DELETE(6)` becomes `DELETE(13)`, which still removes the exclamation mark. Edits are collected on a single server, which transforms each against the ones before it and records them. Everyone converges on `Hello, world`.
+User A sends `INSERT(5, ", world")` and User B sends `DELETE(6)` meaning the "!" (positions here count from 1). If A is applied first, B's delete removes the comma, giving `Hello world!`. OT **transforms B's operation against A's** so `DELETE(6)` becomes `DELETE(13)`, which still removes the exclamation mark. Edits are collected on a single server, which transforms each against the ones before it and records them. Everyone converges on `Hello, world`.
 
 </details>
 
@@ -550,7 +550,7 @@ Consistent hashing moves only a small portion of documents, but state must move.
 <details>
 <summary><strong>Q11 · Staff</strong> · Why terminate WebSockets at the edge of the design?</summary>
 
-WebSockets are stateful, and the hard part is the **right-to-left arrows**, meaning how internal services push to clients. Handle them at the edge and expose an internal API so other systems stay stateless and ignore connection details.
+WebSockets are stateful, and the hard part is the **right-to-left arrows**, meaning how internal services push to clients. Handle them at the edge and expose an internal API so other systems stay stateless and ignore connection details. Here the Document Service is that edge. The metadata service and compaction talk to it through internal calls, such as the version flip, and never hold sockets. The cost is concentrated in one tier, which must handle reconnects, hash-ring changes and connection hotspots.
 
 </details>
 
@@ -571,9 +571,9 @@ A **Compaction Service** reads operations, writes a compacted set under a new ve
 </details>
 
 <details>
-<summary><strong>Q14 · Senior</strong> · How would you add read-only mode or version history?</summary>
+<summary><strong>Q14 · Senior</strong> · A document goes viral and a million people want to watch it live, but editors are capped at 100. How would you add read-only viewers, and how would you add version history?</summary>
 
-These are extra deep dives the page raises. Read-only mode is much more scalable, since millions of readers can view one document without interfering with editors. Versioning means extending compaction. Today old operations can be dropped after compaction, except when you need to manage versions, so keep the snapshots instead of discarding history.
+Viewers send no operations, so they do not need to sit on the single OT server that owns the document. Give them the latest snapshot, then stream the already transformed operations through a separate **fan-out tier** (pub/sub or relay servers) that the Document Service publishes to once. Viewers may lag slightly, which eventual consistency allows, and the editing server's load stays bounded by the 100 editors. For **versioning**, extend compaction. Instead of discarding old operations after a compaction, keep each compacted snapshot under its `documentVersionId`. Restoring a version then means writing that snapshot as a new version and flipping to it through the Document Service, not rewriting history in place.
 
 </details>
 

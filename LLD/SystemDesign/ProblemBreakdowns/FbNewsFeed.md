@@ -432,9 +432,9 @@ Get the users the person follows, get their posts from the `Post` table through 
 </details>
 
 <details>
-<summary><strong>Q4 · Mid</strong> · Why PUT for follow?</summary>
+<summary><strong>Q4 · Mid</strong> · Why is a key-value store like DynamoDB a good fit for posts and follows, and what must be true for it to scale?</summary>
 
-The follow action is binary, and PUT is **idempotent**, so clicking follow twice does not fail. Unfollow would be a DELETE. The follower comes from the JWT, not the request.
+Every access pattern is a key lookup or a range on a key: a post by ID, follows by follower, followers through the GSI, and a user's posts by `creatorID` and `createdAt`. There are no joins or multi-row transactions to need a relational database. DynamoDB can provide very high throughput **provided load is spread evenly across partitions**. That condition is exactly what viral posts break, which is why hot posts get their own cache later.
 
 </details>
 
@@ -501,7 +501,7 @@ The Feed Service reads the user's `PrecomputedFeed` row, which has about 200 pos
 <details>
 <summary><strong>Q13 · Staff</strong> · The queue delivers at-least-once. What does that mean for feed writes?</summary>
 
-A worker may process the same post twice, so prepending must not leave **duplicate entries** in a feed. Make the write idempotent, for example by skipping a post ID that is already at the front of the feed. The feed is a bounded list of about 200 IDs, so the extra check is cheap. At-least-once delivery is acceptable here only because the system tolerates delay and repeat-safe writes.
+A worker may process the same post twice, so prepending must not leave **duplicate entries** in a feed. Make the write idempotent by skipping a post ID that is already anywhere in the list. Other posts may have been prepended since the first attempt, so checking only the front is not enough. The feed is a bounded list of about 200 IDs, so the check is cheap. Several workers may also update the same feed at once, so use a conditional write (a version check) and retry, or a lost update silently drops a post. At-least-once delivery is fine here because the system tolerates delay and the writes are repeat-safe.
 
 </details>
 

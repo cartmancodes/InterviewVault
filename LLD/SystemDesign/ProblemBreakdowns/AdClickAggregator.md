@@ -458,7 +458,7 @@ Event time is when the click actually happened. Processing time is when Flink sa
 
 - **Click service**: add instances behind a load balancer.
 - **Stream**: shard it. Kinesis allows about 1 MB/s or 1000 records/s per shard, so shard by `AdId` and all events for one ad stay in one shard.
-- **Flink**: one job per shard aggregates the ads in that shard, since shards are independent.
+- **Flink**: add parallel tasks, roughly one per shard, each aggregating the ads in its shard, since shards are independent.
 - **OLAP**: managed warehouses scale themselves. For a self-managed one like ClickHouse, shard by `AdvertiserId` so an advertiser's dashboard hits one node.
 
 </details>
@@ -489,7 +489,7 @@ Archive raw events to a data lake such as S3 through Kafka Connect or Firehose. 
 <details>
 <summary><strong>Q12 · Senior</strong> · How do you make click counting idempotent, and why dedup before the stream rather than in Flink?</summary>
 
-Deduping on userId and adId needs a login and wrongly collapses retargeting, where the same ad is shown repeatedly. Instead the ad placement service issues a **unique impression ID per ad instance shown**, and the click carries it as an idempotency key. The click service checks it in a cache first. Doing this in Flink would not work, because a duplicate arriving on either side of a minute boundary would be counted twice.
+Deduping on userId and adId needs a login and wrongly collapses retargeting, where the same ad is shown repeatedly. Instead the ad placement service issues a **unique impression ID per ad instance shown**, and the click carries it as an idempotency key. The click service checks it in a cache before writing to the stream. Deduping inside the per-minute window aggregation would miss a duplicate that lands on either side of a minute boundary, so Flink would need separate keyed state that outlives the window. Deduping before the stream is simpler and keeps the stream itself clean.
 
 </details>
 

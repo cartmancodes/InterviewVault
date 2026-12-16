@@ -22,7 +22,7 @@ Watch the author walk through the problem step-by-step
 
 ## 🧒 Layman's Explanation
 
-Imagine a **magic folder** on every device you own. A file dropped into one appears in all the others. Behind it are two things. The **box of stuff** (the file bytes) sits in a giant warehouse (blob storage), and a **little index card** (the metadata) sits in a filing cabinet (a database). Huge boxes are cut into **labelled chunks** so a broken truck resumes at the last chunk. Copies of popular boxes wait in nearby warehouses (a CDN), and pickup keys expire after minutes (signed URLs).
+Imagine a **magic folder** on every device you own. A file dropped into one appears in all the others. Behind it are two things. The **box of stuff** (the file bytes) sits in a giant warehouse (blob storage), and a **little index card** (the metadata) sits in a filing cabinet (a database). Huge boxes are cut into **labelled chunks** so a broken truck resumes at the last chunk. When a card changes, your other devices get a **tap on the shoulder** (a sync notification). Copies of popular boxes wait in nearby warehouses (a CDN), and pickup keys expire after minutes (signed URLs).
 
 ```mermaid
 flowchart LR
@@ -617,7 +617,7 @@ A `sharelist` in the file metadata is simple for access checks, but finding file
 <details>
 <summary><strong>Q6 · Senior</strong> · How does sync work in both directions, and how do you handle conflicts?</summary>
 
-Local to remote: a client sync agent watches the folder using OS file events such as FSEvents or FileSystemWatcher, queues changed files and uploads them with updated metadata. The remote is the source of truth. Remote to local: a **hybrid**. One WebSocket or SSE connection per device pushes change notifications, and the client also polls `GET /files/changes?since={timestamp}` every few minutes as a safety net for dropped connections or missed messages. Conflicts use last write wins. In production you would add versioning, which is out of scope here.
+Local to remote: a client sync agent watches the folder using OS file events such as FSEvents or FileSystemWatcher, queues changed files and uploads them with updated metadata. The remote is the source of truth. Remote to local: a **hybrid**. One WebSocket or SSE connection per device pushes change notifications, and the client also polls `GET /files/changes?since={timestamp}` every few minutes as a safety net for dropped connections or missed messages. Conflicts use last write wins, which silently discards the losing edit when two devices change the same file. In production you would add versioning, or keep the loser as a separate conflicted copy for the user to resolve. Versioning is out of scope here.
 
 </details>
 

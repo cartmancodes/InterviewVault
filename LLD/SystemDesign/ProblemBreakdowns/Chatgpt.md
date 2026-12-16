@@ -469,7 +469,7 @@ First-token latency is gated by the poll interval, so a 500ms poll adds up to 50
 <details>
 <summary><strong>Q5 · Senior</strong> · Would you use WebSockets or SSE to push tokens to the browser, and what carries tokens from the GPU worker?</summary>
 
-**SSE.** Generation only pushes one way, so a bidirectional WebSocket adds an upgrade handshake, per-connection state and proxy requirements for a direction we never use. SSE runs over plain HTTP, and `EventSource` reconnects by itself. Anything the client sends mid-stream, like "stop generating", goes in a separate HTTP request. Between the Chat Service and the worker, use **gRPC server-streaming**, which sends tokens one at a time over one HTTP/2 connection with a typed contract.
+**SSE.** Generation only pushes one way, so a bidirectional WebSocket adds an upgrade handshake, per-connection state and proxy requirements for a direction we never use. SSE runs over plain HTTP, and `EventSource` reconnects by itself. Anything the client sends mid-stream, like "stop generating", goes in a separate HTTP request. Between the Chat Service and the worker, **gRPC server-streaming** sends tokens one at a time over one HTTP/2 connection with a typed contract. The final design replaces that direct hop with a `runId`-keyed Redis Stream, so any Chat Service instance can serve the stream.
 
 </details>
 
@@ -488,9 +488,9 @@ Pub/Sub is fire-and-forget. It delivers only to currently connected subscribers 
 </details>
 
 <details>
-<summary><strong>Q8 · Mid</strong> · What is a Generation and what lifecycle does it have?</summary>
+<summary><strong>Q8 · Mid</strong> · Would you write every streamed token to the database? What do you persist, and when?</summary>
 
-A Generation is one inference attempt for a message. It carries the `runId`, `chatId`, `messageId`, status, model and input and output token counts used for billing and quotas. Status moves queued, then streaming, then done, cancelled or failed. Scheduling and cancellation are operations on this entity rather than on the message.
+No. Writing each chunk to Postgres turns one response into hundreds of tiny writes, multiplied by ~120k concurrent streams, against the system of record. Per-token durability is explicitly out of scope. Persist the user's message when it arrives and the **complete assistant message** when generation finishes. Track the run as a **Generation** row (`runId`, status queued, streaming, then done, cancelled or failed, plus token counts for billing and quotas). The live tokens sit only in short-lived Redis working state, and a client that misses them can refetch the finished message.
 
 </details>
 

@@ -474,16 +474,16 @@ With 100M DAU at 5 redirects per day, that is 500M redirects per day, or about 5
 <details>
 <summary><strong>Q3 · Mid</strong> · Should the redirect be a 301 or a 302?</summary>
 
-Use a **302**. A 301 is cached by browsers, so later visits can skip your server. That prevents you from updating or expiring the link and from counting clicks. A 302 is not cached, so every request goes through you. The cost is more redirect traffic hitting your servers. Expired links return 410 Gone.
+Use a **302**. A 301 is cached by browsers, so later visits can skip your server. That prevents you from updating or expiring the link and from counting clicks. A 302 is not cached by default, so every request goes through you. The cost is more redirect traffic hitting your servers. Expired links return 410 Gone.
 
 </details>
 
 ### 🔑 Generating Unique Short Codes
 
 <details>
-<summary><strong>Q4 · Mid</strong> · Why does taking a prefix of the URL or a random number fail as a short code?</summary>
+<summary><strong>Q4 · Mid</strong> · Why are a prefix of the URL and a random number weak ways to make a short code?</summary>
 
-A prefix fails uniqueness, because any two URLs sharing the first N characters get the same code. A plain random number generator does not give enough entropy to avoid collisions. Both are rejected before looking at hashes and counters.
+A prefix fails uniqueness, because any two URLs sharing the first N characters get the same code. A random code is unique only with high probability. Like a truncated hash, it collides more often as the table fills (probability `n / |S|` per new code), so it still needs a **UNIQUE constraint and a retry** on every insert. A counter avoids that check entirely.
 
 </details>
 
@@ -511,7 +511,7 @@ Use a **central Redis counter**. It is single-threaded and `INCR` is atomic, so 
 <details>
 <summary><strong>Q8 · Staff</strong> · How would you run the counter across multiple regions, and what happens if Redis fails before replicating the latest value?</summary>
 
-Give each region a **disjoint range**, for example region A gets 0 to 1B and region B gets 1B to 2B, so there is no cross-region coordination. Writes use the local region's Redis. The page says a failure may lose a few values, which is fine because only uniqueness is needed, not continuity. Also be ready to say the opposite risk exists. Failing over to a stale replica could re-issue values. The database UNIQUE constraint on the short code is the final safety net.
+Give each region a **disjoint range**, for example region A gets 0 to 1B and region B gets 1B to 2B, so there is no cross-region coordination. Writes use the local region's Redis. Redis replicates asynchronously, so if the primary dies after handing out values that never reached the replica, the promoted replica holds an **older counter** and will hand those values out again. That means duplicate codes, not merely skipped ones, and with batching a whole range of 1000 can repeat. Skipped values are harmless, since only uniqueness matters. Guard against repeats with the database UNIQUE constraint plus a retry, and on failover jump the counter forward by a safe margin (for example with `INCRBY`) before serving again.
 
 </details>
 
@@ -548,9 +548,9 @@ Almost any works, such as Postgres, MySQL or DynamoDB, because reads are offload
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · What happens if the database goes down, and how do you split the server tier?</summary>
+<summary><strong>Q13 · Staff</strong> · The database primary fails. How do you keep redirects at 99.99% availability, and what does a user who just created a link see?</summary>
 
-Use **replication** so another copy takes over, and backups as a second layer. Both add operational complexity. Because reads far outnumber writes, split the server into a **Read Service** for redirects and a **Write Service** for creation. Then scale each independently by adding instances. Only the Write Service needs the shared counter.
+Split the tier into a **Read Service** for redirects and a **Write Service** for creation, so each scales and fails independently. Redirects keep working, because hot codes are served from the cache or the CDN and the rest from **read replicas** while a replica is promoted. Creation may fail briefly, which is acceptable because writes are rare. Since the design prefers availability over consistency, a replica that lags can return 404 for a code created moments ago. Avoid that by writing the new mapping into the cache at creation time, or by reading from the primary on a miss for very new codes. Backups are the last line of defence, not the availability plan.
 
 </details>
 

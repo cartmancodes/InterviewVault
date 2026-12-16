@@ -651,13 +651,13 @@ Two techniques. **Write batching** buffers writes on the client for about 50-100
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · Hot keys are often blamed on the cache. Whose problem is it, and how do you answer that in an interview?</summary>
+<summary><strong>Q11 · Staff</strong> · A node on the consistent hash ring dies. What happens to its keys and its traffic, and how do you soften the blow?</summary>
 
-The page notes it is usually a property of the **client or user of the cache**, not the cache itself, but interviewers still ask. Acknowledge that, then separate hot reads from hot writes and give a concrete mitigation for each with its trade-off. Showing operational awareness that hot keys are a real concern is the point.
+Its key range now maps to the **next node clockwise**. If a replica of that node is promoted, its data survives, minus any writes asynchronous replication had not yet copied. If not, those keys are simply misses and every request for them falls through to the backing store. Either way, one neighbour absorbs the whole range, which can overload it in turn. **Virtual nodes** fix that: each physical node owns many small positions on the ring, so a failure spreads its range across many survivors. Also expect a burst of misses, so the backing database must tolerate a cold slice of the cache.
 
 </details>
 
-### ⚡ Performance
+### ⚡ Performance and Operations
 
 <details>
 <summary><strong>Q12 · Senior</strong> · What keeps latency under 10ms once the cache spans dozens of nodes?</summary>
@@ -667,16 +667,16 @@ Network round trips dominate, not in-memory lookups. **Request batching** reduce
 </details>
 
 <details>
-<summary><strong>Q13 · Mid</strong> · Describe the final design on one whiteboard.</summary>
+<summary><strong>Q13 · Mid</strong> · You have both TTL expiry and LRU eviction. Why both, and how do they interact?</summary>
 
-Each node holds a hash table plus a linked list for LRU. Around that: asynchronous replication for availability and hot-read handling, consistent hashing for sharding and routing, random suffixes to spread hot-key writes, and write batching with connection pooling to cut network overhead. About 50 nodes cover 1TB.
+They solve different problems. **TTL** bounds staleness: an entry is never served after its expiry, even if it is popular. **LRU** bounds memory: when the node is full, the least recently used entry is evicted even if it has not expired. So a `set` at capacity evicts the LRU tail, and a `get` on an expired entry deletes it and returns null. Expired entries that nobody reads are removed by the background janitor rather than waiting for LRU to reach them.
 
 </details>
 
 <details>
 <summary><strong>Q14 · Staff</strong> · The requirements exclude durability. What changes if the interviewer wants it?</summary>
 
-The page leaves durability out of scope and says some interviewers care, so ask. The design gets more expensive, because acknowledging writes only after they reach durable storage works against the under-10ms latency and availability goals. It would shift the balance toward the **replication trade-offs** discussed earlier. Redis, for example, replicates asynchronously by default and offers `WAIT` to make clients wait for replica acknowledgement. State the trade-off and let the interviewer pick.
+Ask first, since the page leaves durability out of scope. Replication alone is not durability: it survives one node dying, not a whole cluster restarting. Add persistence on each node, such as an **append-only log** of writes plus periodic **snapshots** to rebuild memory after a restart (Redis offers AOF and RDB). Syncing the log to disk on every write costs latency that fights the under-10ms goal, while syncing every second risks losing about a second of writes. To survive a single node loss without waiting on disk, make the client wait for replica acknowledgement (Redis `WAIT`). State the trade-off and let the interviewer pick.
 
 </details>
 
