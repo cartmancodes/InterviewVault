@@ -472,7 +472,7 @@ Default to **REST**. It is well understood, has great tooling, maps naturally to
 <details>
 <summary><strong>Q2 · Senior</strong> · The mobile app needs only a few event fields, but the web dashboard needs events, venues and ticket availability. How do you handle that, and what does it cost you?</summary>
 
-With REST you have two bad options: many endpoints for different clients, or fat responses that make mobile **over-fetch**. **GraphQL** fixes this with one endpoint where each client asks for exactly the fields it needs, in one query. It also lets frontend teams add fields without backend deployments. The cost is complexity: you need query parsing, schema validation and often more sophisticated caching, plus the N+1 problem. For most interviews REST is simpler unless the problem calls for that flexibility.
+With REST you have two bad options: many endpoints for different clients, or fat responses that make mobile **over-fetch**. **GraphQL** fixes this with one endpoint where each client asks for exactly the fields it needs, in one query. It also lets frontend teams request extra fields without a backend deployment, as long as those fields already exist in the schema. The cost is complexity: you need query parsing, schema validation and often more sophisticated caching, plus the N+1 problem. For most interviews REST is simpler unless the problem calls for that flexibility.
 
 </details>
 
@@ -555,7 +555,7 @@ The gateway checks the token's **signature** with the verification key and reads
 <details>
 <summary><strong>Q13 · Staff</strong> · How do you protect the API from abuse, and where do you enforce it?</summary>
 
-Apply **rate limiting** and return `429 Too Many Requests` when a client exceeds its limit. Typical strategies are per-user limits (1000 requests per hour), per-IP limits for unauthenticated traffic (100 requests per hour) and endpoint-specific limits (10 booking attempts per minute to stop scalping). You normally enforce it at the **API gateway** or in application middleware. In an interview a single sentence is usually enough, and you only design the algorithm if asked.
+Apply **rate limiting** and return `429 Too Many Requests` when a client exceeds its limit. Typical strategies are per-user limits (1000 requests per hour), per-IP limits for unauthenticated traffic (100 requests per hour) and endpoint-specific limits (10 booking attempts per minute to stop scalping). You normally enforce it at the **API gateway** or in application middleware. With many gateway instances, the counters must be shared (commonly in Redis) or each instance only sees part of a client's traffic and the limit leaks, which is a well-established point the page leaves to its Rate Limiter breakdown. In an interview a single sentence is usually enough, and you only design the algorithm if asked.
 
 </details>
 

@@ -935,7 +935,7 @@ DNS entries have a **TTL**, which lets far-flung resolvers cache entries for the
 <details>
 <summary><strong>Q16 · Senior</strong> · Users in London are slow when your servers are in New York. What can you do, and what can't you fix?</summary>
 
-Physics sets a floor: light in fiber travels at roughly 200,000 km/s, so the roughly 5,600 km New York-London round trip has a theoretical minimum of about 56 ms before any processing, versus under 1 ms to a nearby server. You cannot beat that, so move data closer. Use a **CDN** of edge locations to cache cacheable content near users, **regional partitioning** to keep data and servers co-located by geography, and keep the data a query needs together and close to the user. The data locality principle applies: the closer data is to the computation, the faster it is.
+Physics sets a floor: light in fiber travels at roughly 200,000 km/s, and New York and London are roughly 5,600 km apart, so a round trip (about 11,200 km) has a theoretical minimum of about 56 ms before any processing, versus under 1 ms to a nearby server. You cannot beat that, so move data closer. Use a **CDN** of edge locations to cache cacheable content near users, **regional partitioning** to keep data and servers co-located by geography, and keep the data a query needs together and close to the user. The data locality principle applies: the closer data is to the computation, the faster it is.
 
 </details>
 

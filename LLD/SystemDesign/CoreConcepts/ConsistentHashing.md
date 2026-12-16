@@ -27,7 +27,7 @@ In this deep dive, we'll give a hyper focused overview of consistent hashing, in
 
 ## 🧒 Layman's Explanation
 
-Imagine a coat check at a huge event. The simple system is `ticket number % number of hooks = your hook`. It works until someone adds one more hook, and then the math changes for everybody, so nearly every coat has to be re-hung. Consistent hashing fixes this by arranging the hooks around a **circular wall** (the **hash ring**). Your ticket lands somewhere on the wall, and you walk **clockwise** to the next hook, which is where your coat hangs. Add a hook and only the coats between it and the previous hook move. Give each attendant several hooks scattered around the wall (**virtual nodes**), and when one attendant leaves, their coats spread across many neighbors instead of piling onto one.
+Imagine a coat check at a huge event. The simple system divides your ticket number by the number of hooks and uses the remainder as your hook (**modulo hashing**). It works until someone adds one more hook, and then the math changes for everybody, so nearly every coat has to be re-hung. Consistent hashing fixes this by arranging the hooks around a **circular wall** (the **hash ring**). Your ticket lands somewhere on the wall, and you walk **clockwise** to the next hook, which is where your coat hangs. Add a hook and only the coats between it and the previous hook move. Give each attendant several hooks scattered around the wall (**virtual nodes**), and when one attendant leaves, their coats spread across many neighbors instead of piling onto one.
 
 ```mermaid
 flowchart LR
@@ -340,9 +340,9 @@ Redis Cluster uses **fixed hash slots**: the key space is divided into 16,384 sl
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · When should you go deep on consistent hashing in an interview, and when just mention it?</summary>
+<summary><strong>Q10 · Senior</strong> · You are building a distributed cache from scratch. How does a client find the node for a key quickly, and what does adding more virtual nodes cost?</summary>
 
-If the design uses DynamoDB, Cassandra or similar, just mention that they use consistent hashing (or a form of it) under the hood. Go deep when the prompt is infrastructure-focused: design a distributed database, cache or message broker. Then be ready to explain why it beats modulo sharding, how virtual nodes balance load, how node failures and additions are handled, how hot spots arise and are mitigated, and how it relates to replication for fault tolerance.
+Keep the ring as a **sorted list of positions**, each pointing to its node (one entry per virtual node). Hash the key, **binary-search** for the first position at or after it, and wrap to the first entry if you run off the end. That is O(log n) in the number of ring entries, and every client can hold the list locally. More virtual nodes give a more even distribution, as the page says, but the list gets bigger, every membership change touches more entries, and a rebalance moves many small ranges instead of a few large ones. This is the lookup and membership logic that DynamoDB and Cassandra hide from you, which is why you only go this deep on infrastructure prompts such as a distributed cache, database or message broker.
 
 </details>
 

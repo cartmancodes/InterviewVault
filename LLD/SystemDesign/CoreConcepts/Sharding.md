@@ -367,7 +367,7 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 <details>
 <summary><strong>Q2 · Mid</strong> · When do you bring up sharding in an interview?</summary>
 
-Only after proving a single database will not work. Use the formula: identify the bottleneck, explain why one database will not scale, then propose sharding. The triggers are storage (the page's example: 500M users at 5KB each is 2.5TB, which one Postgres can handle, but 10x growth would need sharding), write throughput (50K writes per second at peak) and read throughput that exceeds what read replicas can serve. The number one mistake is introducing sharding before doing the math.
+Only after proving a single database will not work. Use the formula: identify the bottleneck, explain why one database will not scale, then propose sharding. The triggers are storage (the page's example: 500M users at 5KB each is 2.5TB, which one Postgres can handle, and the page plans to shard at 10x growth, about 25TB, where operational limits such as backup and restore time start to bite before the hard storage ceiling), write throughput (50K writes per second at peak) and read throughput that exceeds what read replicas can serve. The number one mistake is introducing sharding before doing the math.
 
 </details>
 
@@ -450,7 +450,7 @@ Most applications can be designed to avoid cross-shard transactions entirely. Ne
 <details>
 <summary><strong>Q13 · Mid</strong> · Do you need to design sharding internals in an interview?</summary>
 
-Usually not. Most modern distributed databases shard for you, so name the key and the resharding plan, for example "DynamoDB with `user_id` as the partition key" or "Vitess on `user_id` with operator-driven online resharding". Mechanics differ: Cassandra uses a partitioner with virtual nodes (a form of consistent hashing), DynamoDB hashes the partition key to internal partitions and splits or merges them as they grow, and MongoDB shards into range-based chunks on the shard key (over the hash space if hashed) with a balancer that splits and migrates them. Vitess and Citus add sharding in front of MySQL and PostgreSQL.
+Usually not. Most modern distributed databases shard for you, so name the key and the resharding plan, for example "DynamoDB with `user_id` as the partition key" or "Vitess on `user_id` with operator-driven online resharding". Mechanics differ: Cassandra uses a partitioner with virtual nodes (a form of consistent hashing), DynamoDB hashes the partition key to internal partitions and splits them as data or traffic grows (it does not merge them back), and MongoDB shards into range-based chunks on the shard key (over the hash space if hashed) with a balancer that splits and migrates them. Vitess and Citus add sharding in front of MySQL and PostgreSQL.
 
 </details>
 

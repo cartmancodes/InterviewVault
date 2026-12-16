@@ -385,7 +385,7 @@ Enormous write volumes, time-series data and append-and-aggregate analytics such
 <details>
 <summary><strong>Q5 · Mid</strong> · A social network has a friends-of-friends feature. Do you reach for a graph database?</summary>
 
-Almost never in interviews. Graph databases sound sophisticated but add operational complexity, and the page notes that even graph-heavy companies model core relationships in SQL (Facebook's social graph in MySQL, LinkedIn and Twitter on SQL for core relationship data). Other databases handle the primary query patterns, so start with relational tables and justify any exception explicitly.
+Almost never in interviews. Graph databases sound sophisticated but add operational complexity, and the page notes that even the largest social network keeps its graph in SQL (Facebook's social graph lives in MySQL behind its TAO cache). Other databases handle the primary query patterns, so start with relational tables and justify any exception explicitly.
 
 </details>
 

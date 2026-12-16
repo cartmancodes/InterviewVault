@@ -387,7 +387,7 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 ### 🧭 When and Where to Cache
 
 <details>
-<summary><strong>Q1 · Mid</strong> · When do you bring up caching in a system design interview?</summary>
+<summary><strong>Q1 · Mid</strong> · You add a cache to your design and the interviewer asks "why do you need it?" How do you justify it?</summary>
 
 Not by reflex. First establish the problem, then quantify it. The page lists four triggers: a **read-heavy workload**, **expensive queries** (such as a 200 ms feed join), **high database CPU** (such as 80% at peak just serving repeated reads) and a **latency requirement** the database cannot meet (sub-10 ms against 30-50 ms queries). Then explain how caching solves that specific number. For scale, a profile read of about 50 ms from Postgres versus about 1 ms from Redis is a 50x gain, because memory avoids the disk access every query pays.
 

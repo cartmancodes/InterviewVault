@@ -562,7 +562,7 @@ Answer the question below to find your gaps.
 <details>
 <summary><strong>Q1 · Mid</strong> · A user table has millions of rows and you look up a profile by email. Why is that slow without an index, and what does an index change?</summary>
 
-Without an index the database does a **sequential scan**: it loads page after page from disk into memory and checks each row, so one lookup can mean millions of slow disk reads. An index is a separate data structure that gives a structured path straight to the pages that hold the target row. A B-tree lookup in PostgreSQL might read only 2-3 pages: root, maybe an internal node, then a leaf. Random access is still slower than sequential even on SSDs, so avoiding scans matters.
+Without an index the database does a **sequential scan**: it loads every page of the table from disk into memory and checks each row, so the cost grows linearly with table size and a big table means a huge number of disk reads for one record. An index is a separate data structure that gives a structured path straight to the pages that hold the target row. A B-tree lookup in PostgreSQL might read only 2-3 pages: root, maybe an internal node, then a leaf. So the index turns "read the whole table" into a handful of reads, which matters even on SSDs.
 
 </details>
 
@@ -613,7 +613,7 @@ In a B-tree database each index is its own separate structure that you can creat
 <details>
 <summary><strong>Q8 · Mid</strong> · When would you choose a hash index over a B-tree?</summary>
 
-Rarely. A hash index is a persistent hashmap with O(1) exact-match lookups, but it cannot do **range queries or sorting**, because similar values are scattered across buckets. It also tends to be larger than a B-tree and shines mainly for in-memory stores (Redis uses hash tables, and MySQL's MEMORY engine defaulted to hash indexes). PostgreSQL supports them but does not default to them, since B-trees handle equality almost as efficiently. Do not over-emphasize hash indexes in an interview.
+Rarely. A hash index is a persistent hashmap with O(1) exact-match lookups, but it cannot do **range queries or sorting**, because similar values are scattered across buckets. It shines mainly for in-memory stores (Redis uses hash tables, and MySQL's MEMORY engine defaulted to hash indexes). PostgreSQL supports them but does not default to them, since B-trees handle equality almost as efficiently. Do not over-emphasize hash indexes in an interview.
 
 </details>
 
@@ -652,7 +652,7 @@ A **composite index** on `(user_id, created_at)`. Two separate indexes force the
 <details>
 <summary><strong>Q13 · Staff</strong> · How do you decide the column order in a composite index?</summary>
 
-The index is usable only for **prefixes** of its column list, so `(user_id, created_at)` helps queries that filter on `user_id` but not queries on `created_at` alone. The common advice is to order from most to least selective, but query patterns can trump that. If you often sort by a column, including it can eliminate an expensive sort even if it is not very selective. Examples from the page: `(customer_id, order_date)` for order history, `(status, priority, created_at)` for event processing and `(user_id, type, timestamp)` for activity feeds.
+The index is usable only for **prefixes** of its column list, so `(user_id, created_at)` helps queries that filter on `user_id` but not queries on `created_at` alone. Order by how the query uses each column: columns compared with **equality** go first, then the **range or sort** column, because once the index hits a range it cannot use the columns after it for seeking. The page quotes the common advice to order from most to least selective, but it adds that query patterns can trump that, and in practice selectivity is only a tie-breaker among the equality columns. If you often sort by a column, putting it last can eliminate an expensive sort even if it is not very selective. Examples from the page: `(customer_id, order_date)` for order history, `(status, priority, created_at)` for event processing and `(user_id, type, timestamp)` for activity feeds.
 
 </details>
 

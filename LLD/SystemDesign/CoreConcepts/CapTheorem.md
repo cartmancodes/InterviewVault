@@ -259,7 +259,7 @@ Options are **distributed transactions** such as two-phase commit across stores 
 <details>
 <summary><strong>Q5 · Senior</strong> · You decide availability matters more. What do you build, and what do users experience?</summary>
 
-Use **read replicas with asynchronous replication**, so reads can be served from any replica even if it lags. Use **Change Data Capture (CDC)** to propagate changes from the primary to replicas, caches and other systems asynchronously, so the primary stays available. Technology examples are Cassandra, DynamoDB in a multi-AZ configuration and Redis clusters. Users may see **stale data** for seconds or minutes, which is eventual consistency. It is the default of most distributed databases, and what you implicitly choose when you favor availability.
+Use **read replicas with asynchronous replication**, so reads can be served from any replica even if it lags. Use **Change Data Capture (CDC)** to propagate changes from the primary to replicas, caches and other systems asynchronously, so the primary stays available. Technology examples are Cassandra, Redis clusters and DynamoDB with its default eventually consistent reads (or global tables replicating across regions). Users may see **stale data** for seconds or minutes, which is eventual consistency. It is the default of most distributed databases, and what you implicitly choose when you favor availability.
 
 </details>
 
@@ -273,7 +273,7 @@ Both, per feature. **Booking a seat** needs strong consistency to prevent double
 <details>
 <summary><strong>Q7 · Staff</strong> · An interviewer asks "is your database CP or AP?" and you are using DynamoDB. How do you answer?</summary>
 
-Say it is a configuration choice, not a fixed label. Most modern distributed databases offer options for both consistency and availability. DynamoDB can be used in **strong consistency mode** for consistency-first paths, or in a **multi-AZ configuration** for availability-first ones. So the real answer ties back to the requirement: per feature, ask whether stale reads would be catastrophic, then choose the setting and say what it costs in latency or staleness.
+Say it is a configuration choice, not a fixed label. Most modern distributed databases offer options for both consistency and availability. DynamoDB reads are **eventually consistent by default**, which favors availability and costs half the read capacity, and you can ask for a **strongly consistent read** per request on the paths that need it. Every DynamoDB table already replicates across three availability zones, so "multi-AZ" is not the availability switch; the read setting is. So the real answer ties back to the requirement: per feature, ask whether stale reads would be catastrophic, then choose the setting and say what it costs in latency or staleness.
 
 </details>
 
@@ -289,14 +289,14 @@ From strictest to most relaxed: **strong** (all reads reflect the latest write, 
 <details>
 <summary><strong>Q9 · Staff</strong> · Users on a social app edit their profile photo and then see the old one after refresh, but strong consistency for everyone is too expensive. What do you do?</summary>
 
-You do not need strong consistency, only **read-your-own-writes**: the author sees their own update immediately while other users may see the old photo for a while (eventual consistency). That keeps the system available and fast for everyone else. A common way to achieve it, though the page does not detail the mechanism, is to serve a user's reads of their own recent changes from a source that already has them. The point of the answer is choosing the weakest model that fixes the visible problem.
+You do not need strong consistency, only **read-your-own-writes**: the author sees their own update immediately while other users may see the old photo for a while (eventual consistency). That keeps the system available and fast for everyone else. The page does not detail the mechanism, but the standard ones are: route a user's reads to the **primary** for a short window after they write (for example, a few seconds tracked in their session), or have the client remember the write's version or timestamp and only accept a replica that has caught up to it. The point of the answer is choosing the weakest model that fixes the visible problem.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · Where in a system design interview do you raise CAP, and how does it shape the rest of the design?</summary>
+<summary><strong>Q10 · Staff</strong> · Partitions are rare. If the network is healthy almost all the time, does the consistency trade-off still matter day to day?</summary>
 
-When you discuss **non-functional requirements**, after aligning on features. Ask "does this system prioritize consistency or availability?" It should be one of the first things you settle, because it cascades into architecture and technology selection. Consistency-first leans on transactions, a single source of truth and databases such as Postgres or Spanner. Availability-first leans on replicas, CDC and stores such as Cassandra. State the choice per feature, justify it by the cost of a stale read, then move on.
+Yes. CAP only describes behavior during a partition, but even with a healthy network, a consistent read or write has to wait for replicas to agree, which is the **higher latency** the page attributes to consistency-first designs. So the everyday trade-off is **latency versus consistency**, often called PACELC (a well-established extension, not covered on the page). Synchronous replication or quorum reads give fresh data but slower requests, while asynchronous replicas answer fast but may be stale. Make that choice per feature too: pay the latency on booking and payment paths, and take fast, possibly stale reads for browsing and feeds.
 
 </details>
 
