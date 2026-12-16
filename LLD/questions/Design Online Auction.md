@@ -573,7 +573,7 @@ Start with a Postgres transaction using `SELECT ... FOR UPDATE` on the auction r
 <details>
 <summary><strong>Q5 · Senior</strong> · What must the arbitration check beyond "higher than the current price"?</summary>
 
-It must check the auction is still open against the **server** clock (`now >= end_time` returns CLOSED), and enforce a **minimum bid increment**. Without an increment, bidders can grind the price up by one cent at a time. The page suggests a tiered table, for example +$1 under $100 and +$5 between $100 and $500, so the check becomes `new_bid >= current_price + min_increment(current_price)`. It must live inside the same atomic operation as the price comparison, since checking before the lock leaves a time-of-check to time-of-use gap.
+It must check the auction is still open against the **server** clock (`now >= end_time` returns CLOSED), and enforce a **minimum bid increment**. Without an increment, bidders can grind the price up by one cent at a time. Use a tiered table, for example +$1 under $100 and +$5 between $100 and $500, so the check becomes `new_bid >= current_price + min_increment(current_price)`. It must live inside the same atomic operation as the price comparison, since checking before the lock leaves a time-of-check to time-of-use gap.
 
 </details>
 
@@ -603,7 +603,7 @@ Polling means 100,000 GETs per second for one auction. Instead, viewers hold Web
 <details>
 <summary><strong>Q9 · Senior</strong> · Why shard fanout by <code>auctionId</code> instead of <code>userId</code>?</summary>
 
-Every viewer of an auction needs the same event. Sharded by user, one accepted bid would have to reach potentially thousands of shards, which is O(viewers) publishes and catastrophic write amplification at 100,000 viewers. Sharded by auction, a single Kafka message drives a local fan-out on a small number of nodes, which is O(1) publishes per accepted bid. The cost of the sharding is that one very hot auction concentrates its connections on a few nodes (the page uses two or three for redundancy), which a modern server handles for a few hundred-byte payloads.
+Every viewer of an auction needs the same event. Sharded by user, one accepted bid would have to reach potentially thousands of shards, which is O(viewers) publishes and catastrophic write amplification at 100,000 viewers. Sharded by auction, a single Kafka message drives a local fan-out on a small number of nodes, which is O(1) publishes per accepted bid. The cost of the sharding is that one very hot auction concentrates its connections on a few nodes (for example two or three for redundancy), which a modern server handles for a few hundred-byte payloads.
 
 </details>
 
@@ -633,14 +633,14 @@ A single cron machine is a single point of failure: if it is down at the close t
 <details>
 <summary><strong>Q13 · Staff</strong> · Redis accepts a bid and then fails over. Can an acknowledged bid be lost?</summary>
 
-Lua is atomic on one primary, but replication is asynchronous, so a bid accepted just before failover can be invisible to the new primary. That is why the Bid Service writes `BidAccepted` to **Kafka with `acks=all`** (replication factor 3) before acknowledging the client. The ordering is Redis Lua arbitrates, Kafka publish, then client ACK. Redis is a cache of state derived from Kafka, which is the log, and Postgres is the queryable projection. After failover, replay Kafka (or a snapshot plus a tail) to rebuild state. Redis AOF with `everysec` and a replica in another zone limits loss further, but Kafka is the real guarantee. Two more cases matter. If Lua accepts but the Kafka publish fails, never ACK: retry the publish with the same bid ID, or undo the Redis price with a compare-and-set that reverts only if this bid is still the highest (the page leaves this step unspecified). And after a failover, the new primary must finish replaying Kafka before it accepts bids, or it could accept a bid below one already acknowledged.
+Lua is atomic on one primary, but replication is asynchronous, so a bid accepted just before failover can be invisible to the new primary. That is why the Bid Service writes `BidAccepted` to **Kafka with `acks=all`** (replication factor 3) before acknowledging the client. The ordering is Redis Lua arbitrates, Kafka publish, then client ACK. Redis is a cache of state derived from Kafka, which is the log, and Postgres is the queryable projection. After failover, replay Kafka (or a snapshot plus a tail) to rebuild state. Redis AOF with `everysec` and a replica in another zone limits loss further, but Kafka is the real guarantee. Two more cases matter. If Lua accepts but the Kafka publish fails, never ACK: retry the publish with the same bid ID, or undo the Redis price with a compare-and-set that reverts only if this bid is still the highest. And after a failover, the new primary must finish replaying Kafka before it accepts bids, or it could accept a bid below one already acknowledged.
 
 </details>
 
 <details>
 <summary><strong>Q14 · Staff</strong> · A celebrity auction draws global bidders and outgrows one Redis shard. How do you scale it?</summary>
 
-Keep the **single-writer invariant** per auction, because it is what makes bid ordering tractable. Pin the auction to a **home region** where its Bid Service leader and primary Redis shard live, so distant bidders pay about 100 to 150 ms extra but ordering stays simple. Serve viewers regionally: regional Fanout clusters consume the auction's Kafka stream through geo-replication (MirrorMaker or equivalent) and push to local WebSockets. When bid volume exceeds one shard (the page cites about 100K ops per second), add a **two-level filter**: many Redis instances, each owning a range of bidder IDs, reject obviously low bids locally, and a single coordinator linearizes the survivors, so most low bids never contend on it. Kafka-to-Postgres reconciliation continues, with a dead-letter queue for events that fail to project.
+Keep the **single-writer invariant** per auction, because it is what makes bid ordering tractable. Pin the auction to a **home region** where its Bid Service leader and primary Redis shard live, so distant bidders pay about 100 to 150 ms extra but ordering stays simple. Serve viewers regionally: regional Fanout clusters consume the auction's Kafka stream through geo-replication (MirrorMaker or equivalent) and push to local WebSockets. When bid volume exceeds one shard (roughly 100K ops per second), add a **two-level filter**: many Redis instances, each owning a range of bidder IDs, reject obviously low bids locally, and a single coordinator linearizes the survivors, so most low bids never contend on it. Kafka-to-Postgres reconciliation continues, with a dead-letter queue for events that fail to project.
 
 </details>
 

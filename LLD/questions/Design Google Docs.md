@@ -612,7 +612,7 @@ A tuned Linux box can hold roughly 500K-1M idle WebSockets, but active editing i
 <details>
 <summary><strong>Q11 · Senior</strong> · How do you guarantee no acknowledged keystroke is lost, and how do you keep recovery fast?</summary>
 
-Persist every committed op to a replicated log keyed by `(doc_id, revision)` and make it **durable before the ack**. Options include a sharded MySQL table or Bigtable with single-row commits (fsync on commit), or Kafka partitioned by `doc_id`, where durability comes from `acks=all` replication rather than a per-message fsync. Take periodic snapshots to blob storage every N ops or M minutes, so a load reads the latest snapshot plus later ops. The snapshot interval is the lever for failover recovery time, and the page says production targets are about 100-500 operations for interactive docs. Collapse consecutive inserts at the same cursor into one op, which cuts log entries by 90%+ for normal prose.
+Persist every committed op to a replicated log keyed by `(doc_id, revision)` and make it **durable before the ack**. Options include a sharded MySQL table or Bigtable with single-row commits (fsync on commit), or Kafka partitioned by `doc_id`, where durability comes from `acks=all` replication rather than a per-message fsync. Take periodic snapshots to blob storage every N ops or M minutes, so a load reads the latest snapshot plus later ops. The snapshot interval is the lever for failover recovery time, and production targets are typically about 100-500 operations for interactive docs. Collapse consecutive inserts at the same cursor into one op, which cuts log entries by 90%+ for normal prose.
 
 </details>
 

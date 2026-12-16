@@ -1108,7 +1108,7 @@ Only the keys between the new server's position and its predecessor move, and th
 <details>
 <summary><strong>Q4 · Mid</strong> · What happens to the data when a server is removed?</summary>
 
-Only that server's keys move, and they all go to the **next server clockwise**, again about 1/N of the data. That points at the weakness of a plain ring: one neighbor absorbs the whole load. In the page's example, removing DB2 leaves DB3 with 50% of the load while the others hold 25% each, a 2x imbalance. Virtual nodes fix this.
+Only that server's keys move, and they all go to the **next server clockwise**, again about 1/N of the data. That points at the weakness of a plain ring: one neighbor absorbs the whole load. For example, with four equal databases, removing DB2 leaves DB3 with 50% of the load while the others hold 25% each, a 2x imbalance. Virtual nodes fix this.
 
 </details>
 
@@ -1122,14 +1122,14 @@ With one position per server, positions can be uneven, and a failure dumps every
 <details>
 <summary><strong>Q6 · Senior</strong> · How would you implement the ring lookup efficiently?</summary>
 
-Hash each server's virtual-node names (`"node-0"`, `"node-1"`, and so on) and keep the positions in a **sorted array** mapped to their servers. To route a key, hash it and **binary search** for the first position greater than the hash. Use modulo the array length to wrap to the start. That is O(log N) per lookup, as in the page's Ketama sketch (MD5 hash, 150 replicas per node). Adds and removes only touch that node's entries, which is why the ring is cheap to maintain.
+Hash each server's virtual-node names (`"node-0"`, `"node-1"`, and so on) and keep the positions in a **sorted array** mapped to their servers. To route a key, hash it and **binary search** for the first position greater than the hash. Use modulo the array length to wrap to the start. That is O(log N) per lookup, as in a Ketama-style ring (MD5 hash, 150 replicas per node). Adds and removes only touch that node's entries, which is why the ring is cheap to maintain.
 
 </details>
 
 <details>
 <summary><strong>Q7 · Senior</strong> · Your cluster has machines of different sizes. How does the ring handle that?</summary>
 
-Give bigger machines more **virtual nodes**. Each virtual node owns a share of the ring, so a server with twice the vnodes takes roughly twice the keys. The page notes that different servers can have different vnode counts. The trade-off is that the vnode counts become configuration you must tune and keep in sync, and a very large machine failing moves more data in one go.
+Give bigger machines more **virtual nodes**. Each virtual node owns a share of the ring, so a server with twice the vnodes takes roughly twice the keys. Different servers can have different vnode counts. The trade-off is that the vnode counts become configuration you must tune and keep in sync, and a very large machine failing moves more data in one go.
 
 </details>
 
@@ -1145,7 +1145,7 @@ Only the keys on that node are affected, about 1/N of the keyspace. They now map
 <details>
 <summary><strong>Q9 · Staff</strong> · The analogy makes adding a node look free. What does rebalancing really cost?</summary>
 
-Only about 1/N of keys move, but for a database the data must be physically streamed to the new node, using network bandwidth and time while the cluster serves traffic. In the page's Cassandra example (3 nodes with 256 tokens each), a fourth node takes about a quarter of each existing node's ranges, roughly 25% of the data in total, streamed from all three nodes at once. For a cache nothing needs moving: the moved keys just miss and refill. Throttle streaming so it does not starve live requests, and add nodes before they are urgently needed.
+Only about 1/N of keys move, but for a database the data must be physically streamed to the new node, using network bandwidth and time while the cluster serves traffic. For example, with 3 Cassandra nodes of 256 tokens each, a fourth node takes about a quarter of each existing node's ranges, roughly 25% of the data in total, streamed from all three nodes at once. For a cache nothing needs moving: the moved keys just miss and refill. Throttle streaming so it does not starve live requests, and add nodes before they are urgently needed.
 
 </details>
 

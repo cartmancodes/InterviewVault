@@ -464,7 +464,7 @@ Heartbeats detect the dead connection. The server then removes that user from ev
 <details>
 <summary><strong>Q7 · Staff</strong> · A few symbols produce a flood of price updates and overwhelm clients. What would you do?</summary>
 
-The page lists this as an open deep dive, so there is no single right answer. A reasonable approach is to **throttle or coalesce** updates per symbol before fan-out, so a client gets the latest price at a bounded rate instead of every tick. The trade-off is freshness against client and bandwidth load. Say that out loud, and confirm with the interviewer what update rate users really need.
+There is no single right answer here. A reasonable approach is to **throttle or coalesce** updates per symbol before fan-out, so a client gets the latest price at a bounded rate instead of every tick. The trade-off is freshness against client and bandwidth load. Say that out loud, and confirm with the interviewer what update rate users really need.
 
 </details>
 

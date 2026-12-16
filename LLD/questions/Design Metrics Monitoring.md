@@ -520,7 +520,7 @@ An **inverted index** maps each label-value pair to a posting list of series IDs
 <details>
 <summary><strong>Q7 · Staff</strong> · An agent restarts and replays points from 20 minutes ago. What should the pipeline do?</summary>
 
-The head block should accept out-of-order points within a configurable window (the page's example is 10 minutes behind wall clock). Older points are either rejected with a **counter incremented** so the loss is observable, or sent to a backfill path that writes directly to the appropriate sealed chunk. Silently dropping them is the wrong answer because it corrupts rate calculations and alert evaluation. This is the trade-off between a simple, fast hot head and correctness for late data.
+The head block should accept out-of-order points within a configurable window (for example 10 minutes behind wall clock). Older points are either rejected with a **counter incremented** so the loss is observable, or sent to a backfill path that writes directly to the appropriate sealed chunk. Silently dropping them is the wrong answer because it corrupts rate calculations and alert evaluation. This is the trade-off between a simple, fast hot head and correctness for late data.
 
 </details>
 

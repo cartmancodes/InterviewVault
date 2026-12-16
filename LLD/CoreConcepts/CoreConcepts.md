@@ -1182,7 +1182,7 @@ graph TB
 <details>
 <summary><strong>Q1 · Mid</strong> · How do you choose between REST, GraphQL and gRPC?</summary>
 
-**REST** is the default (the page says about 90% of interviews): well understood and works everywhere. Pick **GraphQL** when several client types, such as a mobile app and a web dashboard, need different fields and over-fetching or under-fetching is a pain. Pick **gRPC** for internal service-to-service calls where performance matters. It is binary over HTTP/2 and has limited browser support, so avoid it for public APIs. Do not spend long here. Sketch 4-5 endpoints in a couple of minutes and move on.
+**REST** is the default (it fits roughly 90% of interviews): well understood and works everywhere. Pick **GraphQL** when several client types, such as a mobile app and a web dashboard, need different fields and over-fetching or under-fetching is a pain. Pick **gRPC** for internal service-to-service calls where performance matters. It is binary over HTTP/2 and has limited browser support, so avoid it for public APIs. Do not spend long here. Sketch 4-5 endpoints in a couple of minutes and move on.
 
 </details>
 
@@ -1210,7 +1210,7 @@ Add one on the columns your frequent queries filter on, for example the email co
 <details>
 <summary><strong>Q5 · Senior</strong> · Relational or NoSQL for an orders system versus a high-write activity feed? Defend the split.</summary>
 
-**Relational** (PostgreSQL, MySQL) suits orders, accounts and financial data: structured relationships, joins and ACID transactions with strong consistency. **NoSQL** (DynamoDB, MongoDB) suits rapidly changing data, high write throughput and massive scale, with a flexible schema and horizontal scaling, but no complex joins and usually eventual consistency. The mixed answer is fine, and the page does the same for an e-commerce system. The trade-off for NoSQL is that you must design around your queries up front.
+**Relational** (PostgreSQL, MySQL) suits orders, accounts and financial data: structured relationships, joins and ACID transactions with strong consistency. **NoSQL** (DynamoDB, MongoDB) suits rapidly changing data, high write throughput and massive scale, with a flexible schema and horizontal scaling, but no complex joins and usually eventual consistency. A mixed answer is fine, and common for an e-commerce system. The trade-off for NoSQL is that you must design around your queries up front.
 
 </details>
 
@@ -1219,7 +1219,7 @@ Add one on the columns your frequent queries filter on, for example the email co
 <details>
 <summary><strong>Q6 · Senior</strong> · Walk me through cache-aside and say what the speedup is.</summary>
 
-Read: check Redis, on a hit return it, on a miss query the database, store the result with a TTL, then return it. Write: update the database, then delete the cache key. A Redis hit is about 1ms and a database query about 20-50ms, so 20-50x faster. The risks are stale data between the write and the delete or expiry, and a stampede when a hot key expires. Mention the TTL as a backstop for staleness.
+Read: check Redis, on a hit return it, on a miss query the database, store the result with a TTL, then return it. Write: update the database, then delete the cache key. A Redis hit is about 0.5-1ms including the network. A simple indexed read is roughly 1-5ms, so the big latency win is on expensive queries (joins and aggregations of tens of milliseconds or more), and the other win is taking read load off the database. The risks are stale data between the write and the delete or expiry, and a stampede when a hot key expires. Mention the TTL as a backstop for staleness.
 
 </details>
 
@@ -1233,7 +1233,7 @@ Three challenges: **invalidation** (keeping data fresh, with immediate invalidat
 <details>
 <summary><strong>Q8 · Senior</strong> · When should you shard? What do candidates get wrong?</summary>
 
-Consider sharding when you hit a limit: storage beyond a few TB, writes above about 10K TPS, or reads that replicas can no longer absorb. The biggest mistake is **sharding too early**. A well-tuned single database with read replicas goes much further than most candidates think, so first optimize queries, add indexes, add replicas and add caching. Sharding adds cost: cross-shard queries and transactions get hard and resharding is painful. Justify why one database will not work before you shard.
+Consider sharding when you hit a limit: storage beyond a few TB, writes sustained above roughly 10K TPS (the point to start checking, since one tuned node takes roughly 10-20K simple writes per second depending on hardware and query shape), or reads that replicas can no longer absorb. The biggest mistake is **sharding too early**. A well-tuned single database with read replicas goes much further than most candidates think, so first optimize queries, add indexes, add replicas and add caching. Sharding adds cost: cross-shard queries and transactions get hard and resharding is painful. Justify why one database will not work before you shard.
 
 </details>
 
@@ -1282,7 +1282,7 @@ Mix models per component. **Product catalog** and **reviews** can be eventually 
 </details>
 
 <details>
-<summary><strong>Q15 · Staff</strong> · The page labels MongoDB as CP and Cassandra and DynamoDB as AP. How far can you trust those labels?</summary>
+<summary><strong>Q15 · Staff</strong> · MongoDB is often labeled CP, and Cassandra and DynamoDB AP. How far can you trust those labels?</summary>
 
 Treat them as simplified starting points. CAP only describes behavior **during a partition**, and many databases are tunable. Cassandra lets you pick a consistency level per request, and DynamoDB offers strongly consistent reads as an option, so one system can lean either way depending on configuration. Some labels are generous: Redis with Sentinel replicates asynchronously, so a failover can lose acknowledged writes, which is not CP behavior. So in an interview, state the behavior you need ("reads of inventory must be strongly consistent") and then name how the chosen database provides it, rather than reciting a label.
 
@@ -1291,7 +1291,7 @@ Treat them as simplified starting points. CAP only describes behavior **during a
 <details>
 <summary><strong>Q16 · Mid</strong> · You expect 50,000 requests per second and one server handles about 5,000. How many servers?</summary>
 
-50,000 ÷ 5,000 gives 10 servers at exactly full load. That leaves no room, so add headroom for spikes and failures: the page deploys 15 servers, which is 50% headroom. Then monitor CPU, memory, latency and error rates. Do this math when a decision depends on it, such as an interviewer asking "how many servers do we need", not at the start.
+50,000 ÷ 5,000 gives 10 servers at exactly full load. That leaves no room, so add headroom for spikes and failures: deploying 15 servers gives 50% headroom. Then monitor CPU, memory, latency and error rates. Do this math when a decision depends on it, such as an interviewer asking "how many servers do we need", not at the start.
 
 </details>
 

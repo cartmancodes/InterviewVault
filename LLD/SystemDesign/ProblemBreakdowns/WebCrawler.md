@@ -445,7 +445,7 @@ The input is seed URLs and the output is extracted text, for example to train an
 <details>
 <summary><strong>Q2 · Mid</strong> · What are the core non-functional requirements, and what scale do you assume?</summary>
 
-Fault tolerance (resume without losing progress), politeness (obey `robots.txt` and do not overload sites), efficiency (crawl in under 5 days) and scalability (10B pages). The page assumes 10B pages at about 2MB each as a worst-case planning figure for bandwidth. The HTML alone is typically much smaller, at about 30KB.
+Fault tolerance (resume without losing progress), politeness (obey `robots.txt` and do not overload sites), efficiency (crawl in under 5 days) and scalability (10B pages). Assume 10B pages at about 2MB each as a worst-case planning figure for bandwidth. The HTML alone is typically much smaller, at about 30KB.
 
 </details>
 
@@ -514,7 +514,7 @@ At thousands of requests a second across millions of domains, each new domain ne
 <details>
 <summary><strong>Q11 · Senior</strong> · How do you avoid crawling the same content twice?</summary>
 
-Two layers. URL-level dedup checks the Metadata DB before enqueueing a URL. Content-level dedup hashes the page and checks an indexed hash column, which catches different URLs serving identical content such as `http://example.com` and `http://www.example.com`. A Bloom filter, for example Redis with RedisBloom, is an alternative with no false negatives but some false positives, meaning some pages are wrongly skipped. The page considers the indexed hash simpler and more practical.
+Two layers. URL-level dedup checks the Metadata DB before enqueueing a URL. Content-level dedup hashes the page and checks an indexed hash column, which catches different URLs serving identical content such as `http://example.com` and `http://www.example.com`. A Bloom filter, for example Redis with RedisBloom, is an alternative with no false negatives but some false positives, meaning some pages are wrongly skipped. The indexed hash is simpler and more practical.
 
 </details>
 

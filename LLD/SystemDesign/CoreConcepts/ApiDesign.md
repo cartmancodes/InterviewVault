@@ -465,7 +465,7 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 <details>
 <summary><strong>Q1 · Mid</strong> · You are asked to design the APIs for a Ticketmaster-style system. Which protocol do you pick, and why?</summary>
 
-Default to **REST**. It is well understood, has great tooling, maps naturally to CRUD and HTTP semantics, and covers roughly 90% of use cases. Reach for **GraphQL** only if the interviewer signals over-fetching or under-fetching problems. Reach for **RPC** (gRPC) for internal service-to-service calls where performance matters. The page's advice is to say "I'll use REST APIs" and move on, because the API step is only about 5 minutes.
+Default to **REST**. It is well understood, has great tooling, maps naturally to CRUD and HTTP semantics, and covers roughly 90% of use cases. Reach for **GraphQL** only if the interviewer signals over-fetching or under-fetching problems. Reach for **RPC** (gRPC) for internal service-to-service calls where performance matters. In an interview, say "I'll use REST APIs" and move on, because the API step is only about 5 minutes.
 
 </details>
 
@@ -509,7 +509,7 @@ Use a **path parameter** when the value is required to identify the resource, su
 <details>
 <summary><strong>Q7 · Senior</strong> · A user taps "book" and the network drops before the response arrives. The client retries. How do you avoid a duplicate booking?</summary>
 
-`POST` is neither safe nor **idempotent**, so a retry can create a second booking. That is exactly why idempotency matters when networks fail. `GET`, `PUT` and `DELETE` are idempotent, so retrying them is safe. For the POST, a well-established fix is to have the client send a unique idempotency key that the server stores, so a repeated request returns the original booking instead of creating a new one. The page itself only states the problem, so present the key as the standard remedy.
+`POST` is neither safe nor **idempotent**, so a retry can create a second booking. That is exactly why idempotency matters when networks fail. `GET`, `PUT` and `DELETE` are idempotent, so retrying them is safe. For the POST, a well-established fix is to have the client send a unique idempotency key that the server stores, so a repeated request returns the original booking instead of creating a new one.
 
 </details>
 
@@ -532,7 +532,7 @@ Use a **path parameter** when the value is required to identify the resource, su
 <details>
 <summary><strong>Q10 · Staff</strong> · You expose a public API that third parties use. How do you evolve it without breaking existing clients?</summary>
 
-Version it, because you cannot control when clients update their code. **URL versioning** (`/v1/events`, `/v2/events`) is explicit, easy to understand and lets you route each version to its own code path. **Header versioning** (`Accept-Version: v2`) keeps URLs clean and fits HTTP standards, but it is less visible and harder to test in a browser. The safe interview default is URL versioning. Keep older versions running while clients migrate. The page notes versioning is often skipped in interview designs, but it matters in practice.
+Version it, because you cannot control when clients update their code. **URL versioning** (`/v1/events`, `/v2/events`) is explicit, easy to understand and lets you route each version to its own code path. **Header versioning** (`Accept-Version: v2`) keeps URLs clean and fits HTTP standards, but it is less visible and harder to test in a browser. The safe interview default is URL versioning. Keep older versions running while clients migrate. Versioning is often skipped in interview designs, but it matters in practice.
 
 </details>
 
@@ -548,14 +548,14 @@ Use **API keys** for server-to-server calls and for third-party developers who n
 <details>
 <summary><strong>Q12 · Staff</strong> · Walk me through how a JWT is validated at the API gateway, and what is the downside of this stateless design?</summary>
 
-The gateway checks the token's **signature** with the verification key and reads the `user_id`, role and `exp` straight from the token, with no database lookup. It forwards the request with the user context, and the booking service then authorizes the action (for example, owns this booking or is admin). Any service holding the key can validate tokens independently, which suits distributed systems. The downside is that the server keeps no session state, so a token stays valid until it expires. Revoking one early needs extra machinery such as short lifetimes or a deny list, which is a well-established point rather than one made by the page. The page's alternative is to store the session in a database.
+The gateway checks the token's **signature** with the verification key and reads the `user_id`, role and `exp` straight from the token, with no database lookup. It forwards the request with the user context, and the booking service then authorizes the action (for example, owns this booking or is admin). Any service holding the key can validate tokens independently, which suits distributed systems. The downside is that the server keeps no session state, so a token stays valid until it expires. Revoking one early needs extra machinery such as short lifetimes or a deny list. The alternative is to store the session in a database.
 
 </details>
 
 <details>
 <summary><strong>Q13 · Staff</strong> · How do you protect the API from abuse, and where do you enforce it?</summary>
 
-Apply **rate limiting** and return `429 Too Many Requests` when a client exceeds its limit. Typical strategies are per-user limits (1000 requests per hour), per-IP limits for unauthenticated traffic (100 requests per hour) and endpoint-specific limits (10 booking attempts per minute to stop scalping). You normally enforce it at the **API gateway** or in application middleware. With many gateway instances, the counters must be shared (commonly in Redis) or each instance only sees part of a client's traffic and the limit leaks, which is a well-established point the page leaves to its Rate Limiter breakdown. In an interview a single sentence is usually enough, and you only design the algorithm if asked.
+Apply **rate limiting** and return `429 Too Many Requests` when a client exceeds its limit. Typical strategies are per-user limits (1000 requests per hour), per-IP limits for unauthenticated traffic (100 requests per hour) and endpoint-specific limits (10 booking attempts per minute to stop scalping). You normally enforce it at the **API gateway** or in application middleware. With many gateway instances, the counters must be shared (commonly in Redis) or each instance only sees part of a client's traffic and the limit leaks. In an interview a single sentence is usually enough, and you only design the algorithm if asked.
 
 </details>
 

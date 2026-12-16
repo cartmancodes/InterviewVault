@@ -442,7 +442,7 @@ That is **exact KNN**, effectively `O(n)`. For a million vectors of 1536 dimensi
 <details>
 <summary><strong>Q4 · Senior</strong> · Estimate the memory needed for 100 million 1536-dimension vectors. What does it imply?</summary>
 
-float32 uses 4 bytes per dimension, so one vector is about 6 KB. 100 million vectors is therefore roughly 600 GB of raw vectors. HNSW adds graph edges on top, a fixed number of neighbor IDs per vector (a few hundred bytes with typical settings), so at 1536 dimensions the total stays in the 600 to 700 GB range. The edge overhead is relatively much larger for low-dimension vectors. Either way that is far beyond a simple extension on one node and is around the point where the page suggests considering a purpose-built vector database. Options to reduce it include lower-dimension embeddings (128 can be plenty for some applications), and partitioned or distributed indexes.
+float32 uses 4 bytes per dimension, so one vector is about 6 KB. 100 million vectors is therefore roughly 600 GB of raw vectors. HNSW adds graph edges on top, a fixed number of neighbor IDs per vector (a few hundred bytes with typical settings), so at 1536 dimensions the total stays in the 600 to 700 GB range. The edge overhead is relatively much larger for low-dimension vectors. Either way that is far beyond a simple extension on one node and is around the point to consider a purpose-built vector database. Options to reduce it include lower-dimension embeddings (128 can be plenty for some applications), and partitioned or distributed indexes.
 
 </details>
 

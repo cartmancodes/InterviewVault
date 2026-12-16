@@ -236,7 +236,7 @@ Because **partition tolerance** is a must in any distributed system: network fai
 <details>
 <summary><strong>Q2 · Mid</strong> · Is "consistency" in CAP the same as the consistency in ACID?</summary>
 
-No, they are different. **CAP consistency** is about all nodes agreeing on the latest value, so a read after a write returns that write from any node. ACID consistency is about a transaction moving the database from one valid state to another. The page calls the naming confusing, so say which one you mean when you use the word.
+No, they are different. **CAP consistency** is about all nodes agreeing on the latest value, so a read after a write returns that write from any node. ACID consistency is about a transaction moving the database from one valid state to another. The naming is confusing, so say which one you mean when you use the word.
 
 </details>
 
@@ -289,14 +289,14 @@ From strictest to most relaxed: **strong** (all reads reflect the latest write, 
 <details>
 <summary><strong>Q9 · Staff</strong> · Users on a social app edit their profile photo and then see the old one after refresh, but strong consistency for everyone is too expensive. What do you do?</summary>
 
-You do not need strong consistency, only **read-your-own-writes**: the author sees their own update immediately while other users may see the old photo for a while (eventual consistency). That keeps the system available and fast for everyone else. The page does not detail the mechanism, but the standard ones are: route a user's reads to the **primary** for a short window after they write (for example, a few seconds tracked in their session), or have the client remember the write's version or timestamp and only accept a replica that has caught up to it. The point of the answer is choosing the weakest model that fixes the visible problem.
+You do not need strong consistency, only **read-your-own-writes**: the author sees their own update immediately while other users may see the old photo for a while (eventual consistency). That keeps the system available and fast for everyone else. The standard mechanisms are: route a user's reads to the **primary** for a short window after they write (for example, a few seconds tracked in their session), or have the client remember the write's version or timestamp and only accept a replica that has caught up to it. The point of the answer is choosing the weakest model that fixes the visible problem.
 
 </details>
 
 <details>
 <summary><strong>Q10 · Staff</strong> · Partitions are rare. If the network is healthy almost all the time, does the consistency trade-off still matter day to day?</summary>
 
-Yes. CAP only describes behavior during a partition, but even with a healthy network, a consistent read or write has to wait for replicas to agree, which is the **higher latency** the page attributes to consistency-first designs. So the everyday trade-off is **latency versus consistency**, often called PACELC (a well-established extension, not covered on the page). Synchronous replication or quorum reads give fresh data but slower requests, while asynchronous replicas answer fast but may be stale. Make that choice per feature too: pay the latency on booking and payment paths, and take fast, possibly stale reads for browsing and feeds.
+Yes. CAP only describes behavior during a partition, but even with a healthy network, a consistent read or write has to wait for replicas to agree, which is the **higher latency** of consistency-first designs. So the everyday trade-off is **latency versus consistency**, often called PACELC (a well-established extension of CAP). Synchronous replication or quorum reads give fresh data but slower requests, while asynchronous replicas answer fast but may be stale. Make that choice per feature too: pay the latency on booking and payment paths, and take fast, possibly stale reads for browsing and feeds.
 
 </details>
 

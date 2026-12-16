@@ -237,3 +237,10 @@ No bank answer now repeats any of these claims. I grepped the banks for 987654, 
 None of these errors is repeated in any bank answer after my fixes.
 
 ## Task 15
+
+## Final review
+
+- `LLD/SystemDesign/ProblemBreakdowns/Bitly.md:269` (breakdown, not the answers page): "apply a reversible transformation (like XOR with a secret key)" to hide sequential codes. XOR flips the same bits every time, so neighbouring counters still give neighbouring codes. **(fixed)**: the body now recommends a keyed bijective shuffle such as a small Feistel cipher and says why plain XOR is not enough. The answers-page claim at `Design Bitly.md:203` is still open.
+- `LLD/CoreConcepts/Sharding.md:762`: "Database auto-splits hot shards (MongoDB, Vitess)". MongoDB splits chunks automatically, but Vitess resharding is operator-driven, as the page's own table at :1013 says.
+- `LLD/questions/Design Ticketmaster.md:556`: "slight intentional overselling is standard practice" for general admission. This is not well established for concerts, because GA capacity is usually a licensed safety limit. At most some promoters model a no-show buffer within venue limits.
+- `LLD/SystemDesign/CoreConcepts/NumbersToKnow.md:178` and Key Takeaways `:222`: the 100k × 100k leaderboard "fits in ~400GB" in one cache, with no sharding. 400 GB is the raw entry size only. Redis sorted-set entries carry roughly 2–3x skiplist and dict overhead, and one single-threaded Redis near 1 TB is not a recommended setup, so in practice you shard by competition.

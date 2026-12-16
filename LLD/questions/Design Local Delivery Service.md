@@ -546,7 +546,7 @@ Use an optimistic conditional decrement: `UPDATE inventory SET available = avail
 <details>
 <summary><strong>Q9 · Senior</strong> · How does the soft reserve and hard commit pattern work, and what does it buy you?</summary>
 
-At checkout initiation the service soft-reserves by incrementing a `reserved` counter, with a TTL (10 minutes in the page), without touching `available`. The reserve must itself be a conditional update that succeeds only if `available - reserved` still covers the quantity, or reservations could exceed stock. On payment success it hard-commits: decrement `available`, increment `sold`, delete the reservation. On failure, timeout or TTL expiry the reservation is released by a background job. This avoids holding a DB lock during a slow external payment call while still preventing double-sells, and abandoned carts return stock automatically. It extends the basic single-transaction decrement for when a slow payment step sits between checkout and commit, which the page otherwise treats as out of scope.
+At checkout initiation the service soft-reserves by incrementing a `reserved` counter, with a TTL (for example 10 minutes), without touching `available`. The reserve must itself be a conditional update that succeeds only if `available - reserved` still covers the quantity, or reservations could exceed stock. On payment success it hard-commits: decrement `available`, increment `sold`, delete the reservation. On failure, timeout or TTL expiry the reservation is released by a background job. This avoids holding a DB lock during a slow external payment call while still preventing double-sells, and abandoned carts return stock automatically. It extends the basic single-transaction decrement for when a slow payment step sits between checkout and commit, which is otherwise out of scope.
 
 </details>
 
@@ -569,7 +569,7 @@ Browse and checkout are **two consistency tiers over one inventory number**. A s
 <details>
 <summary><strong>Q12 · Staff</strong> · The single Postgres primary becomes the write bottleneck. How do you shard?</summary>
 
-Shard by **geography**, for example by H3 resolution-4 cell or the first three digits of the zip code, giving dozens to hundreds of shards. A user in Los Angeles never orders from a DC in Boston, so there is no cross-shard transaction in the common case. Catalog stays globally replicated since it is small and read-heavy, while inventory and orders follow the shard key. Route order writes by resolving the DC's region first. For the rare order that spans regions near a boundary, reject multi-DC fulfillment (or use two-phase commit), and the page's recommendation is to design away from cross-shard orders instead of building 2PC for a fraction of a percent of traffic.
+Shard by **geography**, for example by H3 resolution-4 cell or the first three digits of the zip code, giving dozens to hundreds of shards. A user in Los Angeles never orders from a DC in Boston, so there is no cross-shard transaction in the common case. Catalog stays globally replicated since it is small and read-heavy, while inventory and orders follow the shard key. Route order writes by resolving the DC's region first. For the rare order that spans regions near a boundary, reject multi-DC fulfillment (or use two-phase commit), and the better recommendation is to design away from cross-shard orders instead of building 2PC for a fraction of a percent of traffic.
 
 </details>
 

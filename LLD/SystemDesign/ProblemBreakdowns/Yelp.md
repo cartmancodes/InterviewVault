@@ -590,14 +590,14 @@ Search by name, location (lat/long) and category, view a business with its revie
 <details>
 <summary><strong>Q2 · Mid</strong> · Why is the Review Service separate from the Business Service, and does it need its own database?</summary>
 
-Separate services make sense when functionality is closely related and when read and write patterns differ. Users search and view constantly but rarely review, so they scale independently. A separate database is optional. The page says many systems share a database, so it is a "maybe", not a rule. State the trade-off either way.
+Separate services make sense when functionality is closely related and when read and write patterns differ. Users search and view constantly but rarely review, so they scale independently. A separate database is optional. Many systems share a database, so it is a "maybe", not a rule. State the trade-off either way.
 
 </details>
 
 <details>
 <summary><strong>Q3 · Mid</strong> · How would you size the data, and does it need a distributed store?</summary>
 
-10M businesses at about 1KB each is about 10GB. With 100 reviews each at 1KB, reviews are about 1TB. That is small enough for a single Postgres setup with extensions, so heavy sharding is not needed. Review writes are tiny too, about 1 a second at the page's read to write ratio, so no queue is needed on the write path.
+10M businesses at about 1KB each is about 10GB. With 100 reviews each at 1KB, reviews are about 1TB. That is small enough for a single Postgres setup with extensions, so heavy sharding is not needed. Review writes are tiny too, about 1 a second, since searches vastly outnumber reviews, so no queue is needed on the write path.
 
 </details>
 
@@ -613,7 +613,7 @@ Computing `AVG` over a join on every search is too slow and wasteful at this sca
 <details>
 <summary><strong>Q5 · Senior</strong> · Two reviews arrive at the same time for the same business. What can go wrong and how do you fix it?</summary>
 
-A lost update. Both read `(100, 4.0)`, one writes `(101, 4.01)`, and the other overwrites it with `(101, 3.99)`. The correct result is about 4.00 over 102 reviews. Use **optimistic locking**: the update succeeds only if `num_reviews` still has the value read, and a failed writer re-reads and recomputes. The page prefers this over a message queue, which adds complexity the tiny write rate does not justify.
+A lost update. Both read `(100, 4.0)`, one writes `(101, 4.01)`, and the other overwrites it with `(101, 3.99)`. The correct result is about 4.00 over 102 reviews. Use **optimistic locking**: the update succeeds only if `num_reviews` still has the value read, and a failed writer re-reads and recomputes. Prefer this over a message queue, which adds complexity the tiny write rate does not justify.
 
 </details>
 

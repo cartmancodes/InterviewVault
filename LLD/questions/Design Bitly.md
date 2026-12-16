@@ -495,7 +495,7 @@ Deduplication by using the destination URL as a primary key — so that two requ
 <details>
 <summary><strong>Q1 · Mid</strong> · Walk through the capacity estimate for a URL shortener.</summary>
 
-The page assumes 100M daily active users and about 500M redirects/day, which is **~5.8k RPS average and ~600k RPS at a 100x peak**. Writes are ~100k new URLs/day, about 1 write/sec, so the read:write ratio is roughly **1000:1**. Storage is ~500 bytes/row x 1B rows, about **500 GB**, small enough for a single node. The conclusion is that this is a read-latency and availability problem, not a storage problem.
+Assume 100M daily active users and about 500M redirects/day, which is **~5.8k RPS average and ~600k RPS at a 100x peak**. Writes are ~100k new URLs/day, about 1 write/sec, so the read:write ratio is roughly **1000:1**. Storage is ~500 bytes/row x 1B rows, about **500 GB**, small enough for a single node. The conclusion is that this is a read-latency and availability problem, not a storage problem.
 
 </details>
 
@@ -518,7 +518,7 @@ It returns **410 Gone**. Expiry is checked lazily at read time (`expires_at < no
 <details>
 <summary><strong>Q4 · Senior</strong> · Compare hashing and a counter for generating short codes. Which do you pick?</summary>
 
-Hash + Base62 (SHA-256, first 8 characters) is deterministic, so the same URL gets the same code and you get free dedup. But truncation brings back birthday collisions, so you still need a `UNIQUE` constraint and retry-with-salt. A **Redis counter + Base62** gives unique codes by construction, in 6-7 characters. The page prefers the counter. Its costs are guessable sequential codes and no automatic dedup.
+Hash + Base62 (SHA-256, first 8 characters) is deterministic, so the same URL gets the same code and you get free dedup. But truncation brings back birthday collisions, so you still need a `UNIQUE` constraint and retry-with-salt. A **Redis counter + Base62** gives unique codes by construction, in 6-7 characters. Prefer the counter. Its costs are guessable sequential codes and no automatic dedup.
 
 </details>
 

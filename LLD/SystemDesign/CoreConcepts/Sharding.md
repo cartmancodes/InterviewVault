@@ -367,7 +367,7 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 <details>
 <summary><strong>Q2 · Mid</strong> · When do you bring up sharding in an interview?</summary>
 
-Only after proving a single database will not work. Use the formula: identify the bottleneck, explain why one database will not scale, then propose sharding. The triggers are storage (the page's example: 500M users at 5KB each is 2.5TB, which one Postgres can handle, and the page plans to shard at 10x growth, about 25TB, where operational limits such as backup and restore time start to bite before the hard storage ceiling), write throughput (50K writes per second at peak) and read throughput that exceeds what read replicas can serve. The number one mistake is introducing sharding before doing the math.
+Only after proving a single database will not work. Use the formula: identify the bottleneck, explain why one database will not scale, then propose sharding. The triggers are storage (for example, 500M users at 5KB each is 2.5TB, which one Postgres can handle, and 10x growth to about 25TB is a reasonable point to plan sharding, because operational limits such as backup and restore time start to bite before the hard storage ceiling), write throughput beyond what one tuned node takes (roughly 10-20K simple writes per second depending on hardware and query shape, so 50K writes per second at peak qualifies) and read throughput that exceeds what read replicas can serve. The number one mistake is introducing sharding before doing the math.
 
 </details>
 

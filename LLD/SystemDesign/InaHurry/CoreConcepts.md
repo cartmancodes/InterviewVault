@@ -262,7 +262,7 @@ Start with a **normalized relational model**. It avoids duplication, so updating
 <details>
 <summary><strong>Q3 · Mid</strong> · Walk me through cache-aside and what a cache hit buys you.</summary>
 
-On a read, check the cache first. On a hit, return it. On a miss, query the database, **store the result with a TTL**, and return it. A Redis hit takes about 1ms versus 20-50ms for a typical database query, a 20-50x speedup, and it also takes read load off the database so it can handle more writes. It is the default for most read-heavy systems. Cache only data that is read often and changes rarely.
+On a read, check the cache first. On a hit, return it. On a miss, query the database, **store the result with a TTL**, and return it. A Redis hit takes about 0.5-1ms including the network. A simple indexed read takes roughly 1-5ms, so the large speedups come from caching expensive queries (tens of milliseconds or more), and the cache also takes read load off the database so it can handle more writes. It is the default for most read-heavy systems. Cache only data that is read often and changes rarely.
 
 </details>
 

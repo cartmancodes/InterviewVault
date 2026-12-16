@@ -513,7 +513,7 @@ High availability over consistency, working with no network in remote areas, acc
 <details>
 <summary><strong>Q2 · Mid</strong> · Why track elapsed time as a log of status and timestamp pairs instead of one start timestamp?</summary>
 
-With only a start timestamp, elapsed time keeps growing during a pause, so the result is wrong. With a log of `STARTED`, `PAUSED`, `RESUMED` and `STOPPED` entries, you sum the durations between active pairs and skip pauses. The example in the page gives 15 minutes from 10 minutes plus 5. The log also unlocks "total time" versus "active time" and showing when and how long the athlete paused.
+With only a start timestamp, elapsed time keeps growing during a pause, so the result is wrong. With a log of `STARTED`, `PAUSED`, `RESUMED` and `STOPPED` entries, you sum the durations between active pairs and skip pauses. For example, 10 active minutes plus 5 gives 15. The log also unlocks "total time" versus "active time" and showing when and how long the athlete paused.
 
 </details>
 
@@ -543,7 +543,7 @@ Request volume dropped by about 100x because data is sent once at completion, no
 <details>
 <summary><strong>Q6 · Senior</strong> · Estimate the storage for a year of activities.</summary>
 
-The page assumes about 100M activities a day, or about 36.5B a year. Metadata is about 100 bytes. A 30-minute activity with a point every 3 seconds has about 600 points, each 8 + 8 + 8 bytes for latitude, longitude and timestamp, so about 15KB. That gives about 547.5TB a year. It is large but manageable with time-based sharding, data tiering and caching if reads are slow.
+Assume about 100M activities a day, or about 36.5B a year. Metadata is about 100 bytes. A 30-minute activity with a point every 3 seconds has about 600 points, each 8 + 8 + 8 bytes for latitude, longitude and timestamp, so about 15KB. That gives about 547.5TB a year. It is large but manageable with time-based sharding, data tiering and caching if reads are slow.
 
 </details>
 
@@ -566,7 +566,7 @@ The database choice matters little here. The data is large but manageable, throu
 <details>
 <summary><strong>Q9 · Senior</strong> · Friends want to follow a run live. Would you use WebSockets or polling?</summary>
 
-Polling, in the page's design. Updates are predictable, one every 2 to 5 seconds, and a few seconds of delay is acceptable, so persistent connections and pub/sub are over-engineering. The athlete's phone posts locations every 2 to 5 seconds, and friends poll at the same interval, offset for latency. WebSockets or SSE would work but add complexity. Know when real-time infrastructure is not necessary.
+Polling. Updates are predictable, one every 2 to 5 seconds, and a few seconds of delay is acceptable, so persistent connections and pub/sub are over-engineering. The athlete's phone posts locations every 2 to 5 seconds, and friends poll at the same interval, offset for latency. WebSockets or SSE would work but add complexity. Know when real-time infrastructure is not necessary.
 
 </details>
 

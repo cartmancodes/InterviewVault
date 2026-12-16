@@ -679,7 +679,7 @@ A chat app has frequent updates flowing both ways, so a persistent bi-directiona
 <details>
 <summary><strong>Q3 · Mid</strong> · How do you model chats and look up both a chat's participants and a user's chats?</summary>
 
-A `Chat` table keyed by chat id and a `ChatParticipant` table with `chatId` as partition key and `participantId` as sort key, so one query returns all participants. A global secondary index with `participantId` as partition key returns all chats for a user. The page uses DynamoDB. Small chats can be created in one transaction, and near the limit of 100 the writes may need batching.
+A `Chat` table keyed by chat id and a `ChatParticipant` table with `chatId` as partition key and `participantId` as sort key, so one query returns all participants. A global secondary index with `participantId` as partition key returns all chats for a user. DynamoDB fits well. Small chats can be created in one transaction, and near the limit of 100 the writes may need batching.
 
 </details>
 
@@ -693,7 +693,7 @@ The chat server finds the participants, writes the message to the `Message` tabl
 <details>
 <summary><strong>Q5 · Mid</strong> · Estimate the write throughput for messages.</summary>
 
-With 200M active users sending about 20 messages a day, that is 4B messages a day, or roughly 40K messages a second. Each 1:1 message writes once to `Messages` and once to `Inbox`, and with group chats the page estimates roughly 100K writes a second, which DynamoDB can handle with `userId` as the partition key.
+With 200M active users sending about 20 messages a day, that is 4B messages a day, or roughly 40K messages a second. Each 1:1 message writes once to `Messages` and once to `Inbox`, and with group chats that is roughly 100K writes a second, which DynamoDB can handle with `userId` as the partition key.
 
 </details>
 
@@ -716,14 +716,14 @@ With 1B users, about 200M may be connected at once. WhatsApp famously served 1 t
 <details>
 <summary><strong>Q8 · Staff</strong> · Why not use a Kafka topic per user for routing?</summary>
 
-Kafka is not built for billions of topics. The page cites about 50KB of overhead per topic, so 50TB or more for 1B users. Grouping users into super topics ends up reinventing the alternatives with little benefit. Kafka also persists messages and offsets, which is overhead this routing layer does not need.
+Kafka is not built for billions of topics. At roughly 50KB of overhead per topic, that is 50TB or more for 1B users. Grouping users into super topics ends up reinventing the alternatives with little benefit. Kafka also persists messages and offsets, which is overhead this routing layer does not need.
 
 </details>
 
 <details>
 <summary><strong>Q9 · Staff</strong> · Compare consistent hashing with a registry against Redis Pub/Sub for routing.</summary>
 
-Consistent hashing assigns each user to a chat server by ID, tracked in ZooKeeper or etcd, and servers call the owner directly. It needs servers connected to each other, big and few, and careful rebalancing to avoid thundering herds and dropped messages. **Redis Pub/Sub** is lighter: a server subscribes to the channel for each connected user's ID, and senders publish to that channel. It adds single-digit milliseconds, and each chat server connects to the Redis cluster. The page prefers Pub/Sub.
+Consistent hashing assigns each user to a chat server by ID, tracked in ZooKeeper or etcd, and servers call the owner directly. It needs servers connected to each other, big and few, and careful rebalancing to avoid thundering herds and dropped messages. **Redis Pub/Sub** is lighter: a server subscribes to the channel for each connected user's ID, and senders publish to that channel. It adds single-digit milliseconds, and each chat server connects to the Redis cluster. Pub/Sub is the better default.
 
 </details>
 
@@ -737,7 +737,7 @@ Because the message is written durably to `Message` and `Inbox` before publishin
 <details>
 <summary><strong>Q11 · Staff</strong> · Would you partition Pub/Sub channels by user or by chat?</summary>
 
-It depends on chats per user and chat size. With many chats per user, per-chat channels mean each server subscribes to hundreds per connected user. With big group chats, per-user channels mean publishing to many channels per message. WhatsApp is dominated by 1:1 chats and capped at 100 participants, so per-user is the choice. For large chats, adaptively publish to chat-level channels above a size threshold (the page suggests about 25), and be careful with edge cases.
+It depends on chats per user and chat size. With many chats per user, per-chat channels mean each server subscribes to hundreds per connected user. With big group chats, per-user channels mean publishing to many channels per message. WhatsApp is dominated by 1:1 chats and capped at 100 participants, so per-user is the choice. For large chats, adaptively publish to chat-level channels above a size threshold (for example about 25), and be careful with edge cases.
 
 </details>
 

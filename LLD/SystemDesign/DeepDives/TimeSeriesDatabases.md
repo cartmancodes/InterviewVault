@@ -597,7 +597,7 @@ Negotiate: anticipate the problem, explain it, and offer an alternative. Propose
 <details>
 <summary><strong>Q11 · Senior</strong> · Walk me through how the database answers "average CPU for prod servers in us-west over the last hour".</summary>
 
-First it picks the partitions overlapping the time range. Then it looks up `region=us-west` and `env=prod` in the in-memory **tag index** (an inverted index) and intersects the series sets. It uses the file index to find each series' blocks, reads only those blocks plus the memory buffer for recent data, applies the time filter, and computes the mean in a streaming fashion. In the page's example it reads 2 of 4 blocks because each series is stored together, whereas Postgres would fetch scattered rows.
+First it picks the partitions overlapping the time range. Then it looks up `region=us-west` and `env=prod` in the in-memory **tag index** (an inverted index) and intersects the series sets. It uses the file index to find each series' blocks, reads only those blocks plus the memory buffer for recent data, applies the time filter, and computes the mean in a streaming fashion. For example, it may read only 2 of 4 blocks because each series is stored together, whereas Postgres would fetch scattered rows.
 
 </details>
 

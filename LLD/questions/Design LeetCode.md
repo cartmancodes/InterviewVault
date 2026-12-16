@@ -599,7 +599,7 @@ Test cases are stored once in a language-neutral JSON shape (arrays, primitives 
 <details>
 <summary><strong>Q9 · Senior</strong> · Estimate the capacity needed for a contest start and describe how you provision it.</summary>
 
-The page's figures are about 10K submissions in the first minute, each running 100 test cases at about 100 ms, which is about 10 CPU-seconds per submission. That is 100K CPU-seconds to clear in 60 seconds, so roughly **1,700 cores** at once. Provisioning that off the API tier is infeasible, so submissions go through a queue and workers autoscale on queue depth. Because container start takes seconds, VM start tens of seconds and new instances minutes, you cannot scale reactively into the burst. The contest schedule is known, so **pre-warm** idle sandboxes 5 to 10 minutes before the start and let autoscaling only refill the pool.
+Assume about 10K submissions in the first minute, each running 100 test cases at about 100 ms, which is about 10 CPU-seconds per submission. That is 100K CPU-seconds to clear in 60 seconds, so roughly **1,700 cores** at once. Provisioning that off the API tier is infeasible, so submissions go through a queue and workers autoscale on queue depth. Because container start takes seconds, VM start tens of seconds and new instances minutes, you cannot scale reactively into the burst. The contest schedule is known, so **pre-warm** idle sandboxes 5 to 10 minutes before the start and let autoscaling only refill the pool.
 
 </details>
 

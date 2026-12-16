@@ -741,7 +741,7 @@ The two commands are not atomic. If the process crashes, or the connection drops
 <details>
 <summary><strong>Q4 · Mid</strong> · How do you choose a lock TTL? What goes wrong if it is too short or too long?</summary>
 
-Too short, and the lock expires mid-work, so two holders run at once. Too long, and a crashed holder blocks everyone for minutes. The page's guidance is about **2-3x the expected duration of the operation**, plus a **heartbeat** that extends the TTL for long jobs. Never skip the TTL entirely, since a crash then becomes a permanent deadlock.
+Too short, and the lock expires mid-work, so two holders run at once. Too long, and a crashed holder blocks everyone for minutes. A good rule is about **2-3x the expected duration of the operation**, plus a **heartbeat** that extends the TTL for long jobs. Never skip the TTL entirely, since a crash then becomes a permanent deadlock.
 
 </details>
 
@@ -755,7 +755,7 @@ Treat it as a failure and not run the critical section. A common bug is calling 
 <details>
 <summary><strong>Q6 · Mid</strong> · At what granularity would you lock for an order system: all orders, one order, or something else?</summary>
 
-Lock the smallest unit that actually must not run concurrently. One lock for all orders serializes everything and kills throughput. The page recommends a per-user key such as `lock:user:{user_id}:orders`, because operations on one user's orders can conflict with each other while different users never do. A lock per single row can miss conflicts that span a user's related orders.
+Lock the smallest unit that actually must not run concurrently. One lock for all orders serializes everything and kills throughput. Prefer a per-user key such as `lock:user:{user_id}:orders`, because operations on one user's orders can conflict with each other while different users never do. A lock per single row can miss conflicts that span a user's related orders.
 
 </details>
 
@@ -785,7 +785,7 @@ The client records the start time, then tries `SET NX PX` on **5 independent Red
 <details>
 <summary><strong>Q10 · Staff</strong> · Is Redlock safe enough for financial operations? What is the criticism?</summary>
 
-Martin Kleppmann's 2016 critique makes two points. Redlock issues no **fencing token**, so a client that pauses (GC, VM stall) past the TTL can still write after another client took the lock. And its safety depends on timing assumptions: bounded network delay, bounded pauses and clocks that do not jump, so a clock jump on one instance can expire a key early and let a second client win a majority. Redis's author disputes parts of this, but the safe interview position stands. Redlock also costs five independent Redis instances. For strict correctness the page recommends pairing any lock with **fencing tokens**, or using a consensus system like ZooKeeper or etcd. In an interview, say that the lock gives efficiency and the fencing check gives correctness.
+Martin Kleppmann's 2016 critique makes two points. Redlock issues no **fencing token**, so a client that pauses (GC, VM stall) past the TTL can still write after another client took the lock. And its safety depends on timing assumptions: bounded network delay, bounded pauses and clocks that do not jump, so a clock jump on one instance can expire a key early and let a second client win a majority. Redis's author disputes parts of this, but the safe interview position stands. Redlock also costs five independent Redis instances. For strict correctness, pair any lock with **fencing tokens**, or use a consensus system like ZooKeeper or etcd. In an interview, say that the lock gives efficiency and the fencing check gives correctness.
 
 </details>
 
@@ -857,7 +857,7 @@ Take a lock per listing (and date range) so concurrent bookings queue up instead
 <details>
 <summary><strong>Q20 · Staff</strong> · Your heartbeat thread fails to renew the lock because the key now belongs to someone else. What should the worker do?</summary>
 
-It must treat the lock as lost: stop the critical section as soon as possible and not commit further writes. In the page's renewal loop, a mismatch ends renewal, but the main work would not know unless it checks. Renewal should itself be atomic, like release, so it extends the TTL only if the token still matches. Combine it with fencing so late writes are rejected. Also monitor lock wait time and contention to catch this in production.
+It must treat the lock as lost: stop the critical section as soon as possible and not commit further writes. In a typical renewal loop, a mismatch ends renewal, but the main work would not know unless it checks. Renewal should itself be atomic, like release, so it extends the TTL only if the token still matches. Combine it with fencing so late writes are rejected. Also monitor lock wait time and contention to catch this in production.
 
 </details>
 

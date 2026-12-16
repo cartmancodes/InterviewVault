@@ -1381,7 +1381,7 @@ Without an index the database scans every row. With one it follows a sorted stru
 <details>
 <summary><strong>Q2 · Mid</strong> · Why is a B-Tree the default index in most databases?</summary>
 
-It supports equality, **range queries** (`BETWEEN`), sorted output (`ORDER BY`) and prefix searches (`LIKE 'John%'`) in one structure. All leaves sit at the same depth and each node is sized to fit one disk page (typically 8KB), so a lookup needs only a few page reads. That is why PostgreSQL, MySQL InnoDB and MongoDB use it, and why the page says to choose it when unsure.
+It supports equality, **range queries** (`BETWEEN`), sorted output (`ORDER BY`) and prefix searches (`LIKE 'John%'`) in one structure. All leaves sit at the same depth and each node is sized to fit one disk page (typically 8KB), so a lookup needs only a few page reads. That is why PostgreSQL, MySQL InnoDB and MongoDB use it, and why it is the safe choice when unsure.
 
 </details>
 
@@ -1488,7 +1488,7 @@ Use `CREATE INDEX CONCURRENTLY` in PostgreSQL. A plain `CREATE INDEX` blocks wri
 <details>
 <summary><strong>Q17 · Staff</strong> · A write-heavy table has ten indexes and writes are slow. What do you do?</summary>
 
-Every index multiplies write cost, since one logical insert becomes a write to the table plus each index. The page cites a table with 10 indexes being about 5x slower than the same table with 2. Find indexes with `idx_scan = 0` in `pg_stat_user_indexes`, drop the unused ones (but keep primary-key and unique indexes, which enforce constraints even if never scanned, and make sure the stats cover a full business cycle), and index only columns you actually query. Review regularly, since access patterns change.
+Every index multiplies write cost, since one logical insert becomes a write to the table plus each index. A table with 10 indexes can take several times longer per insert than the same table with 2. Find indexes with `idx_scan = 0` in `pg_stat_user_indexes`, drop the unused ones (but keep primary-key and unique indexes, which enforce constraints even if never scanned, and make sure the stats cover a full business cycle), and index only columns you actually query. Review regularly, since access patterns change.
 
 </details>
 

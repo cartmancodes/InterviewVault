@@ -753,7 +753,7 @@ The edge case: two posts with identical timestamps. Use a composite cursor `(tim
 <details>
 <summary><strong>Q1 · Mid</strong> · What are the requirements and the key number that drives the architecture?</summary>
 
-Users post, follow and unfollow, and view a reverse-chronological feed (optionally ranked) with infinite scroll. Non-functionals: high availability over consistency with up to 1 minute of staleness, under 500 ms latency, and **2B users** with follower counts from 1 to 100M+. The driver is the read:write ratio. The page cites Twitter's **50:1** (300K read QPS versus 6K write QPS), so you optimize the read path.
+Users post, follow and unfollow, and view a reverse-chronological feed (optionally ranked) with infinite scroll. Non-functionals: high availability over consistency with up to 1 minute of staleness, under 500 ms latency, and **2B users** with follower counts from 1 to 100M+. The driver is the read:write ratio. Twitter's published figures give about **50:1** (300K read QPS versus 6K write QPS), so you optimize the read path.
 
 </details>
 
@@ -790,7 +790,7 @@ One post means 100M Redis writes. At even 1 μs each that is 100 seconds of seri
 <details>
 <summary><strong>Q6 · Senior</strong> · Describe the hybrid model and how a feed is assembled.</summary>
 
-Mark accounts above a follower threshold (the page's example is 1M) as non-precomputed, and workers skip them. At read time the Feed Service reads the user's precomputed Redis feed, runs a live query per followed celebrity on the posts GSI (`authorId, createdAt < cursor LIMIT 20`), then merge-sorts and hydrates. The live cost is bounded because most users follow fewer than 5 celebrities. Twitter does the same: high-follower tweets are fetched and merged at read time.
+Mark accounts above a follower threshold (for example 1M) as non-precomputed, and workers skip them. At read time the Feed Service reads the user's precomputed Redis feed, runs a live query per followed celebrity on the posts GSI (`authorId, createdAt < cursor LIMIT 20`), then merge-sorts and hydrates. The live cost is bounded because most users follow fewer than 5 celebrities. Twitter does the same: high-follower tweets are fetched and merged at read time.
 
 </details>
 
@@ -834,14 +834,14 @@ Sharding distributes keys, not the load on one key, so all traffic for the viral
 <details>
 <summary><strong>Q12 · Senior</strong> · A user who has been inactive for weeks opens the app. What happens?</summary>
 
-Their precomputed feed is stale or evicted, so the system rebuilds it. The page quotes Twitter's figures of about **3 s for a cold rebuild versus about 400 ms warm**. The same fallback to the raw DB with scatter-gather applies when someone scrolls past the 200-entry cap. This is the cost of precomputing: it is cheap for the common case and slower for rare cases.
+Their precomputed feed is stale or evicted, so the system rebuilds it. Twitter reported about **3 s for a cold rebuild versus about 400 ms warm**. The same fallback to the raw DB with scatter-gather applies when someone scrolls past the 200-entry cap. This is the cost of precomputing: it is cheap for the common case and slower for rare cases.
 
 </details>
 
 <details>
 <summary><strong>Q13 · Staff</strong> · With hybrid fan-out, how do you keep pagination consistent across the precomputed feed and the live celebrity query?</summary>
 
-Apply the **same cursor to both sources**: read the Redis feed for entries older than the cursor, run each celebrity query with `createdAt < cursor LIMIT 20`, merge, keep the top 20, and set the next cursor to the oldest returned `(createdAt, postId)`. If the live query ignored the cursor and just returned the latest posts, a celebrity post made after page 1 loaded would jump onto page 2 out of order. The page's extra guard is a session snapshot: the first request fixes `upperBound = now()` and every later live query uses `createdAt < min(upperBound, cursor)`, so the session sees one frozen timeline until it is refreshed. Fetch up to a full page from each source before cutting, because you cannot know in advance how the merged page splits between them.
+Apply the **same cursor to both sources**: read the Redis feed for entries older than the cursor, run each celebrity query with `createdAt < cursor LIMIT 20`, merge, keep the top 20, and set the next cursor to the oldest returned `(createdAt, postId)`. If the live query ignored the cursor and just returned the latest posts, a celebrity post made after page 1 loaded would jump onto page 2 out of order. An extra guard is a session snapshot: the first request fixes `upperBound = now()` and every later live query uses `createdAt < min(upperBound, cursor)`, so the session sees one frozen timeline until it is refreshed. Fetch up to a full page from each source before cutting, because you cannot know in advance how the merged page splits between them.
 
 </details>
 
@@ -857,7 +857,7 @@ European users hitting US-origin Redis pay about 100 ms per round trip, which de
 <details>
 <summary><strong>Q15 · Senior</strong> · Why is the ranking pipeline a multi-stage funnel?</summary>
 
-A full ranking model cannot score thousands of candidates inside a 500 ms budget. The funnel on the page is: candidate retrieval by ANN embedding search (about 2,000), pre-ranking with a lightweight model (about 200), full ranking with a heavy multitask NN (about 50), then reranking for diversity, integrity and business rules. Pre-ranking prunes easy negatives, and reranking applies list-level constraints such as diversity, deduplication and ad insertion that pointwise scoring cannot express.
+A full ranking model cannot score thousands of candidates inside a 500 ms budget. A typical funnel is: candidate retrieval by ANN embedding search (about 2,000), pre-ranking with a lightweight model (about 200), full ranking with a heavy multitask NN (about 50), then reranking for diversity, integrity and business rules. Pre-ranking prunes easy negatives, and reranking applies list-level constraints such as diversity, deduplication and ad insertion that pointwise scoring cannot express.
 
 </details>
 

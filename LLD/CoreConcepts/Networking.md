@@ -1404,14 +1404,14 @@ The score ticker fits **SSE**, because data only flows server to client. SSE is 
 <details>
 <summary><strong>Q4 · Senior</strong> · A teammate proposes WebSockets for a notification feed. How do you respond?</summary>
 
-Push back, because notifications are one-way and **SSE** (or even long polling) is enough. WebSockets add **stateful connections**: they need sticky sessions or a suitable load balancer, a server failure drops thousands of live connections, and each server is capped by how many connections it can hold. The page lists proposing WebSockets when simpler options work as a common mistake. Reach for them only when clients must also send frequent messages back.
+Push back, because notifications are one-way and **SSE** (or even long polling) is enough. WebSockets add **stateful connections**: they need sticky sessions or a suitable load balancer, a server failure drops thousands of live connections, and each server is capped by how many connections it can hold. Proposing WebSockets when simpler options work is a common mistake. Reach for them only when clients must also send frequent messages back.
 
 </details>
 
 <details>
 <summary><strong>Q5 · Senior</strong> · Why use gRPC between internal services but REST for public clients?</summary>
 
-**gRPC** is a fast binary protocol with streaming support, built on HTTP/2, so it suits high-throughput service-to-service calls. Its weakness is limited browser support. **REST** over HTTP works with every client and tool, which matters for public and mobile APIs. Uber is the page's example: gRPC internally for dispatch and REST for mobile compatibility.
+**gRPC** is a fast binary protocol with streaming support, built on HTTP/2, so it suits high-throughput service-to-service calls. Its weakness is limited browser support. **REST** over HTTP works with every client and tool, which matters for public and mobile APIs. Uber is an example: gRPC internally for dispatch and REST for mobile compatibility.
 
 </details>
 
@@ -1425,7 +1425,7 @@ Every client on that server loses its connection and must reconnect, and the loa
 <details>
 <summary><strong>Q7 · Staff</strong> · Discord holds 7M+ concurrent WebSocket connections. How would you size the fleet?</summary>
 
-The page's diagram shows about 1M connections per WebSocket server, so 7M connections needs at least seven servers on paper. Real capacity depends on memory per connection and kernel tuning, so you would measure it. Then add headroom: if one server dies, its connections land on the rest, so plan for at least one server of spare capacity and a reconnect burst. Cross-server delivery goes through the pub/sub layer, which becomes its own scaling concern.
+At an optimistic 1M connections per tuned WebSocket server, 7M connections needs at least seven servers on paper. Real capacity depends on memory per connection and kernel tuning, so you would measure it. Then add headroom: if one server dies, its connections land on the rest, so plan for at least one server of spare capacity and a reconnect burst. Cross-server delivery goes through the pub/sub layer, which becomes its own scaling concern.
 
 </details>
 
@@ -1441,7 +1441,7 @@ A **Layer 4** balancer works at the TCP/UDP level and routes on IP, port or a co
 <details>
 <summary><strong>Q9 · Senior</strong> · Which balancer would you put in front of WebSocket servers, and is Layer 7 ruled out?</summary>
 
-The page's default is **Layer 4**: WebSockets are long-lived TCP connections, there is no need to inspect content, and L4 is fastest and handles persistent connections well. Layer 7 is not strictly ruled out, since many L7 balancers can proxy the WebSocket upgrade. Justify the choice by the need for persistent connections and low overhead, not by saying L7 cannot work. Use L7 for REST APIs where routing flexibility matters.
+Default to **Layer 4**: WebSockets are long-lived TCP connections, there is no need to inspect content, and L4 is fastest and handles persistent connections well. Layer 7 is not strictly ruled out, since many L7 balancers can proxy the WebSocket upgrade. Justify the choice by the need for persistent connections and low overhead, not by saying L7 cannot work. Use L7 for REST APIs where routing flexibility matters.
 
 </details>
 
@@ -1464,7 +1464,7 @@ L7 balancers can pin a client with a **cookie**, while L4 balancers pin by **sou
 <details>
 <summary><strong>Q12 · Mid</strong> · A product manager wants under 50ms response times for London users, but all servers are in New York. Is that achievable?</summary>
 
-No. A New York to London round trip is about 80ms in practice (the page's table gives 80-100ms for transatlantic), before the server does any work. Physics alone sets the floor: about 5,600 km each way through fiber, where light travels about 200,000 km per second, is already roughly 56ms per round trip, and real cables are longer than the straight line. A new connection pays several round trips more for the TCP and TLS handshakes. The fix is to move content or data closer to users (a CDN or a European region), not to tune the server.
+No. A New York to London round trip is about 80ms in practice (typically 80-100ms transatlantic), before the server does any work. Physics alone sets the floor: about 5,600 km each way through fiber, where light travels about 200,000 km per second, is already roughly 56ms per round trip, and real cables are longer than the straight line. A new connection pays several round trips more for the TCP and TLS handshakes. The fix is to move content or data closer to users (a CDN or a European region), not to tune the server.
 
 </details>
 
@@ -1494,14 +1494,14 @@ Reads can be served from local replicas, but every write from EU or APAC still t
 <details>
 <summary><strong>Q16 · Senior</strong> · Why use a connection pool like PgBouncer, and what does it change?</summary>
 
-Opening a database connection costs 50-100ms (TCP handshake, auth, session setup), which is crippling at thousands of requests per second, and PostgreSQL has a hard connection limit. A pool keeps a small set of real connections and hands them out: the page's example serves 1000 client connections with 20 real ones, and Shopify runs 50,000+ app connections through pools of about 500. In **transaction mode** the connection returns to the pool after each transaction, which is most efficient. The trade-off is that you cannot rely on session-level state across transactions.
+Opening a database connection costs 50-100ms (TCP handshake, auth, session setup), which is crippling at thousands of requests per second, and PostgreSQL has a hard connection limit. A pool keeps a small set of real connections and hands them out: for example, 1000 client connections can share 20 real ones, and Shopify runs 50,000+ app connections through pools of about 500. In **transaction mode** the connection returns to the pool after each transaction, which is most efficient. The trade-off is that you cannot rely on session-level state across transactions.
 
 </details>
 
 <details>
 <summary><strong>Q17 · Senior</strong> · Walk me through how a circuit breaker works and why it matters.</summary>
 
-Without one, a slow downstream service exhausts your thread pool and the failure cascades. A **circuit breaker** has three states. **Closed** passes calls through. When the error rate crosses a threshold (the page uses over 50% in a 10s window), it goes **open** and fails calls instantly with no network wait. After a recovery period (30s on the page) it goes **half-open** and allows one test call: success closes it, failure reopens it. Pair it with timeouts on every external call, as Netflix does.
+Without one, a slow downstream service exhausts your thread pool and the failure cascades. A **circuit breaker** has three states. **Closed** passes calls through. When the error rate crosses a threshold (for example over 50% in a 10s window), it goes **open** and fails calls instantly with no network wait. After a recovery period (for example 30s) it goes **half-open** and allows one test call: success closes it, failure reopens it. Pair it with timeouts on every external call, as Netflix does.
 
 </details>
 

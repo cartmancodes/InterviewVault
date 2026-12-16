@@ -1604,7 +1604,7 @@ Find the bottleneck first, then justify the cache with numbers. Good triggers ar
 <details>
 <summary><strong>Q3 · Mid</strong> · Walk me through <strong>cache-aside</strong> for reads and writes.</summary>
 
-On a **read**, the app checks the cache. On a hit it returns the value (about 1ms). On a miss it queries the database (about 50ms), stores the result with a TTL and returns it. On a **write**, the app updates the database, then deletes the cache key, so the next read fetches fresh data. It is the default because it is simple and caches only what is requested. The trade-offs are extra latency on a miss, possible stale data, and a thundering herd on popular keys.
+On a **read**, the app checks the cache. On a hit it returns the value (about 1ms including the network hop). On a miss it queries the database (a few ms for a simple indexed read, tens of ms or more for an expensive query), stores the result with a TTL and returns it. On a **write**, the app updates the database, then deletes the cache key, so the next read fetches fresh data. It is the default because it is simple and caches only what is requested. The trade-offs are extra latency on a miss, possible stale data, and a thundering herd on popular keys.
 
 </details>
 
@@ -1671,7 +1671,7 @@ Use namespaced, readable keys such as `v2:user:123:profile`, so there are no col
 <details>
 <summary><strong>Q12 · Senior</strong> · A hugely popular key expires and 1,000 requests hit the database at once. What is this, and how do you stop it?</summary>
 
-It is a **cache stampede** (thundering herd). Options: **request coalescing** (single flight), where one request rebuilds the value and the rest wait for it; **cache warming**, refreshing popular keys before they expire; **probabilistic early expiration**, where requests randomly refresh the entry as the TTL nears its end; or a **long TTL with invalidation on writes**, so expiry is not the trigger. Coalescing is the usual first answer. The trade-off is that waiting requests see added latency while the rebuild runs.
+It is a **cache stampede** (thundering herd). Options: **request coalescing** (single flight), where one request rebuilds the value and the rest wait for it; **cache warming**, refreshing popular keys before they expire; **probabilistic early expiration**, where requests randomly refresh the entry as the TTL nears its end; or a **long TTL with invalidation on writes**, so expiry is not the trigger, and coalesce the refill, because an invalidation also produces a miss that can start a stampede. Coalescing is the usual first answer. The trade-off is that waiting requests see added latency while the rebuild runs.
 
 </details>
 
@@ -1715,7 +1715,7 @@ An empty cache means a 100% miss rate, and the database takes the full load. Opt
 <details>
 <summary><strong>Q18 · Mid</strong> · 10M daily active users each make 20 requests a day. Estimate the database load and what a cache changes.</summary>
 
-That is 200M reads a day, roughly 2,300 reads per second on average (200M ÷ 86,400), and peak will be higher. Under load a database query costs tens of milliseconds (the page uses 20-50ms). A cache hit costs under 2ms. At the page's target hit rate of 90% or more, the database sees about a tenth of the reads, roughly 230 per second on average. Say that the average hides peaks, so you size for peak. Then name what to cache, such as profiles that are read constantly but edited rarely.
+That is 200M reads a day, roughly 2,300 reads per second on average (200M ÷ 86,400), and peak will be higher. A simple indexed read costs roughly 1-5ms, and the reads worth caching (joins, aggregations, assembled profile pages) often cost tens of milliseconds under load. A cache hit costs about 0.5-1ms including the network. With a target hit rate of 90% or more, the database sees about a tenth of the reads, roughly 230 per second on average. Say that the average hides peaks, so you size for peak. Then name what to cache, such as profiles that are read constantly but edited rarely.
 
 </details>
 
@@ -1729,7 +1729,7 @@ Reads fall through to the database. If the hit rate was around 90%, the database
 <details>
 <summary><strong>Q20 · Staff</strong> · Design a two-tier (L1 + L2) cache. What are the trade-offs?</summary>
 
-L1 is an in-process cache in each app server: small (for example 10K entries), about 0.01ms, with a short TTL (30 seconds in the page's example). L2 is a shared Redis cluster with millions of entries at about 1ms and a longer TTL (10 minutes). A miss in both goes to the database (about 50ms). On an L2 hit, populate L1. Together they serve about 99% of reads, so the database sees under 1%. The cost is consistency: each server has its own L1, so an invalidation that only deletes the Redis key can leave stale values in L1 for up to its TTL. Keep L1 TTLs short for that reason.
+L1 is an in-process cache in each app server: small (for example 10K entries), about 0.01ms, with a short TTL (for example 30 seconds). L2 is a shared Redis cluster with millions of entries at about 1ms and a longer TTL (10 minutes). A miss in both goes to the database (a few ms for a simple indexed read, tens of ms or more for an expensive query). On an L2 hit, populate L1. Together they serve about 99% of reads, so the database sees under 1%. The cost is consistency: each server has its own L1, so an invalidation that only deletes the Redis key can leave stale values in L1 for up to its TTL. Keep L1 TTLs short for that reason.
 
 </details>
 

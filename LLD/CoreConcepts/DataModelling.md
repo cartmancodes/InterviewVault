@@ -1278,7 +1278,7 @@ List the **core entities** from the requirements early, since each usually becom
 <details>
 <summary><strong>Q3 · Mid</strong> · When would you choose a document database over SQL?</summary>
 
-When the schema changes frequently, data is deeply nested and would need many JOINs in SQL, or records have very different structures, like varied user profiles. The trade-offs are that updating one embedded item rewrites the whole document, and you denormalize more. The page notes that interview requirements are usually stable, so SQL is the safer default.
+When the schema changes frequently, data is deeply nested and would need many JOINs in SQL, or records have very different structures, like varied user profiles. The trade-offs are that updating one embedded item rewrites the whole document, and you denormalize more. Interview requirements are usually stable, so SQL is the safer default.
 
 </details>
 
@@ -1322,14 +1322,14 @@ For enormous write volumes and append-heavy workloads such as time-series, event
 <details>
 <summary><strong>Q9 · Senior</strong> · An interviewer says "it's a social network, so use a graph database?" How do you respond?</summary>
 
-Push back politely. The page calls graph databases almost never needed in interviews: they add operational complexity, and large companies run their social graphs on SQL (the page cites Facebook using MySQL). Model follows as a `follows(follower_id, followed_id)` table with indexes on both columns and say you would revisit only if deep multi-hop traversal were a core requirement.
+Push back politely. Graph databases are almost never needed in interviews: they add operational complexity, and large companies run their social graphs on SQL (Facebook's social graph is stored in MySQL). Model follows as a `follows(follower_id, followed_id)` table with indexes on both columns and say you would revisit only if deep multi-hop traversal were a core requirement.
 
 </details>
 
 <details>
 <summary><strong>Q10 · Senior</strong> · Normalize or denormalize? How do you decide?</summary>
 
-Start **normalized**, with each fact stored once, so updates (a username change) happen in one place. Denormalize only for a measured reason: analytics and reporting, event logs and audit trails that need point-in-time snapshots, or read-optimized systems like search where consistency is less critical. The page's best practice is to keep the source of truth normalized and put denormalized fast reads in a cache layer.
+Start **normalized**, with each fact stored once, so updates (a username change) happen in one place. Denormalize only for a measured reason: analytics and reporting, event logs and audit trails that need point-in-time snapshots, or read-optimized systems like search where consistency is less critical. Best practice is to keep the source of truth normalized and put denormalized fast reads in a cache layer.
 
 </details>
 
@@ -1366,7 +1366,7 @@ Shard by the **primary access pattern** and keep related data together, such as 
 <details>
 <summary><strong>Q15 · Senior</strong> · Auto-increment, UUID v4 or UUID v7 for primary keys?</summary>
 
-The page recommends **UUID v7** for new systems. It is globally unique, which is safe for sharding, and roughly time-ordered, so B-tree inserts stay mostly sequential. Auto-increment is simple but is a single point of coordination across shards. Random UUID v4 is unique but inserts land all over the index, which hurts write locality.
+Prefer **UUID v7** for new systems. It is globally unique, which is safe for sharding, and roughly time-ordered, so B-tree inserts stay mostly sequential. Auto-increment is simple but is a single point of coordination across shards. Random UUID v4 is unique but inserts land all over the index, which hurts write locality.
 
 </details>
 

@@ -633,7 +633,7 @@ Both users can end up charged for one seat, because user A's confirm still trust
 <details>
 <summary><strong>Q8 · Mid</strong> · What is a virtual waiting room and why is it the real scaling lever?</summary>
 
-Users are assigned a position in a Redis sorted set `queue:{event_id}` scored by arrival time, and an admission worker dequeues the top N per second into an `admitted:{event_id}` set with a short TTL. The Booking Service rejects any reserve call from a user who is not admitted. This turns a thundering herd into a controlled trickle, and ops get one knob, the admission rate, to throttle the sale live. Queue depth and admission rate become the main operational metrics.
+Users are assigned a position in a Redis sorted set `queue:{event_id}` scored by arrival time, and an admission worker dequeues the top N per second into an admitted set. A Redis TTL applies to a whole key, not to set members, so make it a sorted set `admitted:{event_id}` scored by expiry time (and remove members whose score is past now), or use one key per admitted session with its own TTL. The Booking Service rejects any reserve call from a user who is not admitted. This turns a thundering herd into a controlled trickle, and ops get one knob, the admission rate, to throttle the sale live. Queue depth and admission rate become the main operational metrics.
 
 </details>
 
@@ -677,7 +677,7 @@ The venue SVG can exceed 500 KB. At 1M concurrent users that is about 500 GB of 
 <details>
 <summary><strong>Q14 · Staff</strong> · How would you shard the booking data, and what changes for general-admission events?</summary>
 
-Shard by `event_id`, not `venue_id`. The event is the unit of contention, so one DB shard, one Redis keyspace prefix and one admission queue isolate each sale, while sharding by venue would pile all active events at one big arena onto one shard. For general-admission events with no assigned seats, the system tracks `total_capacity` and `total_sold` and deliberately allows a small overshoot, typically 2 to 3 percent, to absorb no-shows, cancellations and failed payments. Also avoid showing exact remaining counts: it leaks inventory to bots and triggers panic traffic when the system is most fragile.
+Shard by `event_id`, not `venue_id`. The event is the unit of contention, so one DB shard, one Redis keyspace prefix and one admission queue isolate each sale, while sharding by venue would pile all active events at one big arena onto one shard. For general-admission events with no assigned seats, the system tracks `total_capacity` and `total_sold` with a conditional decrement, like seats but without seat IDs. Some promoters model a small no-show buffer, but GA capacity is usually a licensed safety limit, so any buffer is a business and venue decision, never a default. Also avoid showing exact remaining counts: it leaks inventory to bots and triggers panic traffic when the system is most fragile.
 
 </details>
 

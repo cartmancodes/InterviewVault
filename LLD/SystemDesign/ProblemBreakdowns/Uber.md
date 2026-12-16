@@ -499,7 +499,7 @@ Fares and rides are transactional records of what the rider agreed to and how th
 <details>
 <summary><strong>Q4 · Senior</strong> · Estimate the location write load, and say why a normal database fails.</summary>
 
-About 10 million drivers sending a location every 5 seconds is about 2 million writes a second. DynamoDB or PostgreSQL would fall over or need enormous capacity. The page notes 2M writes a second of 100 bytes on DynamoDB on-demand would cost over $200k a day. Proximity queries are also a problem, since without a geospatial structure you scan the table and compute the distance to every driver.
+About 10 million drivers sending a location every 5 seconds is about 2 million writes a second. DynamoDB or PostgreSQL would fall over or need enormous capacity. On DynamoDB on-demand, 2M writes a second of 100 bytes would cost on the order of $100k a day. Proximity queries are also a problem, since without a geospatial structure you scan the table and compute the distance to every driver.
 
 </details>
 

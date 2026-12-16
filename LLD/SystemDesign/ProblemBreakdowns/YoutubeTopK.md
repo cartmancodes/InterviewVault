@@ -657,7 +657,7 @@ Answer the question below to find your gaps.
 <details>
 <summary><strong>Q1 · Mid</strong> · What requirements would you clarify first for a top-K views system?</summary>
 
-The time windows, the window type, how big K can be, late-event tolerance, precision and latency. The page settles on tumbling windows of 1 hour, 1 day and 1 month plus all-time, K up to 1,000, results at most 1 minute behind, precise (no approximation), and responses in tens of milliseconds. Arbitrary time periods are out of scope. Small changes to these requirements change the design a lot.
+The time windows, the window type, how big K can be, late-event tolerance, precision and latency. A reasonable set is tumbling windows of 1 hour, 1 day and 1 month plus all-time, K up to 1,000, results at most 1 minute behind, precise (no approximation), and responses in tens of milliseconds. Arbitrary time periods are out of scope. Small changes to these requirements change the design a lot.
 
 </details>
 
@@ -710,7 +710,7 @@ The topic is already partitioned by video ID, so run a consumer per partition an
 <details>
 <summary><strong>Q8 · Senior</strong> · 70 database instances is wasteful. How does batching with Flink help?</summary>
 
-Many views hit a small set of popular videos, so aggregate before writing. A Flink job sums views per video over a 1 hour tumbling window and writes one row per video per hour. Writes shrink by roughly 2 to 100 times and arrive as a big batch, which databases handle well. Shard count can drop to about 5 to 10. The page also uses `BoundedOutOfOrdernessWatermarkStrategy` with about 30 seconds of lateness (under the 1 minute limit), and Flink checkpoints with Kafka offsets so it can rewind after a failure.
+Many views hit a small set of popular videos, so aggregate before writing. A Flink job sums views per video over a 1 hour tumbling window and writes one row per video per hour. Writes shrink by roughly 2 to 100 times and arrive as a big batch, which databases handle well. Shard count can drop to about 5 to 10. Also use `BoundedOutOfOrdernessWatermarkStrategy` with about 30 seconds of lateness (under the 1 minute limit), and Flink checkpoints with Kafka offsets so it can rewind after a failure.
 
 </details>
 
@@ -726,7 +726,7 @@ Two options. Coarser granularity: also store daily and monthly aggregates by cro
 <details>
 <summary><strong>Q10 · Staff</strong> · Could you drop the database and do top K inside Flink? When would you not?</summary>
 
-Yes. Keep window counts in Flink state (RocksDB moves state to disk), have a rolling-window aggregator emit counts, a top-K aggregator keep a heap per window, and write the result straight to Redis every minute, with no cron. Kafka offsets and checkpoints give recovery. The page warns that it relies on the interviewer and candidate knowing Flink well and generally does not recommend it for interviews.
+Yes. Keep window counts in Flink state (RocksDB moves state to disk), have a rolling-window aggregator emit counts, a top-K aggregator keep a heap per window, and write the result straight to Redis every minute, with no cron. Kafka offsets and checkpoints give recovery. It relies on the interviewer and candidate knowing Flink well, so it is generally not the best choice for interviews.
 
 </details>
 

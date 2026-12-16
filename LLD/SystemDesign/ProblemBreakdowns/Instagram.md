@@ -520,7 +520,7 @@ Functional: create posts with photos or videos and a caption, follow users, and 
 <details>
 <summary><strong>Q2 · Mid</strong> · What are the core entities, and how do you key the tables?</summary>
 
-User, Post (one entity for photos and videos), Media (the bytes in S3) and Follow (one-directional). In DynamoDB, the Follow table uses `followerId` as partition key and `followedId` as sort key, to list who a user follows. The Post table uses `userId` as partition key and a composite of `createdAt` and `postId` as sort key, for chronological order and uniqueness. A GSI on Follow with `followedId` as partition key and `followerId` as sort key finds followers. The page notes Instagram itself uses PostgreSQL for post metadata, so SQL can scale to this.
+User, Post (one entity for photos and videos), Media (the bytes in S3) and Follow (one-directional). In DynamoDB, the Follow table uses `followerId` as partition key and `followedId` as sort key, to list who a user follows. The Post table uses `userId` as partition key and a composite of `createdAt` and `postId` as sort key, for chronological order and uniqueness. A GSI on Follow with `followedId` as partition key and `followerId` as sort key finds followers. Instagram itself uses PostgreSQL for post metadata, so SQL can scale to this.
 
 </details>
 

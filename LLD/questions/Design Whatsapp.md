@@ -1265,7 +1265,7 @@ Assume about 200M of 1B users are connected at once. WhatsApp famously served 1 
 <details>
 <summary><strong>Q4 · Senior</strong> · How does end-to-end encryption change the design?</summary>
 
-Messages are scrambled on the sender's phone with keys only the participants hold, so the server stores and relays ciphertext it cannot read. The architecture (Inbox, pub/sub, 30-day retention) is unchanged, because it moves opaque payloads. Each device has its own keys, so the sender encrypts once per recipient device, which fits the per-client Inbox. The cost is features that need to read content, such as server-side search, which has to move to the client. Exhaustive security is out of scope here, so mention it and move on unless the interviewer asks.
+Messages are scrambled on the sender's phone with keys only the participants hold, so the server stores and relays ciphertext it cannot read. The architecture (Inbox, pub/sub, 30-day retention) is unchanged, because it moves opaque payloads. Each device has its own keys, so for 1:1 chats the sender encrypts once per recipient device, which fits the per-client Inbox. For groups, a per-sender group key (Sender Keys) means one encryption per message, with that key distributed pairwise to each device. The cost is features that need to read content, such as server-side search, which has to move to the client. Exhaustive security is out of scope here, so mention it and move on unless the interviewer asks.
 
 </details>
 

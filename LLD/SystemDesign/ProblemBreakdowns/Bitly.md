@@ -266,7 +266,7 @@ Each counter value is unique, eliminating the risk of collisions without the nee
 
 In a distributed environment, maintaining a single global counter can be challenging due to synchronization issues. All instances of our Primary Server would need to agree on the counter value. **We'll talk more about this when we get into scaling.**
 
-Sequential counters also produce predictable short codes, making URL enumeration possible. An attacker could iterate through codes to discover all URLs. If this is a concern, apply a reversible transformation (like XOR with a secret key) before base62 encoding, or accept the tradeoff since short URLs are often meant to be shared publicly anyway.
+Sequential counters also produce predictable short codes, making URL enumeration possible. An attacker could iterate through codes to discover all URLs. If this is a concern, apply a keyed bijective shuffle of the ID space (such as a small Feistel cipher) before base62 encoding, since a plain XOR with a secret flips the same bits every time and leaves neighbouring codes similar, or accept the tradeoff since short URLs are often meant to be shared publicly anyway.
 
 We also have to consider that the size of the short code continues to increase over time with this method.
 
@@ -490,7 +490,7 @@ A prefix fails uniqueness, because any two URLs sharing the first N characters g
 <details>
 <summary><strong>Q5 · Senior</strong> · Compare hashing the URL with a counter for generating short codes. Which would you pick?</summary>
 
-Hash plus base62, taking the first N characters, is simple and deterministic. Collisions still grow with the number of stored codes (probability `n / |S|`), so you need a UNIQUE constraint and bounded retries with a salt, which adds a database check on writes. A **counter encoded in base62** guarantees uniqueness with no checks and is cheap. Its costs are predictable codes, which can be enumerated, and a shared counter to coordinate. I would pick the counter. If predictability matters, apply a reversible transformation such as XOR with a secret key before encoding.
+Hash plus base62, taking the first N characters, is simple and deterministic. Collisions still grow with the number of stored codes (probability `n / |S|`), so you need a UNIQUE constraint and bounded retries with a salt, which adds a database check on writes. A **counter encoded in base62** guarantees uniqueness with no checks and is cheap. Its costs are predictable codes, which can be enumerated, and a shared counter to coordinate. I would pick the counter. If predictability matters, apply a keyed bijective shuffle such as a small Feistel cipher over the code space before encoding (plain XOR leaves neighbouring codes similar).
 
 </details>
 
@@ -534,7 +534,7 @@ Make the short code the **primary key**. That gives a B-tree index and enforces 
 <details>
 <summary><strong>Q11 · Senior</strong> · Where do you add caching, and what are the trade-offs?</summary>
 
-Put Redis or Memcached between the server and the database. On a hit the server returns the URL from memory (about 100ns versus about 0.1ms on SSD). On a miss it reads the database and stores the result with a TTL. Costs are invalidation (minor, since URLs rarely change), a cold cache after startup, limited memory needing an eviction policy such as LRU, and one more component. A CDN with edge logic, such as Cloudflare Workers, can answer popular codes near the user without reaching the origin. It buys latency for more cost, invalidation complexity across nodes and edge limits on execution time and libraries.
+Put Redis or Memcached between the server and the database. On a hit the server returns the URL from Redis in roughly 0.5–1 ms including the network hop, versus roughly 1–5 ms for an indexed database read (more under load), and, more importantly, the hit takes that read off the database. On a miss it reads the database and stores the result with a TTL. Costs are invalidation (minor, since URLs rarely change), a cold cache after startup, limited memory needing an eviction policy such as LRU, and one more component. A CDN with edge logic, such as Cloudflare Workers, can answer popular codes near the user without reaching the origin. It buys latency for more cost, invalidation complexity across nodes and edge limits on execution time and libraries.
 
 </details>
 

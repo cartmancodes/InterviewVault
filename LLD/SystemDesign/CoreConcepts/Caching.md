@@ -389,14 +389,14 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 <details>
 <summary><strong>Q1 · Mid</strong> · You add a cache to your design and the interviewer asks "why do you need it?" How do you justify it?</summary>
 
-Not by reflex. First establish the problem, then quantify it. The page lists four triggers: a **read-heavy workload**, **expensive queries** (such as a 200 ms feed join), **high database CPU** (such as 80% at peak just serving repeated reads) and a **latency requirement** the database cannot meet (sub-10 ms against 30-50 ms queries). Then explain how caching solves that specific number. For scale, a profile read of about 50 ms from Postgres versus about 1 ms from Redis is a 50x gain, because memory avoids the disk access every query pays.
+Not by reflex. First establish the problem, then quantify it. Four triggers justify one: a **read-heavy workload**, **expensive queries** (such as a 200 ms feed join), **high database CPU** (such as 80% at peak just serving repeated reads) and a **latency requirement** the database cannot meet (sub-10 ms against 30-50 ms queries). Then explain how caching solves that specific number. Be careful with simple lookups: an indexed primary-key read takes roughly 1-5 ms (often sub-millisecond on the database host, because the row is in the buffer cache), and a Redis hit still pays a network round trip of about 0.5-1 ms, so caching a cheap read buys little latency. The large gains come from caching expensive queries (joins and aggregations of 50-200 ms or more) and from taking read QPS off the primary.
 
 </details>
 
 <details>
 <summary><strong>Q2 · Senior</strong> · Your app has 10M daily active users, each making 20 requests a day. Estimate the read load and explain why you need a cache.</summary>
 
-10M users times 20 requests is **200M reads per day**, which is roughly 2,300 reads per second on average (200M divided by about 86,400 seconds), and peak will be higher. Even with indexes, each query takes 20-50 ms, so the database is the bottleneck. A cache drops reads to under 2 ms and takes most of the load off the database. The trade-off to name is the new complexity: invalidation and what happens when the cache fails.
+10M users times 20 requests is **200M reads per day**, which is roughly 2,300 reads per second on average (200M divided by about 86,400 seconds), and peak will be higher. A simple indexed read takes roughly 1-5 ms, so a few thousand of them per second is within one tuned database's reach. The case for a cache rests on peaks several times the average, on reads that are really joins or aggregations costing tens of milliseconds, and on keeping headroom on the primary. A cache hit at about 0.5-1 ms serves most reads and takes that load off the database. The trade-off to name is the new complexity: invalidation and what happens when the cache fails.
 
 </details>
 
@@ -470,7 +470,7 @@ That is a **cache stampede** (thundering herd): for a brief window every request
 <details>
 <summary><strong>Q12 · Staff</strong> · A user changes their profile picture, but other users keep seeing the old one. Why, and how do you fix it?</summary>
 
-Most systems write to the database first, so there is a window where the cache still holds the old value. There is no perfect solution, so choose by how fresh the data must be. **Invalidate on write**: delete the cache entry after updating the database so the next read repopulates it. **Short TTLs** let slightly stale data live briefly. For feeds, metrics and analytics you can **accept eventual consistency**. For a profile, the page's example is a 10-minute TTL plus deleting the entry immediately when the user edits.
+Most systems write to the database first, so there is a window where the cache still holds the old value. There is no perfect solution, so choose by how fresh the data must be. **Invalidate on write**: delete the cache entry after updating the database so the next read repopulates it. **Short TTLs** let slightly stale data live briefly. For feeds, metrics and analytics you can **accept eventual consistency**. For a profile, a good example is a 10-minute TTL plus deleting the entry immediately when the user edits.
 
 </details>
 

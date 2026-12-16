@@ -585,7 +585,7 @@ A strictly consistent global counter needs consensus or a single leader, which b
 <details>
 <summary><strong>Q12 · Staff</strong> · Clock skew between gateways: does it matter?</summary>
 
-For approximate algorithms such as token bucket and sliding window counter, skew under 100 ms is within the error tolerance. For exact algorithms like sliding window log, you need NTP skew under 10 ms or a single time source. The page's remedy is calling Redis `TIME` inside the Lua script, so the counter and timestamp share one clock.
+For approximate algorithms such as token bucket and sliding window counter, skew under 100 ms is within the error tolerance. For exact algorithms like sliding window log, you need NTP skew under 10 ms or a single time source. The remedy is calling Redis `TIME` inside the Lua script, so the counter and timestamp share one clock.
 
 </details>
 

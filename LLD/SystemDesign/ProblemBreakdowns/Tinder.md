@@ -604,7 +604,7 @@ Core features are profile with preferences, a stack of nearby matching profiles,
 <details>
 <summary><strong>Q2 · Mid</strong> · Estimate the swipe write volume, and say what it implies for the design.</summary>
 
-20M daily users at about 100 swipes a day is about 2B swipes a day. That is far too much for one database partition, and swipes are far more frequent than profile edits. So swipes get their own service and their own store, which scales independently and is partitioned. (The page's high-level section uses 200 swipes and 4B for the same math. Use the figure you stated up front and stay consistent.)
+20M daily users at about 100 swipes a day is about 2B swipes a day. That is far too much for one database partition, and swipes are far more frequent than profile edits. So swipes get their own service and their own store, which scales independently and is partitioned. (Some estimates use 200 swipes a day and 4B for the same math. Use the figure you stated up front and stay consistent.)
 
 </details>
 
@@ -641,7 +641,7 @@ Polling for reciprocal swipes cannot notify the swiper immediately, so it fails 
 <details>
 <summary><strong>Q7 · Staff</strong> · How do you put both swipes of a pair in one place, and what are the costs?</summary>
 
-Build a pair key by sorting the two user IDs, such as `smaller_id:larger_id`, and use it as the partition key. Both directions of a pair then share a partition. That alone does not make "write my swipe, read theirs" atomic: a CQL batch can only hold writes, so the page's `SELECT` inside a batch is a sketch, not valid CQL. Once the pair lives in one partition, a **lightweight transaction** works, because LWTs are limited to a single partition. Another option is to write your swipe and then read the partition, both at `QUORUM`: a later reader always sees the earlier write, so a match is never missed, though both sides may detect it, so match creation must be idempotent. The costs are partitions that grow as histories accumulate and hot partitions for very active users.
+Build a pair key by sorting the two user IDs, such as `smaller_id:larger_id`, and use it as the partition key. Both directions of a pair then share a partition. That alone does not make "write my swipe, read theirs" atomic: a CQL batch can only hold writes, so a `SELECT` inside a batch is not valid CQL. Once the pair lives in one partition, a **lightweight transaction** works, because LWTs are limited to a single partition. Another option is to write your swipe and then read the partition, both at `QUORUM`: a later reader always sees the earlier write, so a match is never missed, though both sides may detect it, so match creation must be idempotent. The costs are partitions that grow as histories accumulate and hot partitions for very active users.
 
 </details>
 
@@ -685,7 +685,7 @@ Filter the feed against the swipe database using a contains check, which is effi
 <details>
 <summary><strong>Q13 · Staff</strong> · The user has a very large swipe history. When would you use a Bloom filter, and what are its trade-offs?</summary>
 
-For users with swipe histories too large for a cache or contains check, store a **Bloom filter** of swiped IDs. It may report a false positive, so you might hide a profile the user never swiped on. It never produces a false negative, so a swiped profile is never shown again. The cost is managing it. It must be updated, and rebuilding it from swipe data after a cache outage is expensive at scale. The page calls this somewhat over-engineered but valid.
+For users with swipe histories too large for a cache or contains check, store a **Bloom filter** of swiped IDs. It may report a false positive, so you might hide a profile the user never swiped on. It never produces a false negative, so a swiped profile is never shown again. The cost is managing it. It must be updated, and rebuilding it from swipe data after a cache outage is expensive at scale. It is somewhat over-engineered but valid.
 
 </details>
 

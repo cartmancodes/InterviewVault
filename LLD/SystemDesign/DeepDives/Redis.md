@@ -319,7 +319,7 @@ Answer the question below to find your gaps.
 <details>
 <summary><strong>Q1 · Mid</strong> · Redis is single-threaded. Why is it still fast, and what does that give you?</summary>
 
-Everything lives in **memory** and each command is simple, so it runs in microseconds and a single core is rarely the bottleneck. Executing one command at a time means no locks are needed and every command, including a Lua script, is **atomic**. The page puts a node at roughly 100K writes per second with sub-millisecond reads. Newer versions offload I/O and background work to other threads, but the mental model stays one command at a time, in order.
+Everything lives in **memory** and each command is simple, so it runs in microseconds and a single core is rarely the bottleneck. Executing one command at a time means no locks are needed and every command, including a Lua script, is **atomic**. A node handles roughly 100K writes per second with sub-millisecond reads. Newer versions offload I/O and background work to other threads, but the mental model stays one command at a time, in order.
 
 </details>
 

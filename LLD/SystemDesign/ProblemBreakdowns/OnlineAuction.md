@@ -654,7 +654,7 @@ Use **pub/sub** (Redis Pub/Sub, Kafka or custom). A server that accepts a bid pu
 <details>
 <summary><strong>Q13 · Staff</strong> · Estimate the bid throughput and storage for 10M concurrent auctions.</summary>
 
-With about 100 bids per auction over a week, `10M * 100 / 7 days` is about 140M bids per day, roughly 1,400 per second, and the page designs for 10x that, about **15K bids per second** at peak. Storage: 520M auctions per year at 1KB plus 100 bids at 500 bytes each is about 25TB per year. Storage is manageable, but 15K writes per second, each a conditional update plus an insert, is past what one Postgres primary handles comfortably, so shard by auction ID. Since every read and write for an auction lands on one shard, there are no scatter-gather queries.
+With about 100 bids per auction over a week, `10M * 100 / 7 days` is about 140M bids per day, roughly 1,400 per second, so design for 10x that, about **15K bids per second** at peak. Storage: 520M auctions per year at 1KB plus 100 bids at 500 bytes each is about 25TB per year. Storage is manageable, but 15K writes per second, each a conditional update plus an insert, is past what one Postgres primary handles comfortably, so shard by auction ID. Since every read and write for an auction lands on one shard, there are no scatter-gather queries.
 
 </details>
 

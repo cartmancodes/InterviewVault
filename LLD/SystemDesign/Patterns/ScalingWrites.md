@@ -464,7 +464,7 @@ Do not jump to sharding. First do **back-of-the-envelope math**: what is the rea
 <details>
 <summary><strong>Q2 · Senior</strong> · Why can Cassandra absorb more writes than a traditional relational database, and what do you give up?</summary>
 
-Cassandra appends to a **commit log** and writes sequentially, instead of updating data in place with expensive seeks. As a rough rule, that is 10,000+ writes per second on modest hardware against roughly 1,000 for a traditional relational database doing the same work. The price is read performance: reads may check multiple files and merge results. This is the write versus read tension, so choose based on which side is your bottleneck. Time-series stores and column stores such as ClickHouse make similar trades.
+Cassandra appends to a **commit log** and an in-memory memtable and flushes sequentially, instead of updating B-tree pages in place. A tuned relational node already takes roughly 10-20k simple writes per second, depending on hardware and query shape, and far fewer when the work is random in-place updates on modest disks or rows with many indexes. Cassandra's edge is that sequential appends sustain higher per-node write rates, and it adds capacity by adding nodes. The price is read performance: reads may check multiple files and merge results. This is the write versus read tension, so choose based on which side is your bottleneck. Time-series stores and column stores such as ClickHouse make similar trades.
 
 </details>
 

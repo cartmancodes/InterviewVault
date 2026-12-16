@@ -550,7 +550,7 @@ It only parses the schedule, computes `nextRunAt` and writes one row, so creatio
 <details>
 <summary><strong>Q4 · Senior</strong> · A naive <code>SELECT ... WHERE next_run_at &lt;= now()</code> poll stops working. How do you evolve the dispatch loop?</summary>
 
-The naive scan costs O(total jobs), and `next_run_at` is constantly rewritten, which hurts the index. Step one is a B-tree index plus a bounded **lookahead window** (the page uses 30 seconds), batching with `FOR UPDATE SKIP LOCKED` so several dispatchers in a shard can cooperate. Next, **time-bucketed tables** partitioned by minute so each tick touches only a small recent partition, and old partitions are dropped by DDL. At the top tier, pre-load the next few minutes into an in-process **min-heap** keyed on `nextRunAt`, touching the DB only on bucket load and run write. The trade-off is that the heap must be rebuilt on restart, so bucket loading on failover has to be fast.
+The naive scan costs O(total jobs), and `next_run_at` is constantly rewritten, which hurts the index. Step one is a B-tree index plus a bounded **lookahead window** (for example 30 seconds), batching with `FOR UPDATE SKIP LOCKED` so several dispatchers in a shard can cooperate. Next, **time-bucketed tables** partitioned by minute so each tick touches only a small recent partition, and old partitions are dropped by DDL. At the top tier, pre-load the next few minutes into an in-process **min-heap** keyed on `nextRunAt`, touching the DB only on bucket load and run write. The trade-off is that the heap must be rebuilt on restart, so bucket loading on failover has to be fast.
 
 </details>
 

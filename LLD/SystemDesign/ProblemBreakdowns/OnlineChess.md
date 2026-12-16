@@ -570,14 +570,14 @@ The top 50 is cheap with an index on rating, but `COUNT(*) WHERE rating > :me` c
 <details>
 <summary><strong>Q13 · Staff</strong> · How do you make sure a rating change from a finished game is never lost or double-applied?</summary>
 
-The game result written to the Game row is the single commit point, and each game stores pre-game ratings, so ELO is derivable from completed games. An apply step fans the delta out to the Players row and the sorted set, keyed on `gameId` so a retry is a no-op. Periodic reconciliation recomputes from completed games, and the whole set can be rebuilt. Neither store is a second source of truth.
+The game result written to the Game row is the single commit point, and each game stores pre-game ratings, so Elo is derivable from completed games. An apply step fans the delta out to the Players row and the sorted set, keyed on `gameId` so a retry is a no-op. Periodic reconciliation recomputes from completed games, and the whole set can be rebuilt. Neither store is a second source of truth.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Mid</strong> · What is ELO and what is a time control?</summary>
+<summary><strong>Q14 · Mid</strong> · Matchmaking pairs players within a rating window and the same time control. How do you trade match quality against wait time?</summary>
 
-ELO is a single rating number that rises on a win and falls on a loss, by more when you beat a stronger player. A **time control** is how much time each side gets (for example 3 minutes plus 2 seconds per move), and players are only matched against someone who picked the same one. Interviewers do not expect you to know chess rules beyond this.
+The time control is a hard filter, since players only accept the clock they picked. The rating window is the tunable part. A narrow window, say plus or minus 200 Elo, gives fair games, but players at the rating extremes have almost no peers online and wait forever. A wide window matches quickly but hands out lopsided games and large rating swings. The usual answer is to start narrow and **widen with wait time** up to a cap, then expire the request and tell the player to try later. Tune the starting window, growth rate and cap against real wait-time data, and accept that rare pools such as top players at 3am still wait longest, because nobody is online.
 
 </details>
 

@@ -222,7 +222,7 @@ Redis persistence does not help because the dataset must still fit in RAM, and t
 <details>
 <summary><strong>Q6 · Staff</strong> · How would you decide today whether to build this Kafka-plus-relay assembly or use a managed alternative?</summary>
 
-The page's closing argument is that the pattern outlived the architecture: keep the backlog where it cannot run out of memory and let the fast layer hold only what is in flight. Modern tools absorb that separation. Kafka with consumer groups can run job systems directly, and SQS bundles durable buffering with acknowledgment, retries, and dead-letter handling, though scheduling, priority, and dedup may still live elsewhere. Durable-execution engines like Temporal persist every step of a job. Build a bridge only if existing semantics make a rewrite too costly, as at Slack.
+The lesson is that the pattern outlived the architecture: keep the backlog where it cannot run out of memory and let the fast layer hold only what is in flight. Modern tools absorb that separation. Kafka with consumer groups can run job systems directly, and SQS bundles durable buffering with acknowledgment, retries, and dead-letter handling, though scheduling, priority, and dedup may still live elsewhere. Durable-execution engines like Temporal persist every step of a job. Build a bridge only if existing semantics make a rewrite too costly, as at Slack.
 
 </details>
 

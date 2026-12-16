@@ -265,7 +265,7 @@ The broader system-design lesson is a shift in where complexity lives. Thousands
 <details>
 <summary><strong>Q1 · Mid</strong> · Why not just ask a generic LLM to recommend titles from a member's history?</summary>
 
-A generic LLM has language skill but the wrong objective. The page lists four failures: **popularity bias** (global hits drown out one member's taste), **hallucination** (it can name titles that are not in the catalog), **weak personalization**, and **business constraints** (a good ranking balances content types and long-term outcomes, not just the next click). GenRec reuses the LLM's representation power but replaces open-ended generation with a learned, catalog-constrained ranking decision.
+A generic LLM has language skill but the wrong objective. It fails in four ways: **popularity bias** (global hits drown out one member's taste), **hallucination** (it can name titles that are not in the catalog), **weak personalization**, and **business constraints** (a good ranking balances content types and long-term outcomes, not just the next click). GenRec reuses the LLM's representation power but replaces open-ended generation with a learned, catalog-constrained ranking decision.
 
 </details>
 

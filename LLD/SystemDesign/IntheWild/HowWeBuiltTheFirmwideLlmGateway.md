@@ -523,7 +523,7 @@ Size the limit against the provider's quota: `per-user limit = provider quota ÷
 <details>
 <summary><strong>Q4 · Staff</strong> · What conditions would make you reverse the no-Redis decision?</summary>
 
-Any one of three. Per-user limits must be tight, sized close to the provider quota so the multiplied headroom no longer fits. Rate limits become a chargeback or fairness mechanism, since approximation is fine for "do not melt the provider" but not for "this team gets exactly this share". Or write volume crosses the Postgres threshold, where Redis arrives anyway to shed database writes. The third is the likeliest, which makes the decision self-correcting. The page's phase 2 plan uses thresholds, not a date.
+Any one of three. Per-user limits must be tight, sized close to the provider quota so the multiplied headroom no longer fits. Rate limits become a chargeback or fairness mechanism, since approximation is fine for "do not melt the provider" but not for "this team gets exactly this share". Or write volume crosses the Postgres threshold, where Redis arrives anyway to shed database writes. The third is the likeliest, which makes the decision self-correcting. The phase 2 plan uses thresholds, not a date.
 
 </details>
 
@@ -583,7 +583,7 @@ Deleting rows does not return disk to the OS. It leaves dead tuples for autovacu
 <details>
 <summary><strong>Q12 · Staff</strong> · At what scale does Postgres become the second bottleneck, what is the standard fix, and why can this design live without it?</summary>
 
-The page puts it at roughly 1,000 requests per second, or about ten instances. Every instance updates the same key, user, and team rows, causing lock contention, deadlocks, and connection-pool exhaustion. LiteLLM's fix queues updates in Redis and lets one lock-holding instance aggregate and commit them in one transaction. Without Redis, this design relies on three things: S3 took the largest writer off the database, `proxy_batch_write_at` batches the rest (weaker, since instances still contend), and the connection pool is sized against `instances × workers`. Watch deadlock counts and connection saturation next to the upstream 429 rate.
+It becomes a bottleneck at roughly 1,000 requests per second, or about ten instances. Every instance updates the same key, user, and team rows, causing lock contention, deadlocks, and connection-pool exhaustion. LiteLLM's fix queues updates in Redis and lets one lock-holding instance aggregate and commit them in one transaction. Without Redis, this design relies on three things: S3 took the largest writer off the database, `proxy_batch_write_at` batches the rest (weaker, since instances still contend), and the connection pool is sized against `instances × workers`. Watch deadlock counts and connection saturation next to the upstream 429 rate.
 
 </details>
 

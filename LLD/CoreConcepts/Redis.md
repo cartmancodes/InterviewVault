@@ -994,7 +994,7 @@ Throughput is bound by one core, so adding cores does not help. Scale **out**: a
 <details>
 <summary><strong>Q8 · Senior</strong> · How would you configure persistence for a session store versus a pure cache?</summary>
 
-For a **session store**, use AOF `everysec` plus periodic RDB for backups, which is the page's production recommendation, accepting up to about 1 second of loss. For a **pure cache**, you can disable both, since data can be rebuilt from the source. Watch the cost of RDB: `BGSAVE` forks, and on a write-heavy 100GB instance copy-on-write can briefly push memory to 150-200GB, so provision RAM for that or snapshot from a replica.
+For a **session store**, use AOF `everysec` plus periodic RDB for backups, a common production setup, accepting up to about 1 second of loss. For a **pure cache**, you can disable both, since data can be rebuilt from the source. Watch the cost of RDB: `BGSAVE` forks, and on a write-heavy 100GB instance copy-on-write can briefly push memory to 150-200GB, so provision RAM for that or snapshot from a replica.
 
 </details>
 
@@ -1054,7 +1054,7 @@ That is a **thundering herd**. Use **stale-while-revalidate**: store `fresh_unti
 <details>
 <summary><strong>Q16 · Staff</strong> · How do you choose the fresh and stale windows for SWR, and what happens if the database goes down?</summary>
 
-The oldest data a user can see is roughly `stale_until` minus the time the entry was written (a key nobody reads during the stale window is served at full age on the next read), so set it to what the product tolerates. The page's example is 60s fresh and 30 minutes stale. If the database is down, readers keep getting stale data until `stale_until`, and a circuit breaker can extend that window instead of surfacing errors. Past `stale_until` the entry is dead and the next read must load synchronously. Add probabilistic early refresh to avoid bunching refreshes at the deadline, and cache not-found results with a shorter TTL.
+The oldest data a user can see is roughly `stale_until` minus the time the entry was written (a key nobody reads during the stale window is served at full age on the next read), so set it to what the product tolerates. For example, 60s fresh and 30 minutes stale. If the database is down, readers keep getting stale data until `stale_until`, and a circuit breaker can extend that window instead of surfacing errors. Past `stale_until` the entry is dead and the next read must load synchronously. Add probabilistic early refresh to avoid bunching refreshes at the deadline, and cache not-found results with a shorter TTL.
 
 </details>
 
@@ -1068,14 +1068,14 @@ Reader A misses the cache, reads the old value from the DB, and is slow. Writer 
 <details>
 <summary><strong>Q18 · Staff</strong> · Compare cache invalidation strategies and say which you default to.</summary>
 
-**TTL only** is trivial and fine when staleness is tolerable. **Delete on write** is cheap but has the race above. **Version increment** is race-free and cheap, so it is the page's default for programmatic invalidation. **CAS via Lua** helps when concurrent writers compete to fill the cache. **CDC-based invalidation** covers many systems off one source of truth, at the highest complexity. Pick the simplest one whose failure mode your data can tolerate.
+**TTL only** is trivial and fine when staleness is tolerable. **Delete on write** is cheap but racy: a slow reader that loaded the old value before the write can put it back into the cache after the delete. **Version increment** is race-free and cheap, so it is a good default for programmatic invalidation. **CAS via Lua** helps when concurrent writers compete to fill the cache. **CDC-based invalidation** covers many systems off one source of truth, at the highest complexity. Pick the simplest one whose failure mode your data can tolerate.
 
 </details>
 
 <details>
 <summary><strong>Q19 · Senior</strong> · Pub/Sub or Streams for a job queue? What do you lose with Pub/Sub?</summary>
 
-Use **Streams** whenever you cannot lose messages. Pub/Sub is fire-and-forget: a subscriber that is disconnected misses the message forever, and there is no ack, replay or consumer group. A slow subscriber is disconnected when its output buffer overflows. Streams add persistence, consumer groups, `XACK` for at-least-once delivery and replay. Pub/Sub still fits cache invalidation and presence, and a good pattern is Pub/Sub as the "wake up" with the real work in a durable store.
+Use **Streams** when you need acks and replay, and remember they are only as durable as AOF and replication. If loss is unacceptable, use Kafka or a database. Pub/Sub is fire-and-forget: a subscriber that is disconnected misses the message forever, and there is no ack, replay or consumer group. A slow subscriber is disconnected when its output buffer overflows. Streams add persistence, consumer groups, `XACK` for at-least-once delivery and replay. Pub/Sub still fits cache invalidation and presence, and a good pattern is Pub/Sub as the "wake up" with the real work in a durable store.
 
 </details>
 

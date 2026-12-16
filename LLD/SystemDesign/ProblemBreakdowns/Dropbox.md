@@ -587,7 +587,7 @@ Functional: upload, download, share files and view files shared with you, and au
 <details>
 <summary><strong>Q2 · Mid</strong> · Where do you store the file bytes and where do you store the metadata, and why?</summary>
 
-Bytes go in **blob storage** such as S3 or Google Cloud Storage. It scales to a virtually unlimited number of files and survives server failures, which local disk on the backend does not. Metadata (id, name, size, mime type, uploader) goes in a database. The page uses DynamoDB because the data is loosely structured and mostly fetched by user, but says a SQL database like Postgres would work just as well.
+Bytes go in **blob storage** such as S3 or Google Cloud Storage. It scales to a virtually unlimited number of files and survives server failures, which local disk on the backend does not. Metadata (id, name, size, mime type, uploader) goes in a database. DynamoDB fits because the data is loosely structured and mostly fetched by user, but a SQL database like Postgres would work just as well.
 
 </details>
 
@@ -640,7 +640,7 @@ Four reasons. **Timeouts**: at 100Mbps, 50GB takes about 4000 seconds, roughly 1
 <details>
 <summary><strong>Q9 · Senior</strong> · How does chunking fix this, and where must the chunking happen?</summary>
 
-Break the file into 5-10MB chunks and upload them one at a time or in parallel, which also enables a progress bar and resume. Chunking must happen on the **client**. Chunking on the server defeats the purpose, because the whole file would already have been uploaded to get it there. Track each chunk's status (`uploaded`, `uploading`, `not-uploaded`) in the metadata so a resume uploads only what is missing.
+Break the file into chunks of about 8-16MB (S3 multipart allows at most 10,000 parts, so a 50GB file needs parts above about 5MB) and upload them one at a time or in parallel, which also enables a progress bar and resume. Chunking must happen on the **client**. Chunking on the server defeats the purpose, because the whole file would already have been uploaded to get it there. Track each chunk's status (`uploaded`, `uploading`, `not-uploaded`) in the metadata so a resume uploads only what is missing.
 
 </details>
 

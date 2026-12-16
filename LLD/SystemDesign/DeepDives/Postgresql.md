@@ -898,7 +898,7 @@ Don't. Every index makes **writes slower** because each one must be updated and 
 <details>
 <summary><strong>Q2 · Mid</strong> · Users need to search posts by text, filter by metadata and find posts near them. Do you add Elasticsearch, MongoDB and a geo database?</summary>
 
-Start with PostgreSQL alone. **GIN** indexes give full-text search (`tsvector`) and fast `JSONB` queries, and **PostGIS** with a GiST index handles "within 5 km" queries. This keeps the architecture simple and cheaper to run. Reach for Elasticsearch only for needs the built-in search can't meet: faceted search, fuzzy or search-as-you-type, advanced relevancy, or distributed search over very large data. The page's rule of thumb is that full-text search works well up to tens of millions of documents.
+Start with PostgreSQL alone. **GIN** indexes give full-text search (`tsvector`) and fast `JSONB` queries, and **PostGIS** with a GiST index handles "within 5 km" queries. This keeps the architecture simple and cheaper to run. Reach for Elasticsearch only for needs the built-in search can't meet: faceted search, fuzzy or search-as-you-type, advanced relevancy, or distributed search over very large data. A rough rule of thumb is that Postgres full-text search works well up to tens of millions of documents.
 
 </details>
 
@@ -919,7 +919,7 @@ A **partial index**: `CREATE INDEX ... ON users(email) WHERE status = 'active'`.
 <details>
 <summary><strong>Q5 · Senior</strong> · Estimate: a service needs about 30K simple indexed reads per second and 8K inserts per second. How do you decide whether one PostgreSQL node is enough?</summary>
 
-Reads are comfortable: the page puts simple indexed lookups at tens of thousands per second per core (often 50K or more), as long as the working set fits in RAM. Writes are the part to check, because every commit waits on a **WAL flush**. The page's rough figure is about 5K simple inserts per second per core, and fewer for updates that touch several indexes. So 8K inserts is plausible on a multi-core node with concurrent connections and batched commits, but it is close enough to the ceiling that you benchmark on real hardware and plan the next steps: batching, write offloading, partitioning, then sharding. Replicas add read capacity and availability, not write capacity.
+Reads are comfortable: simple indexed lookups run at tens of thousands per second on one node (often 50K or more), as long as the working set fits in RAM. Writes are the part to check, because every commit waits on a **WAL flush**. A rough planning figure is roughly 10-20k simple writes per second for a tuned node, depending on hardware and query shape, because WAL flushes rather than core count usually set the ceiling, and fewer for updates that touch several indexes. So 8K inserts is plausible on a tuned node with concurrent connections and batched (group) commits, but it is close enough to the ceiling that you benchmark on real hardware and plan the next steps: batching, write offloading, partitioning, then sharding. Replicas add read capacity and availability, not write capacity.
 
 </details>
 

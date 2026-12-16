@@ -493,7 +493,7 @@ When `N` changes, nearly every key maps to a different node. At 1 TB that means 
 <details>
 <summary><strong>Q3 · Mid</strong> · What are virtual nodes and how many do you use?</summary>
 
-Each physical node is placed at many positions on the ring. With 3 nodes and 3 vnodes each, the ring can still be badly unbalanced. With 100-300 vnodes per node it becomes near-uniform. The page's sweet spot is **150 vnodes per node for about 10 nodes**, which gives a 1,500-entry sorted array and a binary search of about 11 comparisons. The trade-off is a larger routing table and more, smaller arcs to hand off on join or leave, so profile real access patterns.
+Each physical node is placed at many positions on the ring. With 3 nodes and 3 vnodes each, the ring can still be badly unbalanced. With 100-300 vnodes per node it becomes near-uniform. A good sweet spot is **150 vnodes per node for about 10 nodes**, which gives a 1,500-entry sorted array and a binary search of about 11 comparisons. The trade-off is a larger routing table and more, smaller arcs to hand off on join or leave, so profile real access patterns.
 
 </details>
 
@@ -562,7 +562,7 @@ Nodes gossip heartbeats. After `T` missed beats a node is marked down and its ar
 <details>
 <summary><strong>Q12 · Staff</strong> · One key gets a huge share of traffic. How do you handle reads and writes?</summary>
 
-For reads: raise the replication factor for that key or replicate it to every node, add a small client-local L1 cache, and use **single-flight** so one loader hits the origin on a miss. The page's example is an L1 with ~70% hits and an L2 catching 90% of the rest, leaving about `(1 - 0.7) × (1 - 0.9) = 3%` of raw traffic at the origin. For writes: split the key into `K` sub-keys and aggregate on read, batch with `INCRBY`, or give it a dedicated shard. Detect hot keys with a frequency sketch, and HeavyKeeper over-counts less than Count-Min.
+For reads: raise the replication factor for that key or replicate it to every node, add a small client-local L1 cache, and use **single-flight** so one loader hits the origin on a miss. For example, an L1 with ~70% hits and an L2 catching 90% of the rest, leaving about `(1 - 0.7) × (1 - 0.9) = 3%` of raw traffic at the origin. For writes: split the key into `K` sub-keys and aggregate on read, batch with `INCRBY`, or give it a dedicated shard. Detect hot keys with a frequency sketch, and HeavyKeeper over-counts less than Count-Min.
 
 </details>
 

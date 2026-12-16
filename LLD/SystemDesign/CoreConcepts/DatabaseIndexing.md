@@ -652,14 +652,14 @@ A **composite index** on `(user_id, created_at)`. Two separate indexes force the
 <details>
 <summary><strong>Q13 · Staff</strong> · How do you decide the column order in a composite index?</summary>
 
-The index is usable only for **prefixes** of its column list, so `(user_id, created_at)` helps queries that filter on `user_id` but not queries on `created_at` alone. Order by how the query uses each column: columns compared with **equality** go first, then the **range or sort** column, because once the index hits a range it cannot use the columns after it for seeking. The page quotes the common advice to order from most to least selective, but it adds that query patterns can trump that, and in practice selectivity is only a tie-breaker among the equality columns. If you often sort by a column, putting it last can eliminate an expensive sort even if it is not very selective. Examples from the page: `(customer_id, order_date)` for order history, `(status, priority, created_at)` for event processing and `(user_id, type, timestamp)` for activity feeds.
+The index is usable only for **prefixes** of its column list, so `(user_id, created_at)` helps queries that filter on `user_id` but not queries on `created_at` alone. Order by how the query uses each column: columns compared with **equality** go first, then the **range or sort** column, because once the index hits a range it cannot use the columns after it for seeking. The common advice is to order from most to least selective, but query patterns can trump that, and in practice selectivity is only a tie-breaker among the equality columns. If you often sort by a column, putting it last can eliminate an expensive sort even if it is not very selective. Examples: `(customer_id, order_date)` for order history, `(status, priority, created_at)` for event processing and `(user_id, type, timestamp)` for activity feeds.
 
 </details>
 
 <details>
 <summary><strong>Q14 · Senior</strong> · What is a covering index and when is it worth it?</summary>
 
-A covering index includes every column the query needs, so the database answers from the index without fetching the table page. For a feed that shows likes, `CREATE INDEX ... ON posts(user_id, created_at) INCLUDE (likes)` avoids a page lookup per row. The trade-off is a larger index plus maintenance cost. The page says it is more of a niche optimization today, because modern optimizers do well with regular indexes. Use it for frequently run, read-heavy queries needing few columns from large tables, and err toward simplicity otherwise.
+A covering index includes every column the query needs, so the database answers from the index without fetching the table page. For a feed that shows likes, `CREATE INDEX ... ON posts(user_id, created_at) INCLUDE (likes)` avoids a page lookup per row. The trade-off is a larger index plus maintenance cost. It is more of a niche optimization today, because modern optimizers do well with regular indexes. Use it for frequently run, read-heavy queries needing few columns from large tables, and err toward simplicity otherwise.
 
 </details>
 

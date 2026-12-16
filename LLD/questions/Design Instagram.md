@@ -490,7 +490,7 @@ In scope are three things: create a post with photos or videos and a caption, fo
 </details>
 
 <details>
-<summary><strong>Q2 · Senior</strong> · Do a quick back-of-envelope on write rate and media storage from the page's numbers.</summary>
+<summary><strong>Q2 · Senior</strong> · Do a quick back-of-envelope on write rate and media storage for 100M posts a day with photos up to 8MB.</summary>
 
 100M posts a day is roughly 100M / 86,400, about **1,200 posts per second** on average, with peaks well above that. Storage is bounded by the media limits: if every post carried an 8MB photo, that would be a ceiling of about 800TB of originals a day, before the extra resized variants. Reads dominate, because every post is viewed by many followers. The conclusion is that the post write rate is modest, while **media bytes** and **feed reads** are the real scaling axes. That is why media goes to object storage plus a CDN and feeds are precomputed.
 
@@ -559,7 +559,7 @@ Do **not** remove them synchronously. Scanning a 1,000-entry list for every post
 <details>
 <summary><strong>Q11 · Staff</strong> · While a user scrolls, a celebrity they follow posts. How do you stop it from corrupting the page order?</summary>
 
-If the celebrity query re-ran on every paginated request, new celebrity posts would inject into the middle of the feed mid-scroll. So on page 0 you record the **upper-bound timestamp** of the celebrity query and encode it in the opaque cursor (the page gives `ts`, `postId` and `celeb_before`). Later pages pass it as a `before=` constraint, so the celebrity window stays frozen for the whole scroll session. New posts show up on the next refresh. The cursor stays opaque to the client, so the format can change.
+If the celebrity query re-ran on every paginated request, new celebrity posts would inject into the middle of the feed mid-scroll. So on page 0 you record the **upper-bound timestamp** of the celebrity query and encode it in the opaque cursor (for example `ts`, `postId` and `celeb_before`). Later pages pass it as a `before=` constraint, so the celebrity window stays frozen for the whole scroll session. New posts show up on the next refresh. The cursor stays opaque to the client, so the format can change.
 
 </details>
 

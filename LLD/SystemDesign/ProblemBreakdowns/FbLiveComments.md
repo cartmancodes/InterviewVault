@@ -476,7 +476,7 @@ Functional: viewers post comments on a live video, see new comments while watchi
 <details>
 <summary><strong>Q2 · Mid</strong> · Sketch the API and the comments table. Why does the userId not appear in the request body?</summary>
 
-`POST /comments/:liveVideoId` with a message, and `GET /comments/:liveVideoId?cursor={last_comment_id}&pageSize=10&sort=desc`. The userId comes from the **JWT or session token** in the header, because a body value could be tampered with to impersonate someone. The page stores comments in DynamoDB, keyed by `liveVideoId` and `commentId`, but notes that Postgres or MySQL would work too since there are no complex relationships or transactions.
+`POST /comments/:liveVideoId` with a message, and `GET /comments/:liveVideoId?cursor={last_comment_id}&pageSize=10&sort=desc`. The userId comes from the **JWT or session token** in the header, because a body value could be tampered with to impersonate someone. Store comments in DynamoDB, keyed by `liveVideoId` and `commentId`, though Postgres or MySQL would work too since there are no complex relationships or transactions.
 
 </details>
 

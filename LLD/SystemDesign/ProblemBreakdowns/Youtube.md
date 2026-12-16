@@ -430,9 +430,9 @@ At about 1M uploads a day, there are about 365M metadata records a year, so use 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Define codec, container, bitrate and manifest file in one line each.</summary>
+<summary><strong>Q3 · Mid</strong> · Why transcode every upload into several bitrates and split the output into segments, instead of serving the original file?</summary>
 
-A **codec** compresses and decompresses video. A **container** is a file format that holds the video, audio and metadata. **Bitrate** is bits transmitted per unit time and rises with resolution and frame rate. A **manifest** is a text file describing the streams, with a primary manifest listing all versions of a video and media manifests listing segments. The page uses "video format" for a container and codec combination.
+The original upload uses whatever **codec** and **container** the uploader's camera chose, and many devices cannot play it. Its **bitrate** is also high, and a viewer on a slow network would stall. So the pipeline transcodes into several renditions, each a codec, container and bitrate combination at a different resolution, and splits each into few-second segments. A **manifest** ties it together: the primary manifest lists the renditions and each media manifest lists its segments, so the player can start quickly and switch quality between segments as bandwidth changes. The cost is storage and CPU multiplied by the number of renditions, plus a more complex pipeline.
 
 </details>
 

@@ -674,7 +674,7 @@ They solve different problems. **TTL** bounds staleness: an entry is never serve
 <details>
 <summary><strong>Q14 · Staff</strong> · The requirements exclude durability. What changes if the interviewer wants it?</summary>
 
-Ask first, since the page leaves durability out of scope. Replication alone is not durability: it survives one node dying, not a whole cluster restarting. Add persistence on each node, such as an **append-only log** of writes plus periodic **snapshots** to rebuild memory after a restart (Redis offers AOF and RDB). Syncing the log to disk on every write costs latency that fights the under-10ms goal, while syncing every second risks losing about a second of writes. To survive a single node loss without waiting on disk, make the client wait for replica acknowledgement (Redis `WAIT`). State the trade-off and let the interviewer pick.
+Ask first, since durability is usually out of scope for a cache. Replication alone is not durability: it survives one node dying, not a whole cluster restarting. Add persistence on each node, such as an **append-only log** of writes plus periodic **snapshots** to rebuild memory after a restart (Redis offers AOF and RDB). Syncing the log to disk on every write costs latency that fights the under-10ms goal, while syncing every second risks losing about a second of writes. To survive a single node loss without waiting on disk, make the client wait for replica acknowledgement (Redis `WAIT`). State the trade-off and let the interviewer pick.
 
 </details>
 

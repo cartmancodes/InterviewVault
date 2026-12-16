@@ -466,7 +466,7 @@ About 10M active drivers pinging every 4 seconds gives roughly 2.5M location wri
 <details>
 <summary><strong>Q2 · Mid</strong> · What is the core correctness invariant, and what is explicitly out of scope?</summary>
 
-A driver can hold at most one active ride, so there is no double-booking even under racing requests. The page scopes out ratings, scheduled rides, ride categories, driver onboarding and payouts, plus multi-region failover and observability. In scope are fare estimate with ETA, request and match, driver accept or decline within a window, and trip tracking through pickup, en route and completion.
+A driver can hold at most one active ride, so there is no double-booking even under racing requests. Scope out ratings, scheduled rides, ride categories, driver onboarding and payouts, plus multi-region failover and observability. In scope are fare estimate with ETA, request and match, driver accept or decline within a window, and trip tracking through pickup, en route and completion.
 
 </details>
 
@@ -482,7 +482,7 @@ A persistent connection avoids the overhead of 2.5M HTTPS posts per second. Losi
 <details>
 <summary><strong>Q4 · Senior</strong> · Why not store driver locations in Postgres with a B-tree on (lat, lng)?</summary>
 
-Write amplification from millions of pings kills the database, and a B-tree cannot efficiently answer "drivers within 3 km of this point". Redis `GEOADD` stores locations in a sorted set (a 52-bit geohash) and `GEOSEARCH ... BYRADIUS` runs against a bounded cell in near-constant time. Losing a few seconds of Redis state is acceptable because drivers re-ping within 4 seconds, with AOF and Sentinel as backup. PostGIS with GiST R-tree indexes is great at low scale but struggles at 2M+ writes per second on hot cells.
+Write amplification from millions of pings kills the database, and a B-tree cannot efficiently answer "drivers within 3 km of this point". Redis `GEOADD` stores locations in a sorted set (a 52-bit geohash) and `GEOSEARCH ... BYRADIUS` costs O(N + log M), where N is the number of drivers in the searched box, so it depends on local density rather than fleet size. Losing a few seconds of Redis state is acceptable because drivers re-ping within 4 seconds, with AOF and Sentinel as backup. PostGIS with GiST R-tree indexes is great at low scale but struggles at 2M+ writes per second on hot cells.
 
 </details>
 

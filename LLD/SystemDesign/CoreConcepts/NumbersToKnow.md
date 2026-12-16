@@ -234,7 +234,7 @@ Answer the question below to find your gaps.
 <details>
 <summary><strong>Q1 · Mid</strong> · You are designing Yelp with 10M businesses. Does the database need sharding?</summary>
 
-Do the math first. 10M businesses at roughly 1KB each is `10M * 1KB = 10GB`. Even if you 10x it to account for reviews stored in the same database, you are at about 100GB. A single modern database handles tens of terabytes, so **sharding is not needed**. This is the premature-sharding mistake the page calls the biggest one candidates make. You would still run a primary with read replicas for availability, but that is replication, not partitioning.
+Do the math first. 10M businesses at roughly 1KB each is `10M * 1KB = 10GB`. Even if you 10x it to account for reviews stored in the same database, you are at about 100GB. A single modern database handles tens of terabytes, so **sharding is not needed**. Premature sharding is one of the biggest mistakes candidates make. You would still run a primary with read replicas for availability, but that is replication, not partitioning.
 
 </details>
 
@@ -248,14 +248,14 @@ Storage up to about 64 TiB for most engines (Aurora up to 256 TiB), reads of 1-5
 <details>
 <summary><strong>Q3 · Senior</strong> · A LeetCode-style leaderboard has 100k competitions and up to 100k users per competition. Can one cache hold it?</summary>
 
-Estimate: `100k * 100k * (36B ID + 4B float rating)` is 10 billion entries at 40 bytes, about **400GB**. That is more than the Yelp example, but it still fits in a single large cache, since in-memory caches go up to about 1TB on memory-optimized instances. So no sharding is needed. Check throughput as well: a single instance handles 100k-200k+ operations per second, and the real bottleneck at scale is usually ops per second or network bandwidth, not memory size.
+Estimate: `100k * 100k * (36B ID + 4B float rating)` is 10 billion entries at 40 bytes, about **400GB**. That is the raw size. Redis sorted-set entries carry skiplist and dict overhead of roughly 2-3x, so the real footprint is closer to 1TB, and one single-threaded Redis that large is not a recommended setup. In practice you shard by competition, which is natural because each leaderboard is independent. Check throughput as well: a single instance handles 100k-200k+ operations per second, and the real bottleneck at scale is usually ops per second or network bandwidth, not memory size.
 
 </details>
 
 <details>
 <summary><strong>Q4 · Senior</strong> · Your system takes 5k writes per second. Do you put a message queue in front of the database?</summary>
 
-Usually not. A well-tuned Postgres instance with simple writes handles **20k+ writes per second**, so 5k does not justify a queue. What actually limits write capacity is complex multi-table transactions, write amplification from too many indexes, cascading updates and heavy concurrent reads. Queues earn their complexity when you need guaranteed delivery during downstream failures, event sourcing, absorbing spikes beyond the database's capacity (above 20k+ WPS on one Postgres) or decoupling producers from consumers. Try cheaper options first: batch writes, schema and index tuning, connection pooling and async commits for non-critical writes.
+Usually not. A well-tuned Postgres instance with simple writes handles **roughly 10-20k writes per second**, depending on hardware and query shape (more with batching), so 5k does not justify a queue. What actually limits write capacity is complex multi-table transactions, write amplification from too many indexes, cascading updates and heavy concurrent reads. Queues earn their complexity when you need guaranteed delivery during downstream failures, event sourcing, absorbing spikes beyond the database's capacity (sustained above roughly 10-20k WPS on one Postgres) or decoupling producers from consumers. Try cheaper options first: batch writes, schema and index tuning, connection pooling and async commits for non-critical writes.
 
 </details>
 
@@ -271,7 +271,7 @@ Within a datacenter, latency is predictable: **sub-1 ms** inside a single AZ, **
 <details>
 <summary><strong>Q6 · Senior</strong> · An interviewer says "reads will be slow, so add a cache." How do you respond using real numbers?</summary>
 
-Candidates tend to overestimate SSD latency. An indexed lookup of a simple key or row takes **sub-millisecond to a few milliseconds**, so a cache is not automatically needed. The page notes this only applies to simple indexed lookups, and it is still wise to cache expensive queries. If you do need one, an in-memory cache gives under 1 ms reads. Quantify first, then add infrastructure only if the numbers do not meet the requirement.
+Candidates tend to overestimate SSD latency. An indexed lookup of a simple key or row takes **sub-millisecond to a few milliseconds**, so a cache is not automatically needed. That only applies to simple indexed lookups: it is still wise to cache expensive queries such as joins and aggregations. If you do need one, an in-memory cache gives under 1 ms reads. Quantify first, then add infrastructure only if the numbers do not meet the requirement.
 
 </details>
 
@@ -285,7 +285,7 @@ Modern servers have 8-64 cores and 64-512GB of RAM, and an optimized instance ca
 <details>
 <summary><strong>Q8 · Staff</strong> · How big can a cache get before you shard it, and does "cache everything" make sense?</summary>
 
-Caches routinely reach terabyte scale, up to about 1TB on memory-optimized instances, at under 1 ms reads. Consider scaling when the dataset approaches 1TB, throughput is sustained above 100k ops per second or read latency requirements fall below 0.5 ms. The page argues that caching an entire database, even hundreds of gigabytes, often costs less than engineering time spent on selective caching logic. The cheat sheet adds symptoms to watch: hit rate below 80%, memory use above 80% and cache churn.
+Caches routinely reach terabyte scale, up to about 1TB on memory-optimized instances, at under 1 ms reads. Consider scaling when the dataset approaches 1TB, throughput is sustained above 100k ops per second or read latency requirements fall below 0.5 ms. Caching an entire database, even hundreds of gigabytes, often costs less than engineering time spent on selective caching logic. Symptoms to watch: hit rate below 80%, memory use above 80% and cache churn.
 
 </details>
 
@@ -299,7 +299,7 @@ Yes, as long as there is **no backlog**. Modern queues such as Kafka reach up to
 <details>
 <summary><strong>Q10 · Staff</strong> · Does a "single database instance" mean a single point of failure, and what else should drive a decision to shard?</summary>
 
-No. You would still run a primary with read replicas and multi-AZ failover, such as Aurora's. **Replication for availability is a separate concern from partitioning for scale.** When you consider sharding, ask what is driving it: pure data volume, operational limits such as backup windows that stretch into hours, or the need for geographic distribution. The page also notes that for systems with millions or tens of millions of users, a well-tuned single database can often handle the load. Cost is rarely the focus, but 100 machines where 1 will do will raise a flag.
+No. You would still run a primary with read replicas and multi-AZ failover, such as Aurora's. **Replication for availability is a separate concern from partitioning for scale.** When you consider sharding, ask what is driving it: pure data volume, operational limits such as backup windows that stretch into hours, or the need for geographic distribution. For systems with millions or tens of millions of users, a well-tuned single database can often handle the load. Cost is rarely the focus, but 100 machines where 1 will do will raise a flag.
 
 </details>
 

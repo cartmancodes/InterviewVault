@@ -489,7 +489,7 @@ Unlike most systems where a dropped message is an acceptable tradeoff for throug
 <details>
 <summary><strong>Q1 · Mid</strong> · Estimate the load for an ad click aggregator and say what it implies for the design.</summary>
 
-The page sizes it at about **10K clicks/sec at peak and roughly 100M clicks/day**. The day average is about 1.2K/sec, so peak is close to 9x the average. That makes it a write-heavy firehose, so clicks cannot go straight into an OLTP database. They go to a durable stream first. The read side is small by comparison: advertisers refreshing dashboards.
+Size it at about **10K clicks/sec at peak and roughly 100M clicks/day**. The day average is about 1.2K/sec, so peak is close to 9x the average. That makes it a write-heavy firehose, so clicks cannot go straight into an OLTP database. They go to a durable stream first. The read side is small by comparison: advertisers refreshing dashboards.
 
 </details>
 
@@ -533,14 +533,14 @@ First, **HMAC verification** at the edge rejects fabricated clicks. Second, Redi
 <details>
 <summary><strong>Q7 · Senior</strong> · Why is the Redis dedup window only 24 hours, and what do you give up?</summary>
 
-Keeping every impression ID forever means unbounded storage. Keys are written only when a click arrives, so 24 hours is about 100M keys. At roughly 20 bytes of key data that is about **2 GB** raw (Redis per-key overhead makes it several times larger), which still fits on one shard or a small cluster. Network retries happen within seconds, so 24 hours covers nearly all of them. The cost is that a duplicate arriving more than 24 hours later could be double counted. The page accepts that as an explicit SLA: dedup is guaranteed within 24 hours.
+Keeping every impression ID forever means unbounded storage. Keys are written only when a click arrives, so 24 hours is about 100M keys. At roughly 20 bytes of key data that is about **2 GB** raw (Redis per-key overhead makes it several times larger), which still fits on one shard or a small cluster. Network retries happen within seconds, so 24 hours covers nearly all of them. The cost is that a duplicate arriving more than 24 hours later could be double counted. Accept that as an explicit SLA: dedup is guaranteed within 24 hours.
 
 </details>
 
 <details>
 <summary><strong>Q8 · Staff</strong> · In the sequence, Redis <code>SET NX</code> happens before the Kafka write. What goes wrong if the Kafka write then fails?</summary>
 
-The key is already set, so if the system relied on the client retrying, that retry would look like a duplicate and the click would be lost. The page avoids this by having the click service itself write to a local WAL and retry the Kafka publish, so the retry does not go back through the dedup check. An alternative is to delete the key when the publish fails. A crash between the two steps can still strand the key, so some designs publish first and treat Redis only as a fast filter, with the exact dedup done downstream by impression ID. The rule is that the dedup marker must never outlive a failed durable write.
+The key is already set, so if the system relied on the client retrying, that retry would look like a duplicate and the click would be lost. Avoid this by having the click service itself write to a local WAL and retry the Kafka publish, so the retry does not go back through the dedup check. An alternative is to delete the key when the publish fails. A crash between the two steps can still strand the key, so some designs publish first and treat Redis only as a fast filter, with the exact dedup done downstream by impression ID. The rule is that the dedup marker must never outlive a failed durable write.
 
 </details>
 
@@ -549,7 +549,7 @@ The key is already set, so if the system relied on the client retrying, that ret
 <details>
 <summary><strong>Q9 · Senior</strong> · A mobile user clicks offline and the event arrives 10 minutes late. What happens to it?</summary>
 
-Flink watermarks track event time and the window has an **allowed lateness** (the page's example is 30 minutes). A late event inside that tolerance is assigned to its correct window and triggers an update to the OLAP sink. Events beyond it go to a **late-events side output topic** instead of being dropped. The nightly Spark job reads that topic with the S3 lake, so even very late clicks land in the right billing period. Streaming handles the common case cheaply and batch handles the tail correctly.
+Flink watermarks track event time and the window has an **allowed lateness** (for example 30 minutes). A late event inside that tolerance is assigned to its correct window and triggers an update to the OLAP sink. Events beyond it go to a **late-events side output topic** instead of being dropped. The nightly Spark job reads that topic with the S3 lake, so even very late clicks land in the right billing period. Streaming handles the common case cheaply and batch handles the tail correctly.
 
 </details>
 

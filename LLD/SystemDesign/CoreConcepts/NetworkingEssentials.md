@@ -838,7 +838,7 @@ Default to **TCP**: it gives reliable, ordered delivery with flow control and co
 <details>
 <summary><strong>Q3 · Senior</strong> · You want to stream a flood of hearts and reactions for a live video feature using UDP. What is the catch?</summary>
 
-Browsers do not have widespread UDP support outside of **WebRTC**, so a pure UDP design leaves browser users out. The page's suggestion is a split: app users get a real-time UDP stream of reactions, while browser users get a slower, batched HTTP stream spread out over time in the UI. Always say what the fallback is for clients that cannot speak your protocol.
+Browsers do not have widespread UDP support outside of **WebRTC**, so a pure UDP design leaves browser users out. A good compromise is a split: app users get a real-time UDP stream of reactions, while browser users get a slower, batched HTTP stream spread out over time in the UI. Always say what the fallback is for clients that cannot speak your protocol.
 
 </details>
 
@@ -868,7 +868,7 @@ GraphQL solves **under-fetching** (many round trips, such as 1 call for users an
 <details>
 <summary><strong>Q7 · Senior</strong> · Why not use gRPC for everything, and where do you use it?</summary>
 
-gRPC uses HTTP/2 and Protocol Buffers, a binary encoding. The page's example: a user object that is 40 bytes as JSON is 15 bytes in protobuf, with less CPU to parse. You get streaming, deadlines, client-side load balancing and compile-time type safety from generated stubs, and some benchmarks show up to 10x throughput. But tooling is less mature than JSON over HTTP, and browsers do not support gRPC, so it is a poor fit for public-facing APIs. Use **REST externally and gRPC for internal service-to-service calls**, especially when performance matters. Do not hyperoptimize the protocol before handling bigger bottlenecks.
+gRPC uses HTTP/2 and Protocol Buffers, a binary encoding. For example, a user object that is 40 bytes as JSON can be 15 bytes in protobuf, with less CPU to parse. You get streaming, deadlines, client-side load balancing and compile-time type safety from generated stubs, and some benchmarks show up to 10x throughput. But tooling is less mature than JSON over HTTP, and browsers do not support gRPC, so it is a poor fit for public-facing APIs. Use **REST externally and gRPC for internal service-to-service calls**, especially when performance matters. Do not hyperoptimize the protocol before handling bigger bottlenecks.
 
 </details>
 
@@ -889,7 +889,7 @@ WebSockets give a persistent, bidirectional channel with broad browser support, 
 <details>
 <summary><strong>Q10 · Staff</strong> · How does WebRTC establish a peer-to-peer connection, and when would you actually use it?</summary>
 
-Clients connect to a central **signaling server** to find peers, ask a **STUN** server for their public IP and port (NAT traversal, such as hole punching), share that information via the signaling server, then connect directly. Because most users are behind a NAT, the direct connection sometimes fails, so **TURN** relays traffic through a central server as a fallback. WebRTC uses UDP and is ideal for audio/video calling. For collaborative editors the page prefers WebSockets plus a central server (as in its Google Docs breakdown), since you usually need a server to store the document anyway. A peer-to-peer alternative uses WebRTC with CRDTs.
+Clients connect to a central **signaling server** to find peers, ask a **STUN** server for their public IP and port (NAT traversal, such as hole punching), share that information via the signaling server, then connect directly. Because most users are behind a NAT, the direct connection sometimes fails, so **TURN** relays traffic through a central server as a fallback. WebRTC uses UDP and is ideal for audio/video calling. For collaborative editors prefer WebSockets plus a central server (as in a typical Google Docs design), since you usually need a server to store the document anyway. A peer-to-peer alternative uses WebRTC with CRDTs.
 
 </details>
 
@@ -956,7 +956,7 @@ Set a **timeout**, then retry failed requests, which handles transient failures.
 <details>
 <summary><strong>Q19 · Senior</strong> · A payment request times out and the client retries. How do you avoid charging the user twice?</summary>
 
-Make the write idempotent with an **idempotency key**: a unique identifier for the request. The server checks whether it has already processed, or is processing, a request with that key and handles it only once. The page's example for a user who buys one item per day is a key made of the user ID and the current date. A friendly API waits for the in-flight request and returns the result to all requesters, while a less friendly one returns an error saying the request already exists. Both avoid a double charge.
+Make the write idempotent with an **idempotency key**: a unique identifier for the request. The server checks whether it has already processed, or is processing, a request with that key and handles it only once. For a user who may buy one item per day, for example, the key can be made of the user ID and the current date. A friendly API waits for the in-flight request and returns the result to all requesters, while a less friendly one returns an error saying the request already exists. Both avoid a double charge.
 
 </details>
 

@@ -520,7 +520,7 @@ Event, User, Performer, Venue, Ticket and Booking. When an event is created, one
 <details>
 <summary><strong>Q3 · Mid</strong> · Which database would you choose for booking, and why a shared database between services?</summary>
 
-Anything with ACID transactions works, from MySQL to DynamoDB, and the page picks PostgreSQL. A booking transaction checks ticket availability, marks tickets booked and creates the booking record atomically. The services share a database because the data is tightly coupled (bookings need tickets need events) and booking needs ACID transactions. Splitting it would make that harder. "Database per service" is not a hard rule.
+Anything with ACID transactions works, from MySQL to DynamoDB, and PostgreSQL is a good pick. A booking transaction checks ticket availability, marks tickets booked and creates the booking record atomically. The services share a database because the data is tightly coupled (bookings need tickets need events) and booking needs ACID transactions. Splitting it would make that harder. "Database per service" is not a hard rule.
 
 </details>
 
@@ -557,7 +557,7 @@ The user selects a seat, and the Booking Service locks the ticket ID in Redis wi
 <details>
 <summary><strong>Q8 · Staff</strong> · What if the lock TTL expires while payment is still processing?</summary>
 
-If User A's lock expires at minute 10 and payment completes at minute 11, User B may have taken the lock. The final database transaction uses optimistic concurrency control or row-level locking, so only one write succeeds. The loser gets an automatic refund through Stripe. Make it rare with a generous TTL and by extending the lock when payment starts. Stripe also retries webhooks, so the handler must be idempotent, keyed on `bookingId`. The database is the final authority, so the failure costs user experience, not correctness.
+If User A's lock expires at minute 10 and payment completes at minute 11, User B may have taken the lock. The final database transaction uses optimistic concurrency control or row-level locking, so only one write succeeds. The loser gets an automatic refund through Stripe. Better still, authorize the card first and capture only after the database write succeeds, so the loser's authorization is simply voided and no refund is needed. Make it rare with a generous TTL and by extending the lock when payment starts. Stripe also retries webhooks, so the handler must be idempotent, keyed on `bookingId`. The database is the final authority, so the failure costs user experience, not correctness.
 
 </details>
 

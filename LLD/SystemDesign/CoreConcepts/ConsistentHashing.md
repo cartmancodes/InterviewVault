@@ -282,7 +282,7 @@ Changing the modulus to 4 does not just assign data to the new database. It chan
 <details>
 <summary><strong>Q2 · Mid</strong> · Explain how consistent hashing finds the database for a key.</summary>
 
-Both the data and the databases are placed on a circular **hash ring**. In the page's simple example the ring has 100 points and four databases sit at 0, 25, 50 and 75. To place an event, hash its ID to a point on the ring, then move **clockwise** until you reach a database. Real rings use a hash space of 0 to 2^32 - 1, but the idea is the same.
+Both the data and the databases are placed on a circular **hash ring**. In a simple example the ring has 100 points and four databases sit at 0, 25, 50 and 75. To place an event, hash its ID to a point on the ring, then move **clockwise** until you reach a database. Real rings use a hash space of 0 to 2^32 - 1, but the idea is the same.
 
 </details>
 
@@ -335,14 +335,14 @@ Usually not. Consistent hashing says where data should live, but real systems pa
 <details>
 <summary><strong>Q9 · Staff</strong> · Redis Cluster does not use a hash ring. How does it distribute keys, and how would you compare the two approaches?</summary>
 
-Redis Cluster uses **fixed hash slots**: the key space is divided into 16,384 slots computed as `CRC16(key) mod 16384`, and ranges of slots are assigned to nodes. It is simpler to reason about, but needs more coordination when rebalancing. The ring approach minimizes movement automatically on membership changes. The page notes this is a real design trade-off to discuss, and that the term "consistent hashing" is used loosely. What matters is the principle of minimizing data movement during rebalancing.
+Redis Cluster uses **fixed hash slots**: the key space is divided into 16,384 slots computed as `CRC16(key) mod 16384`, and ranges of slots are assigned to nodes. It is simpler to reason about, but needs more coordination when rebalancing. The ring approach minimizes movement automatically on membership changes. This is a real design trade-off to discuss, and the term "consistent hashing" is used loosely. What matters is the principle of minimizing data movement during rebalancing.
 
 </details>
 
 <details>
 <summary><strong>Q10 · Senior</strong> · You are building a distributed cache from scratch. How does a client find the node for a key quickly, and what does adding more virtual nodes cost?</summary>
 
-Keep the ring as a **sorted list of positions**, each pointing to its node (one entry per virtual node). Hash the key, **binary-search** for the first position at or after it, and wrap to the first entry if you run off the end. That is O(log n) in the number of ring entries, and every client can hold the list locally. More virtual nodes give a more even distribution, as the page says, but the list gets bigger, every membership change touches more entries, and a rebalance moves many small ranges instead of a few large ones. This is the lookup and membership logic that DynamoDB and Cassandra hide from you, which is why you only go this deep on infrastructure prompts such as a distributed cache, database or message broker.
+Keep the ring as a **sorted list of positions**, each pointing to its node (one entry per virtual node). Hash the key, **binary-search** for the first position at or after it, and wrap to the first entry if you run off the end. That is O(log n) in the number of ring entries, and every client can hold the list locally. More virtual nodes give a more even distribution, but the list gets bigger, every membership change touches more entries, and a rebalance moves many small ranges instead of a few large ones. This is the lookup and membership logic that DynamoDB and Cassandra hide from you, which is why you only go this deep on infrastructure prompts such as a distributed cache, database or message broker.
 
 </details>
 
