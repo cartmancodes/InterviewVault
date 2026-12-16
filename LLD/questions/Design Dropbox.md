@@ -697,21 +697,21 @@ A single PUT cannot survive 50 GB: API Gateway caps payloads at 10 MB, proxies t
 <details>
 <summary><strong>Q4 · Senior</strong> · Walk me through uploading a 50 GB file.</summary>
 
-The client chunks the file (5-10 MB, since S3 requires parts of at least 5 MB except the last) and hashes each chunk and the whole file. The file service calls `CreateMultipartUpload` and returns one presigned URL per part. The client PUTs parts in parallel (4-8 streams) straight to S3 and PATCHes `(chunkId, ETag)` to the server. The server verifies with `ListParts`, then calls `CompleteMultipartUpload` with the ordered `(partNumber, ETag)` list. S3 assembles the object atomically, and no partial object is visible before that.
+The client chunks the file and hashes each chunk and the whole file. S3 requires parts of at least 5 MB (except the last) and allows at most 10,000 parts, so a 50 GB file needs parts of roughly 6-10 MB, not 5 MB. The file service calls `CreateMultipartUpload` and returns one presigned URL per part. The client PUTs parts in parallel (4-8 streams) straight to S3 and PATCHes `(chunkId, ETag)` to the server. The server verifies with `ListParts`, then calls `CompleteMultipartUpload` with the ordered `(partNumber, ETag)` list. S3 assembles the object atomically, and no partial object is visible before that.
 
 </details>
 
 <details>
 <summary><strong>Q5 · Senior</strong> · Why does the server call `ListParts` when the client already reports the ETag?</summary>
 
-The client report is only a hint. The server compares the ETag S3 reports for that part with the one the client claimed. A client faking a chunk-complete cannot produce a valid ETag without uploading the bytes, and the check also catches corruption in transit. It also gives an authoritative, server-verified progress count.
+The client report is only a hint. The server compares the ETag S3 reports for that part with the one the client claimed. A client faking a chunk-complete cannot produce a valid ETag without uploading the bytes, and it gives an authoritative, server-verified progress count. It does not catch corruption in transit, because the ETag describes the bytes S3 received. For that, the client sends a `Content-MD5` or checksum header with each part, which S3 verifies on receipt.
 
 </details>
 
 <details>
 <summary><strong>Q6 · Senior</strong> · How do resumable uploads and deduplication work together?</summary>
 
-The client sends the whole-file SHA-256 **fingerprint** before uploading. If a blob with that fingerprint is already `uploaded`, the server creates a new `FileMetadata` row pointing at the existing object and returns `alreadyExists`. Zero bytes move, even across users. Otherwise, if a multipart upload with that fingerprint is in progress, the server returns a per-chunk status map such as `[uploaded, uploaded, missing, ...]`, and the client requests URLs only for missing chunks. Blob keys are content-addressed (derived from the hash), so they are immutable.
+The client sends the whole-file SHA-256 **fingerprint** before uploading. If a blob with that fingerprint is already `uploaded`, the server creates a new `FileMetadata` row pointing at the existing object and returns `alreadyExists`. Zero bytes move. Doing this across users is risky: anyone who learns a file's hash could claim a copy without having it, so production systems dedup only within one account or require proof that the client holds the bytes. Otherwise, if a multipart upload with that fingerprint is in progress, the server returns a per-chunk status map such as `[uploaded, uploaded, missing, ...]`, and the client requests URLs only for missing chunks. Blob keys are content-addressed (derived from the hash), so they are immutable.
 
 </details>
 
@@ -732,7 +732,7 @@ It is a **push plus pull hybrid**. On upload completion, the file service writes
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · Why not just poll, or just push?</summary>
+<summary><strong>Q9 · Mid</strong> · Why not just poll, or just push?</summary>
 
 Pure polling at 100M devices every 10 seconds is 10M requests/sec, nearly all returning nothing. Pure push is unreliable: sockets drop and mobile networks switch, and missed events cause permanent desync with no recovery path. Hybrid gives low latency in the common case and a correctness guarantee from the cursor. Clients never sync peer-to-peer. The server is the source of truth and devices are caches.
 
@@ -746,7 +746,7 @@ Last-write-wins would silently destroy someone's work. Instead, use a server-ass
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · Why not use CRDTs or operational transform?</summary>
+<summary><strong>Q11 · Senior</strong> · Why not use CRDTs or operational transform?</summary>
 
 They need the application to be the editor, which is Google Docs and not Dropbox. Dropbox treats files as opaque blobs owned by other applications such as Word or Photoshop, so the sync layer cannot decompose their internals. Fork-on-conflict is the right level of ambition for that.
 

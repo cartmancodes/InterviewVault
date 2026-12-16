@@ -573,7 +573,7 @@ At revision 10, A does `insert(5, " world")` and B does `delete(3, 2)`. B arrive
 <details>
 <summary><strong>Q6 · Staff</strong> · What are TP1 and TP2, and why does a central server matter for OT?</summary>
 
-**TP1** is basic convergence for two concurrent ops: `transform(O1, O2)` applied after O2 gives the same result as `transform(O2, O1)` after O1. Most implementations satisfy it. **TP2** is needed in peer-to-peer topologies with more than two sites, and says the order you compose transforms must not matter. It is extremely hard to get right, and many algorithms diverge under three-site concurrency. Jupiter sidesteps TP2 by routing everything through one server, so the problem reduces to a series of two-site transforms.
+**TP1** is basic convergence for two concurrent ops: `transform(O1, O2)` applied after O2 gives the same result as `transform(O2, O1)` after O1. Most implementations satisfy it. **TP2** is needed in peer-to-peer topologies with more than two sites, and says that transforming a third op along either of two equivalent histories must give the same result. It is extremely hard to get right, and many algorithms diverge under three-site concurrency. Jupiter sidesteps TP2 by routing everything through one server, so the problem reduces to a series of two-site transforms.
 
 </details>
 
@@ -612,7 +612,7 @@ A tuned Linux box can hold roughly 500K-1M idle WebSockets, but active editing i
 <details>
 <summary><strong>Q11 · Senior</strong> · How do you guarantee no acknowledged keystroke is lost, and how do you keep recovery fast?</summary>
 
-Persist every committed op to a replicated log keyed by `(doc_id, revision)` and **fsync before ack**. Options include Kafka partitioned by `doc_id`, a sharded MySQL table or Bigtable with single-row commits. Take periodic snapshots to blob storage every N ops or M minutes, so a load reads the latest snapshot plus later ops. The snapshot interval is the lever for failover recovery time, and the page says production targets are about 100-500 operations for interactive docs. Collapse consecutive inserts at the same cursor into one op, which cuts log entries by 90%+ for normal prose.
+Persist every committed op to a replicated log keyed by `(doc_id, revision)` and make it **durable before the ack**. Options include a sharded MySQL table or Bigtable with single-row commits (fsync on commit), or Kafka partitioned by `doc_id`, where durability comes from `acks=all` replication rather than a per-message fsync. Take periodic snapshots to blob storage every N ops or M minutes, so a load reads the latest snapshot plus later ops. The snapshot interval is the lever for failover recovery time, and the page says production targets are about 100-500 operations for interactive docs. Collapse consecutive inserts at the same cursor into one op, which cuts log entries by 90%+ for normal prose.
 
 </details>
 

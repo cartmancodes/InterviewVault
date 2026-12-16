@@ -767,7 +767,7 @@ Posts are keyed by `postId` with a GSI on `(authorId, createdAt DESC)` for "late
 <details>
 <summary><strong>Q3 · Mid</strong> · Why cursor pagination, and what is the cursor?</summary>
 
-New posts keep arriving at the top, so "skip 20" would produce duplicates and skips. The cursor is the `createdAt` timestamp of the oldest post on the current page, and the next page fetches posts older than it. That is stable under new writes.
+New posts keep arriving at the top, so "skip 20" would produce duplicates and skips. The cursor is the `createdAt` timestamp of the oldest post on the current page, and the next page fetches posts older than it. That is stable under new writes. Two posts can share a timestamp, so use a composite `(createdAt, postId)` cursor to break ties deterministically.
 
 </details>
 
@@ -797,7 +797,7 @@ Mark accounts above a follower threshold (the page's example is 1M) as non-preco
 <details>
 <summary><strong>Q7 · Senior</strong> · Walk through the trade-offs of the three strategies on write latency, read latency and freshness.</summary>
 
-Fan-out on read: O(1) writes, O(followees) scatter-gather reads, always fresh. Fan-out on write: O(followers) async writes, O(1) reads, eventual freshness from queue delay, and celebrity handling is impossible at scale. Hybrid: O(1) writes, O(1) reads plus a small live merge, eventual for normal accounts and near-instant for celebrities. Write amplification is bounded by the follower threshold and read amplification by the celebrity count per user.
+Fan-out on read: O(1) writes, O(followees) scatter-gather reads, always fresh. Fan-out on write: O(followers) async writes, O(1) reads, eventual freshness from queue delay, and celebrity handling is impossible at scale. Hybrid: the post call returns at once and the async fan-out runs only for accounts below the threshold, reads are O(1) plus a small live merge, and freshness is eventual for normal accounts and near-instant for celebrities. Write amplification is bounded by the follower threshold and read amplification by the celebrity count per user.
 
 </details>
 
@@ -808,93 +808,84 @@ If sharded by `followerId`, a celebrity's 100M follower updates would be spread 
 
 </details>
 
-### 💾 Storage and Hot Keys
+<details>
+<summary><strong>Q9 · Senior</strong> · How do you decide which accounts skip fan-out? Is one global follower threshold enough?</summary>
+
+No. Make it a **per-account flag** updated by a background job that watches each account's fan-out cost. Cost depends on write rate as well as followers: a 5M-follower account posting weekly is cheaper than a 500K-follower account posting 50 times a day. A flag also lets you temporarily lower the threshold for specific accounts during a spike such as the Super Bowl. When an account crosses the threshold, its followers' existing feeds have to be migrated gracefully rather than switched in one step.
+
+</details>
+
+### 💾 Storage, Hot Keys and Correctness
 
 <details>
-<summary><strong>Q9 · Mid</strong> · Estimate the storage for precomputed feeds.</summary>
+<summary><strong>Q10 · Mid</strong> · Estimate the storage for precomputed feeds.</summary>
 
-200 posts per user times 16 bytes (post ID plus score) times 2B users is about **6.4 TB**, comfortably within a Redis cluster. The sorted set is capped at 200 with `ZREMRANGEBYRANK` after each insert. Deep pagination beyond 200 entries is rare, so those requests fall back to the raw DB with a scatter-gather.
+200 posts per user times 16 bytes (post ID plus score) times 2B users is about **6.4 TB** of raw data. Redis sorted-set overhead multiplies that several times, which is one reason feeds are kept only for recently active users, and it is still a job for a sharded Redis cluster. The sorted set is capped at 200 with `ZREMRANGEBYRANK` after each insert. Deep pagination beyond 200 entries is rare, so those requests fall back to the raw DB with a scatter-gather.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · A viral post gets millions of reads/sec. Why does sharding the cache not fix it, and what does?</summary>
+<summary><strong>Q11 · Senior</strong> · A viral post gets millions of reads/sec. Why does sharding the cache not fix it, and what does?</summary>
 
 Sharding distributes keys, not the load on one key, so all traffic for the viral post still lands on one shard. A single DynamoDB partition has the same cap. Use a **replicated** cache cluster: N Redis replicas behind a load balancer, each holding a full copy, so reads spread across all N and throughput scales linearly. The price is N times the memory, with no coordination between replicas. Add a small in-process L1 cache (about 1,000 hottest posts, 1-5 second TTL) to skip even the Redis round trip.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · A user who has been inactive for weeks opens the app. What happens?</summary>
+<summary><strong>Q12 · Senior</strong> · A user who has been inactive for weeks opens the app. What happens?</summary>
 
 Their precomputed feed is stale or evicted, so the system rebuilds it. The page quotes Twitter's figures of about **3 s for a cold rebuild versus about 400 ms warm**. The same fallback to the raw DB with scatter-gather applies when someone scrolls past the 200-entry cap. This is the cost of precomputing: it is cheap for the common case and slower for rare cases.
 
 </details>
 
-### ✅ Correctness
-
 <details>
-<summary><strong>Q12 · Staff</strong> · With hybrid fan-out, how can pagination show posts out of order?</summary>
+<summary><strong>Q13 · Staff</strong> · With hybrid fan-out, how do you keep pagination consistent across the precomputed feed and the live celebrity query?</summary>
 
-The live celebrity query always returns the most recent posts. If a user loads page 1 at T=100 and the celebrity posts at T=110, page 2 (cursor T100) can surface the T=110 post out of order. The fix is to **snapshot an upper bound**: the first request sets `upperBound = now()`, and later celebrity queries are scoped to `createdAt < min(upperBound, pageCursor)`. The new post stays invisible until a fresh session. The timeline then stays temporally consistent across pages.
+Apply the **same cursor to both sources**: read the Redis feed for entries older than the cursor, run each celebrity query with `createdAt < cursor LIMIT 20`, merge, keep the top 20, and set the next cursor to the oldest returned `(createdAt, postId)`. If the live query ignored the cursor and just returned the latest posts, a celebrity post made after page 1 loaded would jump onto page 2 out of order. The page's extra guard is a session snapshot: the first request fixes `upperBound = now()` and every later live query uses `createdAt < min(upperBound, cursor)`, so the session sees one frozen timeline until it is refreshed. Fetch up to a full page from each source before cutting, because you cannot know in advance how the merged page splits between them.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Senior</strong> · Why does the Post Service enqueue to SQS instead of fanning out inline?</summary>
+<summary><strong>Q14 · Staff</strong> · How do you serve users on other continents without blowing the latency budget?</summary>
 
-Inline fan-out from the Post Service would make post creation wait on up to millions of Redis writes and hit connection limits on one host. Instead it writes the post row, enqueues one `{postId, authorId}` message and returns `{ postId, createdAt }` to the client. The worker fleet fans out asynchronously, which is why freshness is eventual for normal accounts. The trade-off is that queue depth is a poor health signal, because one message can mean 1K or 100M writes.
+European users hitting US-origin Redis pay about 100 ms per round trip, which destroys p99. Go **multi-region active-active**: users read and write in the nearest region, and the social graph replicates across regions with last-writer-wins, which the 1-minute staleness budget makes acceptable. Posts from public accounts can be cached at CDN PoPs with a 30-second TTL so globally trending content never reaches the origin. The cost is running every stateful tier in every region and tolerating brief cross-region divergence.
 
 </details>
 
-### 🎯 Ranking
+### 🎯 Ranking and Degradation
 
 <details>
-<summary><strong>Q14 · Senior</strong> · Why is the ranking pipeline a multi-stage funnel?</summary>
+<summary><strong>Q15 · Senior</strong> · Why is the ranking pipeline a multi-stage funnel?</summary>
 
 A full ranking model cannot score thousands of candidates inside a 500 ms budget. The funnel on the page is: candidate retrieval by ANN embedding search (about 2,000), pre-ranking with a lightweight model (about 200), full ranking with a heavy multitask NN (about 50), then reranking for diversity, integrity and business rules. Pre-ranking prunes easy negatives, and reranking applies list-level constraints such as diversity, deduplication and ad insertion that pointwise scoring cannot express.
 
 </details>
 
 <details>
-<summary><strong>Q15 · Staff</strong> · How would you score a post, and why is hide treated differently from see less?</summary>
+<summary><strong>Q16 · Staff</strong> · How would you score a post, and why is hide treated differently from see less?</summary>
 
 Meta's scoring is `V = w1·P(like) + w2·P(comment) + w3·P(share) + w4·P(click) - w5·P(hide)`, with learned weights and an explicit negative term. Negative signals are tiered: report is highest, hide is high and "see less" is moderate. Hiding is a strong signal about that specific post, while "show less" expresses a softer content-type preference, so they carry intentionally different weights.
 
 </details>
 
 <details>
-<summary><strong>Q16 · Staff</strong> · What is a two-tower model, and why is it good for retrieval?</summary>
+<summary><strong>Q17 · Staff</strong> · Why use a two-tower model for candidate retrieval instead of scoring every post with the full ranker?</summary>
 
-One network encodes the user and another encodes the item. **Item embeddings are generated offline daily** because they do not change per query, and only the user embedding is computed on demand. FAISS or HNSW then returns nearest neighbors in under 10 ms. The result is cheap real-time cost with a large candidate pool.
-
-</details>
-
-<details>
-<summary><strong>Q17 · Staff</strong> · What is pre-ranking distillation?</summary>
-
-Instead of training the pre-ranker to predict engagement directly, train it to predict the **full ranker's scores** using a KL divergence loss. It mimics the expensive model at a fraction of the compute. When the full ranker improves, the pre-ranker inherits the gains by retraining on the distillation objective.
+The full ranker is far too expensive to run over every eligible post, so retrieval must cheaply shrink millions of candidates to about 2,000. A **two-tower model** encodes the user and the item in separate networks, so **item embeddings are generated offline daily** and only the user embedding is computed per request. An approximate nearest-neighbor index (FAISS or HNSW) then returns the closest items in under 10 ms. The trade-off is that the towers cannot model user-item interactions directly, which is exactly what the later, heavier ranking stages add.
 
 </details>
 
 <details>
-<summary><strong>Q18 · Senior</strong> · What are unread bumping and action bumping?</summary>
+<summary><strong>Q18 · Staff</strong> · Long-term user embeddings are updated daily. How do you capture short-term intent?</summary>
 
-**Unread bumping** recirculates posts that arrived while the user was offline, so quality content is not buried by newer posts. **Action bumping** resurfaces an older post that suddenly gets a burst of comments, which needs near-real-time engagement-velocity monitoring and re-insertion into active feeds. Both live in Meta's Pass 2, the contextual refinement stage that can see list-level state.
-
-</details>
-
-<details>
-<summary><strong>Q19 · Staff</strong> · Long-term user embeddings are updated daily. How do you capture short-term intent?</summary>
-
-Feed a sequence model the user's recent actions. Pinterest's TransAct uses the last 100 actions as `(item_embedding, action_type, timestamp)`, with negative actions as first-class inputs, and random time-window masking to avoid memorizing recency. The page reports +6% repin volume, +11% for new users and -10% hide volume. It needs **GPU serving**, since CPU raised latency 20x. TikTok instead uses a Flink online joiner over Kafka streams so training data reflects the last few minutes.
+Feed a sequence model the user's most recent actions, for example the last 100 as `(item_embedding, action_type, timestamp)`, with negative actions such as hides as first-class inputs, as Pinterest's TransAct does. It complements the daily long-term embedding with in-session intent. Serving it needs **GPUs**, since CPU serving was about 20x slower, which is a real cost line. Training data also has to be fresh, so systems such as TikTok join features and labels in a streaming job (Flink over Kafka) so models reflect the last few minutes.
 
 </details>
 
 <details>
-<summary><strong>Q20 · Senior</strong> · What passive signal besides clicks would you add, and how is it measured?</summary>
+<summary><strong>Q19 · Senior</strong> · A celebrity storm backs up the fan-out queue and ML ranking slows down. How does the feed degrade?</summary>
 
-**Dwell time**, measured when at least 50% of an item is visible. LinkedIn found a threshold T_skip below which users consistently skip content, consistent across formats. A logistic regression P(skip) model on dwell features below the threshold captures passive disinterest that clicks and explicit engagement miss.
+Degrade freshness and quality before availability. Serve the stale precomputed feeds, extended from 200 to 500 entries, while the queue drains. If ML serving latency exceeds about **300 ms**, disable ranking and fall back to reverse-chronological order. Add per-service load shedding so one overloaded tier does not cascade. This works because the requirements allow up to a minute of staleness and ranking is optional.
 
 </details>
 

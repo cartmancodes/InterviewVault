@@ -516,9 +516,9 @@ In the **API gateway**. In-process limiting in each app server only sees that no
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Why include rate-limit headers in the 429 response?</summary>
+<summary><strong>Q3 · Mid</strong> · Every throttled client retries at exactly :00 and the backend spikes. Why, and how do you fix it?</summary>
 
-Without them clients back off blindly, and a limit that resets for everyone at once causes a thundering herd. With `Retry-After` and `X-RateLimit-Reset`, well-behaved SDKs pace themselves. `X-RateLimit-Remaining` lets clients slow down before they are rejected.
+Wall-clock windows reset for every user in the same second, so all throttled clients retry together, a **thundering herd**. Use **per-user rolling windows** that start at each user's first request, or jitter each user's reset by hashing the user ID to a small offset. Return `Retry-After` and `X-RateLimit-Reset` so well-behaved SDKs wait for the right moment instead of backing off blindly, and `X-RateLimit-Remaining` so they slow down before being rejected.
 
 </details>
 
@@ -541,7 +541,7 @@ Use **sliding window counter** when fairness across the window boundary matters,
 <details>
 <summary><strong>Q6 · Senior</strong> · Walk me through the token bucket refill math.</summary>
 
-`new_tokens = min(capacity, stored_tokens + elapsed_seconds * refill_rate)`. Then deduct 1 token per request and deny if tokens drop below 1. State is just `tokens` and `last_refill`, so it is O(1) per client and easy to run atomically in a Lua script. Capacity sets the burst size and refill rate sets the sustained rate.
+`new_tokens = min(capacity, stored_tokens + elapsed_seconds * refill_rate)`. If at least 1 token is left, deduct it and allow. Otherwise deny without deducting. State is just `tokens` and `last_refill`, so it is O(1) per client and easy to run atomically in a Lua script. Capacity sets the burst size and refill rate sets the sustained rate.
 
 </details>
 
@@ -557,14 +557,14 @@ The read happens outside the transaction, which is a **TOCTOU race**. Two gatewa
 <details>
 <summary><strong>Q8 · Senior</strong> · Why not use read replicas for counter reads?</summary>
 
-Replica lag is typically 1-5 ms and sometimes 50+ ms during a backlog, so a replica under-counts and lets excess requests through. Use a single primary per shard for counters, which gives linearizable operations at sub-millisecond latency. Replicas are fine only for config reads.
+Replica lag is typically 1-5 ms and sometimes 50+ ms during a backlog, so a replica under-counts and lets excess requests through. Read and write counters on the single primary of each shard, which gives one consistent view at sub-millisecond latency (a failover can still lose the last few increments, which an approximate limiter tolerates). Replicas are fine only for config reads.
 
 </details>
 
 <details>
 <summary><strong>Q9 · Senior</strong> · How do you shard the limiter, and how much capacity do you get?</summary>
 
-Hash `clientId` to a Redis shard via consistent hashing or Redis Cluster's 16,384 slots, so a client always hits the same shard and keeps per-client atomicity. One instance handles about 50-100K ops/sec, so 10 shards give 500K-1M ops/sec. That covers over 1M RPS of checks because each check is a single fast Lua call. Always set `EXPIRE` on keys, since 100M clients with idle keys would otherwise leak memory.
+Hash `clientId` to a Redis shard via consistent hashing or Redis Cluster's 16,384 slots, so a client always hits the same shard and keeps per-client atomicity. One instance handles about 50-100K ops/sec, so 10 shards give 500K-1M ops/sec and 100 shards about 10M. Each check is one Lua call, so 1M+ RPS needs somewhat more than 10 shards to leave headroom, or async batching to cut calls. Always set `EXPIRE` on keys, since 100M clients with idle keys would otherwise leak memory.
 
 </details>
 

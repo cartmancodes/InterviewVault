@@ -525,14 +525,14 @@ Hash + Base62 (SHA-256, first 8 characters) is deterministic, so the same URL ge
 <details>
 <summary><strong>Q5 · Senior</strong> · Sequential counter codes let a crawler enumerate every link. How do you stop that?</summary>
 
-XOR the counter value with a 64-bit secret before Base62 encoding. XOR is bijective, so uniqueness is preserved while adjacent counters look random. It only defeats casual enumeration. For truly private links you still need access controls, not obscurity.
+Pass the counter through a secret **bijective shuffle** of the ID space before Base62 encoding, such as a small keyed Feistel cipher over the 7-character code space. A bijection keeps every code unique and the same length, while adjacent counters map to unrelated codes. A plain XOR with a secret is not enough: it flips the same bits every time, so neighbouring counters still produce neighbouring codes. Either way this only defeats casual enumeration. For truly private links you still need access controls, not obscurity.
 
 </details>
 
 <details>
 <summary><strong>Q6 · Senior</strong> · How many characters do you need, and why is 8 not required with a counter?</summary>
 
-`62^6 ≈ 56B` and `62^7 ≈ 3.5T`. With 1B stored URLs, a counter code is only 6 characters, and 7 gives four orders of magnitude of headroom. Counter codes grow as `log_62(n)`. Hashing needs 8 characters (`62^8 ≈ 218T`) to keep collision odds small, about 0.00046% per new URL at 1B rows.
+`62^6 ≈ 56B` and `62^7 ≈ 3.5T`. With 1B stored URLs, a counter code is only 6 characters, and 7 gives about 3,500x headroom. Counter codes grow as `log_62(n)`. Hashing needs 8 characters (`62^8 ≈ 218T`) to keep collision odds small, about 0.00046% per new URL at 1B rows.
 
 </details>
 
@@ -546,7 +546,7 @@ Make the DB `UNIQUE` constraint on `short_code` the source of truth. Insert opti
 <details>
 <summary><strong>Q8 · Staff</strong> · Redis counter failover hands two pods overlapping ID ranges. What happens, and how do you reduce Redis load?</summary>
 
-The `UNIQUE` constraint rejects the duplicate insert, so correctness holds even if Sentinel or Cluster promotes a replica with stale state. To cut Redis traffic, each pod reserves a batch with `INCRBY 1000` and allocates locally. If a pod crashes mid-batch, the unused IDs become gaps, not collisions. A Snowflake-style 64-bit ID avoids coordination entirely, but it embeds a timestamp unless you XOR-obfuscate it.
+The `UNIQUE` constraint rejects the duplicate insert, so correctness holds even if Sentinel or Cluster promotes a replica with stale state. To cut Redis traffic, each pod reserves a batch with `INCRBY 1000` and allocates locally. If a pod crashes mid-batch, the unused IDs become gaps, not collisions. A Snowflake-style 64-bit ID needs no shared counter, only a unique machine ID per node, but it makes codes about 11 characters long and leaks creation time.
 
 </details>
 

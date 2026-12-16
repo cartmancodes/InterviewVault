@@ -523,7 +523,7 @@ New comments keep arriving while the user scrolls. With an offset, inserts shift
 <details>
 <summary><strong>Q4 · Senior</strong> · Why DynamoDB for comments?</summary>
 
-The access pattern is "by `liveVideoId`, ordered by time". Writes are append-only, and the store needs elastic horizontal scale without relational joins. The key schema matches the query directly, so there are no secondary lookups on the hot path.
+The access pattern is "by `liveVideoId`, ordered by time". Writes are append-only, and the store needs elastic horizontal scale without relational joins. The key schema matches the query directly, so there are no secondary lookups on the hot path. The catch is a hot stream: one partition key takes roughly 1,000 writes/sec, so a mega-stream with thousands of comments/sec needs a bucketed key (`liveVideoId#n`) or persisting only a sample.
 
 </details>
 
@@ -537,9 +537,9 @@ The access pattern is "by `liveVideoId`, ordered by time". Writes are append-onl
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Why not poll?</summary>
+<summary><strong>Q6 · Mid</strong> · Why not poll?</summary>
 
-Polling either wastes bandwidth with mostly empty responses or misses the latency target. Hitting sub-200 ms would mean polling about every 50 ms, which is roughly 500M requests/hour for 1M viewers. Push avoids that.
+Polling either wastes bandwidth with mostly empty responses or misses the latency target. Hitting sub-200 ms would mean polling about every 50 ms, which is 20 requests/sec per viewer, or **20M requests/sec** for 1M viewers, almost all returning nothing. Push sends one message per new comment instead.
 
 </details>
 
@@ -583,7 +583,7 @@ Every comment carries a monotonic `eventId` sent as the SSE `id:`. On reconnect 
 <details>
 <summary><strong>Q12 · Staff</strong> · Do all viewers see comments in the same order?</summary>
 
-No, and that is a deliberate trade-off. Comments within one Kafka partition (keyed by `streamId`) are ordered. Across partitions and regions ordering is best-effort, so two viewers may see slightly different sequences. Total order needs a central sequencer, which becomes a bottleneck and single point of failure. For a live chat that over-delivers on a guarantee nobody needs.
+No, and that is a deliberate trade-off. Keying the Kafka topic by `streamId` puts a stream's comments in one partition, so they are ordered within a region. Comments posted in different regions are merged best-effort, and delivery paths can reorder, so two viewers may see slightly different sequences. Total order needs a central sequencer, which becomes a bottleneck and single point of failure. For a live chat that over-delivers on a guarantee nobody needs.
 
 </details>
 
@@ -604,7 +604,7 @@ This is a **thundering herd**, as is a mass reconnect after a deploy. Mitigation
 <details>
 <summary><strong>Q15 · Staff</strong> · How do you size the connection tier?</summary>
 
-Each connection costs about 64 KB of kernel socket buffer, so 1M connections is about **64 GB of RAM** before any app state. A 256 GB box holds about 3M in theory and 1-1.5M in practice. Run a dedicated stateless connection tier that only multiplexes pub/sub channels to sockets, scaled on connection count, separate from application servers scaled on request rate. Use regional connection servers, because a Tokyo viewer reaching us-east-1 spends about 150 ms one way, nearly the whole budget.
+Each connection costs about 64 KB of kernel socket buffer, so 1M connections is about **64 GB of RAM** before any app state. A 256 GB box holds about 3M in theory and 1-1.5M in practice. Run a dedicated stateless connection tier that only multiplexes pub/sub channels to sockets, scaled on connection count, separate from application servers scaled on request rate. Use regional connection servers, because a Tokyo viewer reaching us-east-1 pays about 150 ms per round trip, most of the 200 ms budget.
 
 </details>
 

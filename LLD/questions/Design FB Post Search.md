@@ -62,7 +62,7 @@ The interesting constraints sit at the intersection of write volume (posts and l
 
 ## 🧒 Layman's Explanation
 
-Imagine a giant library where you want every book that mentions "purple bicycle". Reading every book is hopeless. Instead you use the **index at the back of a cookbook**: each word lists the pages it appears on. Facebook keeps that kind of directory for billions of posts (an **inverted index**). Every word points to a list of posts containing it, and the list is kept pre-sorted two ways, newest first and most-liked first. A search is then a quick lookup of the word's list instead of a scan of every post.
+Imagine a giant library where you want every book that mentions "purple bicycle". Reading every book is hopeless. Instead you use the **index at the back of a book**: each word lists the pages it appears on. Facebook keeps that kind of directory for billions of posts (an **inverted index**). Every word points to a list of posts containing it, and the list is kept pre-sorted two ways, newest first and most-liked first. A search is then a quick lookup of the word's list instead of a scan of every post.
 
 ```mermaid
 flowchart LR
@@ -575,12 +575,12 @@ One posting list cannot cheaply serve both sort orders. `idx:recency:<token>` is
 <details>
 <summary><strong>Q5 · Senior</strong> · How do you handle multi-word queries like "cat mat"?</summary>
 
-You must intersect the posting lists. Naive intersection of two huge sorted sets is expensive, so pull a bounded window (for example top 1k) from each and intersect in memory, which works because lists are capped. For hot phrases, precompute **bigram or shingle indexes** keyed on the ordered pair so it is a single read. With Elasticsearch, a boolean `must` clause does the intersection natively. The two token lookups hit different shards in parallel, so latency is the slower of the two, not the sum.
+You must intersect the posting lists. Naive intersection of two huge sorted sets is expensive, so pull a bounded window (for example top 1k) from each and intersect in memory. That is fast but approximate: a post that sits outside either window is missed. For hot phrases, precompute **bigram or shingle indexes** keyed on the ordered pair so it is a single read. With Elasticsearch, a boolean `must` clause does the intersection natively. The two token lookups hit different shards in parallel, so latency is the slower of the two, not the sum.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · The Redis index is lost. What is your recovery story?</summary>
+<summary><strong>Q6 · Mid</strong> · The Redis index is lost. What is your recovery story?</summary>
 
 Redis RDB/AOF gives crash recovery, but the **source of truth is Postgres**. Rebuild by replaying the Kafka topics, or by running a backfill that reads all posts from Postgres and re-indexes them. This is why the index is treated as a derived, rebuildable view.
 
@@ -591,7 +591,7 @@ Redis RDB/AOF gives crash recovery, but the **source of truth is Postgres**. Reb
 <details>
 <summary><strong>Q7 · Senior</strong> · How do you shard the index, and what is the downside of that key?</summary>
 
-Shard by **token**: hash the token to a Redis shard (Redis Cluster uses consistent hashing). A single-keyword search needs only one shard round-trip. The downside is hot tokens such as `bts` or `ukraine`, which can saturate one shard. Mitigate with read replicas for hot shards and, as a last resort, **key splitting** into `idx:likes:ukraine#0..N`, with reads fanning out and merging. Splitting adds code complexity, so it is only for extreme cases.
+Shard by **token**: hash the token to a Redis shard (Redis Cluster maps each key to one of 16,384 hash slots). A single-keyword search needs only one shard round-trip. The downside is hot tokens such as `bts` or `ukraine`, which can saturate one shard. Mitigate with read replicas for hot shards and, as a last resort, **key splitting** into `idx:likes:ukraine#0..N`, with reads fanning out and merging. Splitting adds code complexity, so it is only for extreme cases.
 
 </details>
 
@@ -602,7 +602,7 @@ Cap each `idx:recency:*` and `idx:likes:*` at about 1k-10k entries. The cap must
 
 </details>
 
-### ❤️ Likes and Freshness
+### ❤️ Likes, Freshness and Ranking
 
 <details>
 <summary><strong>Q9 · Staff</strong> · A viral post gets 50k likes/sec. Why can you not update the index on every like?</summary>
@@ -614,7 +614,7 @@ Each like would update `idx:likes:<token>` for every token in the post. A post w
 <details>
 <summary><strong>Q10 · Staff</strong> · If index scores are approximate, how do users still see correct like counts?</summary>
 
-The sort order comes from the approximate indexed score, but the Search service does **query-time reconciliation**: after pulling the top-N IDs, it reads the authoritative like count from the Like service or Post DB for display. Milestone jumps preserve relative order among top posts, so ordering stays approximately right. The consumer emitting milestones is stateful, so it checkpoints the last indexed milestone.
+The sort order comes from the approximate indexed score, but the Search service does **query-time reconciliation**: after pulling the top-N IDs, it reads the authoritative like count from the Like service or Post DB for display. Milestone scores stay within a small factor of the true count, so ordering is approximately right, though posts between the same two milestones can swap. The consumer emitting milestones is stateful, so it checkpoints the last indexed milestone.
 
 </details>
 
@@ -628,11 +628,9 @@ The Post service writes only to Postgres. **Debezium CDC** reads the WAL and pub
 <details>
 <summary><strong>Q12 · Staff</strong> · Kafka delivers at least once. What breaks in the indexer, and how do you handle it?</summary>
 
-`LPUSH` of an already-indexed post ID creates a duplicate in the recency list. Either check existence before pushing or accept duplicates and dedupe the hydrated results page at read time. `ZADD` with the same milestone score is naturally idempotent, so a replay just sets the same score again. If a worker crashes, the consumer group hands its partition to another worker from the last committed offset.
+`LPUSH` of an already-indexed post ID creates a duplicate in the recency list. Either accept duplicates and dedupe the hydrated results page at read time, or store recency as a sorted set scored by `created_at`, where a replayed `ZADD` is a no-op. `ZADD` of a like milestone is idempotent for the same score, but a replayed older milestone could lower the score, so write it with `ZADD ... GT` to only ever raise it. If a worker crashes, the consumer group hands its partition to another worker from the last committed offset.
 
 </details>
-
-### 🏎️ Ranking and Query Performance
 
 <details>
 <summary><strong>Q13 · Senior</strong> · Why not sort at query time, and what would real ranking add?</summary>

@@ -493,7 +493,7 @@ When `N` changes, nearly every key maps to a different node. At 1 TB that means 
 <details>
 <summary><strong>Q3 · Mid</strong> · What are virtual nodes and how many do you use?</summary>
 
-Each physical node is placed at many positions on the ring. With 3 nodes and 3 vnodes each, the ring can still be badly unbalanced. With 100-300 vnodes per node it becomes near-uniform. The page's sweet spot is **150 vnodes per node for about 10 nodes**, which gives a 1,500-entry sorted array and a binary search of about 11 comparisons. The trade-off is a larger routing table and more key migration on join or leave, so profile real access patterns.
+Each physical node is placed at many positions on the ring. With 3 nodes and 3 vnodes each, the ring can still be badly unbalanced. With 100-300 vnodes per node it becomes near-uniform. The page's sweet spot is **150 vnodes per node for about 10 nodes**, which gives a 1,500-entry sorted array and a binary search of about 11 comparisons. The trade-off is a larger routing table and more, smaller arcs to hand off on join or leave, so profile real access patterns.
 
 </details>
 
@@ -516,7 +516,7 @@ Use a **hash map pointing into a doubly linked list**. On access, move the node 
 <details>
 <summary><strong>Q6 · Senior</strong> · How does Redis evict, and what does that mean for a key accessed 55 seconds ago?</summary>
 
-Redis uses **approximate LRU**. When it needs to evict, it samples a number of keys (default 5, set by `maxmemory-samples`) and evicts the least recently used among them. A key accessed 55 seconds ago may be evicted while one accessed 60 seconds ago survives, purely by sampling luck. Raising samples to 10 gets closer to true LRU at more CPU per decision.
+With an LRU `maxmemory-policy` set (the default policy is `noeviction`, which rejects writes when memory is full), Redis uses **approximate LRU**. When it needs to evict, it samples a number of keys (default 5, set by `maxmemory-samples`) and evicts the least recently used among them. A key accessed 55 seconds ago may be evicted while one accessed 60 seconds ago survives, purely by sampling luck. Raising samples to 10 gets closer to true LRU at more CPU per decision.
 
 </details>
 
@@ -539,7 +539,7 @@ Pure LRU treats every scanned item as recently used, pushing the stable working 
 <details>
 <summary><strong>Q9 · Senior</strong> · Compare async, sync quorum and chain replication for a cache.</summary>
 
-**Async** acks the write immediately and replicates in the background. It is the lowest latency, but a crash after the ack and before replication loses that write. **Sync quorum** acks after `W` of `R` replicas respond. With `W + R > N` a read overlaps the latest write, giving read-your-writes at higher latency. **Chain replication** gives strong consistency by reading from the tail, but one slow middle node stalls all writes, so keep chains to 2-3 nodes. For a latency-sensitive cache, async or a small quorum fits best.
+**Async** acks the write immediately and replicates in the background. It is the lowest latency, but a crash after the ack and before replication loses that write. **Sync quorum** acks after `W` of the `N` replicas respond. With `W + R > N` (where `R` is the number of replicas a read consults) every read overlaps the latest acknowledged write, at higher latency. **Chain replication** gives strong consistency by reading from the tail, but one slow middle node stalls all writes, so keep chains to 2-3 nodes. For a latency-sensitive cache, async or a small quorum fits best.
 
 </details>
 
@@ -562,7 +562,7 @@ Nodes gossip heartbeats. After `T` missed beats a node is marked down and its ar
 <details>
 <summary><strong>Q12 · Staff</strong> · One key gets a huge share of traffic. How do you handle reads and writes?</summary>
 
-For reads: raise `R` for that key or replicate it everywhere, add a small client-local L1 cache, and use **single-flight** so one loader hits the origin on a miss. The page's example is an L1 with ~70% hits and an L2 catching 90% of the rest, leaving about `(1 - 0.7) × (1 - 0.9) = 3%` of raw traffic at the origin. For writes: split the key into `K` sub-keys and aggregate on read, batch with `INCRBY`, or give it a dedicated shard. Detect hot keys with a frequency sketch, and HeavyKeeper over-counts less than Count-Min.
+For reads: raise the replication factor for that key or replicate it to every node, add a small client-local L1 cache, and use **single-flight** so one loader hits the origin on a miss. The page's example is an L1 with ~70% hits and an L2 catching 90% of the rest, leaving about `(1 - 0.7) × (1 - 0.9) = 3%` of raw traffic at the origin. For writes: split the key into `K` sub-keys and aggregate on read, batch with `INCRBY`, or give it a dedicated shard. Detect hot keys with a frequency sketch, and HeavyKeeper over-counts less than Count-Min.
 
 </details>
 
@@ -576,14 +576,14 @@ This is a **cache stampede**. With single-flight, one loader fetches from the or
 <details>
 <summary><strong>Q14 · Staff</strong> · How can cache-aside leave a stale entry even though you delete the key on every write?</summary>
 
-Thread A reads the old value from the DB. Thread B writes the new value and deletes the cache entry. Then A, slow to finish, `SET`s the old value, which now survives until TTL. TTL bounds the staleness, but a more robust fix is **CDC**: tail the DB's commit log (binlog or logical replication, via Debezium or similar) and emit invalidations from the durable record. CDC survives app bugs and direct DB writes, but adds pipeline complexity and a row-to-key mapping.
+Thread A reads the old value from the DB. Thread B writes the new value and deletes the cache entry. Then A, slow to finish, `SET`s the old value, which now survives until TTL. TTL bounds the staleness. To close the race itself, make the fill conditional: **lease tokens** (as in Facebook's memcache, where a `DELETE` invalidates the lease so A's late `SET` is rejected) or a version check so an older value cannot overwrite a newer one. **CDC** (tailing the binlog or logical replication) solves a different problem: invalidations are derived from the durable commit record, so they are never missed because of app bugs or direct DB writes. It adds pipeline complexity and a row-to-key mapping, and on its own it does not stop a slow reader's stale fill.
 
 </details>
 
 <details>
-<summary><strong>Q15 · Mid</strong> · What key naming convention do you use in a shared cluster, and why?</summary>
+<summary><strong>Q15 · Mid</strong> · Cache-aside, write-through or write-behind: which do you use here, and why?</summary>
 
-Namespace every key with a colon-separated prefix, such as `auth:session:{userId}` or `product:price:{productId}`. That enables targeted debugging with `SCAN MATCH`, per-prefix TTL policy and selective invalidation. Without it, a memory dump is uninterpretable. Some teams keep a registry of TTL policy and owning service per prefix.
+**Cache-aside** is the default: the app reads the cache, loads from the DB on a miss and fills the cache, so only data that is actually read takes up memory. Its weakness is staleness until TTL or an explicit delete. **Write-through** writes the cache and DB together, so reads stay fresh at the cost of slower writes and caching data nobody reads. **Write-behind** writes only the cache and flushes to the DB later, which is fast but loses writes if a cache node dies first. Because this cache is ephemeral and eventual consistency is acceptable, cache-aside with TTLs fits, and write-behind is ruled out for anything that must not be lost.
 
 </details>
 

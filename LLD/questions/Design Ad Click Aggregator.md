@@ -44,7 +44,7 @@ An ad click aggregator sits at the intersection of two very different workloads:
 
 ## 🧒 Layman's Explanation
 
-Imagine a concert with many entrances. Each ticket has a printed number, so if a scanner retries the same scan, staff recognize it and do not count it twice. Every scan goes into a permanent **logbook** (the event log). Staff tally the logbook into **per-minute head counts** (window totals) for a live board. The board is a quick estimate. The count used for billing is redone overnight from the full logbook, after fake scans are thrown out.
+Imagine a concert with many entrances. Each ticket has a printed **ticket number** (impression ID), so if a scanner retries the same scan, staff recognize it and do not count it twice. Every scan goes into a permanent **logbook** (the event log). Staff tally the logbook into **per-minute head counts** (window totals) for a live board. The board is a quick estimate. The count used for billing is redone overnight from the full logbook, after fake scans are thrown out.
 
 ```mermaid
 flowchart LR
@@ -519,7 +519,7 @@ Every render gets a fresh **impression ID**, signed with an HMAC secret and embe
 <details>
 <summary><strong>Q5 · Senior</strong> · Can you build exactly-once click counting? What do you build instead?</summary>
 
-True end-to-end exactly-once across a broker and a downstream store needs two-phase commit, which is too expensive at this scale. Production systems build **effectively-once**: at-least-once delivery plus idempotent processing. Kafka offsets are committed after processing, so a crash causes redelivery. The OLAP sink does an **upsert** keyed on `(ad_id, minute_bucket)`, so a replayed window overwrites instead of adding. Flink advances the offset only after the sink confirms.
+True exactly-once across a broker and a downstream store needs a two-phase commit between them, which adds latency and couples the two systems. Most production systems build **effectively-once**: at-least-once delivery plus idempotent processing. Kafka offsets are committed after processing, so a crash causes redelivery. The OLAP sink does an **upsert** keyed on `(ad_id, minute_bucket)`, so a replayed window overwrites instead of adding. Flink advances the offset only after the sink confirms.
 
 </details>
 
@@ -533,14 +533,14 @@ First, **HMAC verification** at the edge rejects fabricated clicks. Second, Redi
 <details>
 <summary><strong>Q7 · Senior</strong> · Why is the Redis dedup window only 24 hours, and what do you give up?</summary>
 
-Keeping every impression ID forever means unbounded storage. At 100M impressions/day and roughly 20 bytes per key, 24 hours of keys is about **2 GB**, which fits on one shard. Network retries happen within seconds, so 24 hours covers nearly all of them. The cost is that a duplicate arriving more than 24 hours later could be double counted. The page accepts that as an explicit SLA: dedup is guaranteed within 24 hours.
+Keeping every impression ID forever means unbounded storage. Keys are written only when a click arrives, so 24 hours is about 100M keys. At roughly 20 bytes of key data that is about **2 GB** raw (Redis per-key overhead makes it several times larger), which still fits on one shard or a small cluster. Network retries happen within seconds, so 24 hours covers nearly all of them. The cost is that a duplicate arriving more than 24 hours later could be double counted. The page accepts that as an explicit SLA: dedup is guaranteed within 24 hours.
 
 </details>
 
 <details>
 <summary><strong>Q8 · Staff</strong> · In the sequence, Redis `SET NX` happens before the Kafka write. What goes wrong if the Kafka write then fails?</summary>
 
-The key is already set, so if the system relied on the client retrying, that retry would look like a duplicate and the click would be lost. The page avoids this by having the click service itself write to a local WAL and retry the Kafka publish, so the retry does not go back through the dedup check. An alternative is to delete the key when the publish fails. Either way, the rule is that the dedup marker must never outlive a failed durable write.
+The key is already set, so if the system relied on the client retrying, that retry would look like a duplicate and the click would be lost. The page avoids this by having the click service itself write to a local WAL and retry the Kafka publish, so the retry does not go back through the dedup check. An alternative is to delete the key when the publish fails. A crash between the two steps can still strand the key, so some designs publish first and treat Redis only as a fast filter, with the exact dedup done downstream by impression ID. The rule is that the dedup marker must never outlive a failed durable write.
 
 </details>
 
@@ -586,14 +586,14 @@ Run a continuous diff of streaming counts against batch counts per `(ad_id, minu
 <details>
 <summary><strong>Q14 · Senior</strong> · Where does click fraud detection belong?</summary>
 
-In a **separate Flink job** reading the same Kafka topic, emitting labels to a `fraud_labels` topic. Aggregation is stateless per window, while fraud needs cross-window state and ML scoring, so merging them couples two different concerns. The nightly Spark job joins raw events against the labels and excludes fraudulent clicks from billing. The trade-off is that fraud can briefly inflate the estimated dashboard number.
+In a **separate Flink job** reading the same Kafka topic, emitting labels to a `fraud_labels` topic. Aggregation only needs state inside one window, while fraud needs cross-window state and ML scoring, so merging them couples two different concerns. The nightly Spark job joins raw events against the labels and excludes fraudulent clicks from billing. The trade-off is that fraud can briefly inflate the estimated dashboard number.
 
 </details>
 
 <details>
 <summary><strong>Q15 · Staff</strong> · At 1M+ clicks/sec, how do you handle a regional outage and tenant contention?</summary>
 
-Go **active-active** across regions, each with its own Kafka cluster, replicating raw events to a global S3 bucket for reconciliation. Impression IDs are globally unique, so cross-region duplicates dedup in per-region Redis and again at the sink upsert. Use **tiered accuracy**: a fast estimated tier for dashboards and a nightly exact tier for billing, so heavy billing exports no longer contend with dashboards. Minute rollups compact into hourly, daily, weekly and monthly tables, and queries pick the coarsest table that satisfies the requested granularity.
+Go **active-active** across regions, each with its own Kafka cluster, replicating raw events to a global S3 bucket for reconciliation. Impression IDs are globally unique, but per-region Redis cannot see another region's keys, so a duplicate that lands in two regions can reach the estimated tier. The nightly Spark job dedups by impression ID across the global lake, so billing stays exact. Use **tiered accuracy**: a fast estimated tier for dashboards and a nightly exact tier for billing, so heavy billing exports no longer contend with dashboards. Minute rollups compact into hourly, daily, weekly and monthly tables, and queries pick the coarsest table that satisfies the requested granularity.
 
 </details>
 
