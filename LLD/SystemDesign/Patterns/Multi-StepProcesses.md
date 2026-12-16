@@ -535,7 +535,7 @@ Use **signals** and durable timers. The workflow sends the document, then waits 
 <details>
 <summary><strong>Q12 · Staff</strong> · How do you make sure the refund step runs exactly once?</summary>
 
-You cannot get exactly-once delivery across a network. The engine is **at-least-once**: if the activity succeeds but its success report is lost, it retries. So make the effect exactly-once with an **idempotency key**: store the key before the irreversible action and skip if it already exists. The check and the action are not atomic, so mark the key `IN_PROGRESS` before and `COMPLETED` after. A retry that finds `COMPLETED` skips, one that finds nothing proceeds, and `IN_PROGRESS` is parked for reconciliation, such as asking the provider what it received.
+You cannot get exactly-once delivery across a network. The engine is **at-least-once**: if the activity succeeds but its success report is lost, it retries. So make the effect exactly-once with an **idempotency key** for the refund: check it before the irreversible action and skip if it is already recorded. The check and the action are not atomic, so mark the key `IN_PROGRESS` before and `COMPLETED` after. A retry that finds `COMPLETED` skips, one that finds nothing proceeds, and `IN_PROGRESS` is parked for reconciliation, such as asking the provider what it received.
 
 </details>
 

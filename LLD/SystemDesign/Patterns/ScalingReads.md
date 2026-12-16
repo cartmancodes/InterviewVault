@@ -457,9 +457,9 @@ Derive it from the **staleness requirement**. If search results may be at most 3
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Compare cache invalidation strategies: TTL, write-through, write-behind, tagged and versioned keys.</summary>
+<summary><strong>Q7 · Senior</strong> · Data in your cache changes in the database. How do you keep the cache from serving stale values, and what does each option cost?</summary>
 
-**TTL** is simple but serves stale data until expiry. **Write-through** updates or deletes the entry with the database write, which is consistent but slows writes and needs error handling. **Write-behind** queues invalidations, so writes are faster but a stale window exists. **Tagged** invalidation clears all entries with a tag such as `user:123:posts`, which is powerful but needs tag bookkeeping. **Versioned keys** bump a version so old entries become unreachable, simple and reliable but needs version tracking.
+**TTL only** is simplest, but you serve stale data until expiry, so tie the TTL to the staleness requirement. **Invalidate on write** (update or delete the entry as part of the database write) keeps the cache close to the database but slows writes and needs error handling if the cache call fails. **Queue the invalidations** to run asynchronously and writes stay fast, at the cost of a short stale window. **Tagged** invalidation clears every entry under a tag like `user:123:posts`, which handles dependencies but needs tag bookkeeping. **Versioned keys** make old entries unreachable instead of deleting them. Most systems pair a short TTL safety net (5 to 15 minutes) with active invalidation for critical data.
 
 </details>
 
@@ -494,16 +494,16 @@ It is a **cache stampede**. The database, sized for about 1,000 queries per seco
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · Why is a distributed lock a weak answer for stampedes, and what is the trade-off of background refresh?</summary>
+<summary><strong>Q12 · Senior</strong> · A user edits their profile, refreshes, and sees the old version. Reads go to asynchronous read replicas. What is happening, and how do you fix it?</summary>
 
-With a lock, everyone but the winner waits for the rebuild. If it fails or runs long, requests pile up and time out, so you need timeout handling and fallback logic and the approach gets fragile under load. **Background refresh** removes user-triggered rebuilds entirely because entries never go stale. The cost is infrastructure complexity and wasted work refreshing data nobody asks for, which is only worth it for your most popular content.
+This is **replication lag**: the write landed on the primary, and the read hit a replica that has not applied it yet. The usual fix is **read-your-own-writes** routing: send that user's reads of the data they just changed to the primary for a short window after the write, or remember the write's position and only read from a replica that has caught up to it. **Synchronous replication** also removes the gap, but every write then waits for the replicas, so it adds write latency. Other users can usually tolerate a few seconds of lag.
 
 </details>
 
 ### 🎯 Judgment
 
 <details>
-<summary><strong>Q13 · Senior</strong> · For a URL shortener and a ticketing site, what do you cache and what do you not?</summary>
+<summary><strong>Q13 · Staff</strong> · For a URL shortener and a ticketing site, what do you cache and what do you not?</summary>
 
 A URL shortener has an extreme read/write ratio and mappings never change, so cache short-to-long URLs aggressively in Redis with no expiration and use a CDN for global traffic. The database sees only misses on unpopular links. For ticketing, cache event details, venue info and seating charts, but **never cache actual seat availability**, or you will oversell. Use read replicas for browsing and keep purchases on the primary. Do not put user-specific data in a CDN, because only one user requests it, so there is no hit-rate benefit.
 

@@ -568,7 +568,7 @@ A row lock would pin a connection for ten minutes and stall any other transactio
 <details>
 <summary><strong>Q12 · Staff</strong> · What are the trade-offs between Redis, a database column, and ZooKeeper or etcd for the reservation lock?</summary>
 
-**Redis with TTL** is fast and needs no cleanup job. A TTL lock is not airtight: if the holder stalls past the TTL, a second client gets the lock. That is harmless for a seat hold but unsafe if a double grant corrupts data. A **database column** needs no new infrastructure and gives the same consistency as your data. It is slower, and the lock row can itself become a contention point. **ZooKeeper or etcd** use consensus and stay correct across partitions and leader failures. Their ephemeral nodes or leases clean up after crashed clients, but you must run another cluster.
+**Redis with TTL** is fast and needs no cleanup job. A TTL lock is not airtight: if the holder stalls past the TTL, a second client gets the lock. That is harmless for a seat hold but unsafe if a double grant corrupts data. A **database column** needs no new infrastructure and gives the same consistency as your data. It is slower, and the lock row can itself become a contention point. **ZooKeeper or etcd** use consensus, so the lock record itself survives partitions and leader failures, and ephemeral nodes or leases clean up after crashed clients. You must run another cluster. No lease is airtight on its own: a holder that pauses past expiry still thinks it owns the lock, so when a double grant would corrupt data, pass a **fencing token** (an increasing number) that the protected store checks.
 
 </details>
 

@@ -464,7 +464,7 @@ Do not jump to sharding. First do **back-of-the-envelope math**: what is the rea
 <details>
 <summary><strong>Q2 · Senior</strong> · Why can Cassandra absorb more writes than a traditional relational database, and what do you give up?</summary>
 
-Cassandra appends to a **commit log** and writes sequentially, instead of updating data in place with expensive seeks. The page quotes 10,000+ writes per second on modest hardware against roughly 1,000 for a traditional relational database. The price is read performance: reads may check multiple files and merge results. This is the write versus read tension, so choose based on which side is your bottleneck. Time-series stores and column stores such as ClickHouse make similar trades.
+Cassandra appends to a **commit log** and writes sequentially, instead of updating data in place with expensive seeks. As a rough rule, that is 10,000+ writes per second on modest hardware against roughly 1,000 for a traditional relational database doing the same work. The price is read performance: reads may check multiple files and merge results. This is the write versus read tension, so choose based on which side is your bottleneck. Time-series stores and column stores such as ClickHouse make similar trades.
 
 </details>
 
@@ -533,7 +533,7 @@ Use **hierarchical aggregation**. For fan-out, assign viewers to **broadcast nod
 <details>
 <summary><strong>Q11 · Staff</strong> · You have 8 shards and need 16 without downtime. How?</summary>
 
-Avoid the offline approach of rehashing everything, which means hours of downtime. Use **gradual migration with dual writes**: write to both the old and new shard, read from the new shard first, backfill historical data gradually from old to new, then cut over once the new shard has caught up. The dual-write phase means no data is lost while availability is maintained.
+Avoid the offline approach of rehashing everything, which means hours of downtime. Use **gradual migration with dual writes**: write to both the old and new shard, read from the new shard first and fall back to the old one, backfill historical data gradually from old to new, then cut over once the new shard has caught up. The dual-write phase means no data is lost while availability is maintained.
 
 </details>
 

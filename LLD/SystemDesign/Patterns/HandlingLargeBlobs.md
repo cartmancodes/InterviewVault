@@ -333,7 +333,7 @@ It is a URL that grants time-limited permission to upload or download one specif
 <details>
 <summary><strong>Q3 · Senior</strong> · Anyone holding a presigned upload URL can use it. How do you stop it from being abused?</summary>
 
-Bake restrictions into the signature: `content-length-range` for min and max size, and `content-type` to allow only the expected type. A URL signed for a 5 MB image is then rejected for a 500 MB video. Keep the expiry short. Generate the storage key on the server and never accept client-chosen keys, which risk overwrites. Without a size limit, someone could upload terabytes on a URL meant for a small image and blow up your storage bill.
+Bake restrictions into the signature: a size limit and a `content-type` that allows only the expected type. On S3 the min/max `content-length-range` is a condition of a presigned **POST policy**; a presigned PUT can only pin exact signed headers, so use POST when you need a size range. A URL signed for a 5 MB image is then rejected for a 500 MB video. Keep the expiry short. Generate the storage key on the server and never accept client-chosen keys, which risk overwrites. Without a size limit, someone could upload terabytes on a URL meant for a small image and blow up your storage bill.
 
 </details>
 
@@ -386,7 +386,7 @@ Treat events as the primary path and add **reconciliation** as a safety net. A p
 <details>
 <summary><strong>Q10 · Senior</strong> · Why keep file metadata in your database and not in object tags, and how do you tie the two together?</summary>
 
-Object tags are limited (S3 allows up to 10 tags of 256 characters) and cannot answer queries like "all PDFs uploaded by user X last week". Keep rich metadata in the database and link it with the **storage key**, built on the server from a pattern such as `uploads/{user_id}/{timestamp}/{uuid}`. Storage events carry that key, so each event maps to one row. Create the row with `pending` when you hand out the URL, before the file exists.
+Object tags are limited (S3 allows up to 10 tags per object, with values up to 256 characters) and cannot answer queries like "all PDFs uploaded by user X last week". Keep rich metadata in the database and link it with the **storage key**, built on the server from a pattern such as `uploads/{user_id}/{timestamp}/{uuid}`. Storage events carry that key, so each event maps to one row. Create the row with `pending` when you hand out the URL, before the file exists.
 
 </details>
 

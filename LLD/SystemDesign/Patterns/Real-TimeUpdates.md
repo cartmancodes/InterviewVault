@@ -725,11 +725,6 @@ Answer the question below to find your gaps.
 
 Get a quick-reference sheet for this topic, perfect for last-minute review.
 
-## Footnotes
-
-1. <a id="user-content-fn-dns"></a>DNS technically can run over TCP or UDP, but we'll exclude that for simplicity in this illustration. [↩](#user-content-fnref-dns)
-2. <a id="user-content-fn-sse"></a>We use SSE extensively for Hello Interview and the amount of time we've spent dealing with networking edge cases is mind boggling. [↩](#user-content-fnref-sse)
-
 ## 🧪 Practice Questions
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
@@ -739,7 +734,7 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 <details>
 <summary><strong>Q1 · Mid</strong> · Your interviewer says "users should see updates quickly". Do you reach for WebSockets?</summary>
 
-Not automatically. First ask whether updates every 2 to 5 seconds are good enough. If yes, propose **simple polling** and say you can upgrade later. It is stateless, needs no special infrastructure, and saves interview time for the parts that matter. Polling also avoids both hops: no client protocol to pick and no propagation from the event source. Mention the cost: a million clients polling every 10 seconds is 100k reads per second. Keep-alive connections cut the setup overhead.
+Not automatically. First ask whether updates every 2 to 5 seconds are good enough. If yes, propose **simple polling** and say you can upgrade later. It is stateless, needs no special infrastructure, and saves interview time for the parts that matter. Polling also simplifies the second hop: the server just reads new rows from the database, so nothing has to route an update to the server holding a particular connection. Mention the cost: a million clients polling every 10 seconds is 100k reads per second. Keep-alive connections cut the setup overhead.
 
 </details>
 
@@ -751,9 +746,9 @@ The client sends a request and the server **holds it open** until data exists, t
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · SSE or WebSockets for a chat app? What is your default?</summary>
+<summary><strong>Q3 · Mid</strong> · A live sports scoreboard and a group chat app both need server push. SSE or WebSockets for each?</summary>
 
-Default to **SSE** unless you need frequent bidirectional traffic. SSE is one-way, works over plain HTTP, and `EventSource` reconnects automatically. A common pattern is SSE for updates plus ordinary HTTP POST for writes. WebSockets are the choice for **high-frequency reads and writes**, but cost more: stateful connections, special infrastructure and reconnection logic. Candidates often adopt WebSockets too eagerly.
+Default to **SSE** for one-way updates like the scoreboard: it works over plain HTTP, and `EventSource` reconnects automatically. Pick **WebSockets** when the client also sends often, and chat is the classic case: messages, typing indicators and presence flow both ways. A low-traffic app can still pair SSE with ordinary HTTP POST for writes. The trade-off is that WebSockets cost more: stateful connections, special infrastructure and reconnection logic. Candidates often adopt WebSockets too eagerly, so justify the bidirectional need.
 
 </details>
 
@@ -774,7 +769,7 @@ Every hop between client and server must tolerate long requests. If the load bal
 <details>
 <summary><strong>Q6 · Senior</strong> · Why are WebSockets harder to operate than HTTP endpoints?</summary>
 
-The connection is **stateful and long-lived**. Every piece of infrastructure between client and server must support the upgrade. L4 load balancers handle WebSockets natively because one TCP connection stays pinned to one server, while L7 support is spotty. Load balancing must "stick" to earlier decisions, so use a **least connections** strategy and keep the WebSocket servers thin. Deployments sever connections, so clients must reconnect and catch up on missed updates. Many architectures terminate WebSockets in a dedicated service early, so the rest of the system stays stateless and the service rarely redeploys.
+The connection is **stateful and long-lived**. Every piece of infrastructure between client and server must support the upgrade. L4 load balancers handle WebSockets natively because one TCP connection stays pinned to one server, while L7 support is spotty. Load balancing must "stick" to earlier decisions, and load can be uneven, so use a **least connections** strategy and keep the WebSocket servers thin by offloading heavy processing to services that scale independently. Every deploy or crash also severs connections, so clients need reconnect and catch-up logic.
 
 </details>
 
@@ -802,9 +797,9 @@ Use it when you need audio or video calls or screen sharing, or when scale stric
 ### 📨 The Second Hop: Source to Server
 
 <details>
-<summary><strong>Q10 · Mid</strong> · What are the "two hops" in a real-time system?</summary>
+<summary><strong>Q10 · Mid</strong> · A rider watches their driver's car move on the map. Walk me through how one location update gets from the driver's phone to the rider's screen.</summary>
 
-The **first hop** gets updates from the server to the client (polling, long polling, SSE, WebSockets, WebRTC). The **second hop** gets updates from the source to the server holding that client's connection. The source could be another user's edit, a driver's location update, or a chat message. Each hop has different trade-offs, and you choose them separately.
+Split it into two hops and choose each separately. The driver's app sends the location to an ingest service. Then the update must reach the server holding the rider's connection: publish it to a **pub/sub** topic for that rider, and the endpoint server subscribed to it forwards the update. The last hop is server to client: **SSE** fits one-way location pushes, or plain polling every few seconds if that freshness is acceptable. Naming both hops shows you know that picking WebSockets alone does not answer how the update finds the right server.
 
 </details>
 
@@ -839,7 +834,7 @@ Use **consistent hashing** when each connection carries expensive state. In Goog
 <details>
 <summary><strong>Q15 · Staff</strong> · You pick pub/sub for a chat app. What are the downsides and how do you handle them?</summary>
 
-The pub/sub service is a **single point of failure and bottleneck**. Scale it with a sharded cluster, for example Redis cluster, which splits subscriptions by key across hosts. That creates many-to-many connections, since each endpoint server connects to every host. You also do not know whether a subscriber is still connected or when it disconnects, and the extra hop adds latency (under 10 ms is a typical impact). A topic per user is a simple model: publish to that user's topic and every subscribed server forwards it.
+The pub/sub service is a **single point of failure and bottleneck**. Scale it with a sharded cluster, for example Redis Cluster with sharded pub/sub (Redis 7+), which splits channels by key slot across hosts. Classic cluster-wide `PUBLISH` goes to every node, so it does not spread the load. That creates many-to-many connections, since each endpoint server connects to every host. You also do not know whether a subscriber is still connected or when it disconnects, and the extra hop adds latency (under 10 ms is a typical impact). A topic per user is a simple model: publish to that user's topic and every subscribed server forwards it.
 
 </details>
 
@@ -879,3 +874,8 @@ Do not write the update into millions of individual feeds. **Cache the update on
 Messages sent milliseconds apart can arrive out of order through different paths or servers. Logical timestamps or vector clocks can establish order, but in a typical product-style interview the practical answer is to **funnel related messages through a single server or partition**. Then stamping them gives a simple total order. You trade some scalability for consistency, which is fine for something like an auction or a chat room.
 
 </details>
+
+## Footnotes
+
+1. <a id="user-content-fn-dns"></a>DNS technically can run over TCP or UDP, but we'll exclude that for simplicity in this illustration. [↩](#user-content-fnref-dns)
+2. <a id="user-content-fn-sse"></a>We use SSE extensively for Hello Interview and the amount of time we've spent dealing with networking edge cases is mind boggling. [↩](#user-content-fnref-sse)

@@ -378,7 +378,7 @@ The queue stays small and cheap. SQS has a 1 MB message limit, so you usually pa
 <details>
 <summary><strong>Q5 · Senior</strong> · Redis with BullMQ, SQS, RabbitMQ or Kafka: which queue do you pick and why?</summary>
 
-In an interview, name one you know well and move on. Kafka is a safe default, and its log gives replay, fan-out and long retention. **Redis with BullMQ** is simple and has retries, delays and priorities, but it is memory-first, so a hard crash can lose jobs. **SQS** is fully managed but charges per message and caps messages at 1 MB. **RabbitMQ** has rich routing but you must run clusters yourself. The key requirement is a durable queue that handles concurrent workers without duplicating work.
+In an interview, name one you know well and move on. Kafka is a safe default, and its log gives replay, fan-out and long retention, but it is not a classic work queue: worker parallelism is capped by the partition count and a slow job holds up the jobs behind it in its partition. **Redis with BullMQ** is simple and has retries, delays and priorities, but it is memory-first, so a hard crash can lose jobs. **SQS** is fully managed but charges per message and caps messages at 1 MB. **RabbitMQ** has rich routing but you must run clusters yourself. The key requirement is a durable queue that handles concurrent workers without duplicating work.
 
 </details>
 
@@ -436,7 +436,7 @@ For a simple chain, each worker enqueues the next step before marking itself com
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · How does the user find out the job finished, and what do you expose for status?</summary>
+<summary><strong>Q13 · Mid</strong> · How does the user find out the job finished, and what do you expose for status?</summary>
 
 Return the job ID at once and keep a status endpoint backed by the job table (`pending`, `processing`, `completed`, `failed`), which the client can poll for progress or queue position. For completion, notify by email, push notification or a WebSocket update. The cost is extra database load and API surface for status tracking, which is part of why this pattern adds complexity.
 
