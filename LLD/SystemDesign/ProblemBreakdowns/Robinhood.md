@@ -415,107 +415,152 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: The Building Blocks
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is the difference between a market order and a limit order, and why does the API send <code>priceInCents</code>?</summary>
+
+A **market order** buys or sells immediately at the current price and only specifies a number of shares. It is almost sure to fill, but the price is not known in advance. A **limit order** specifies a target price and can sit on the exchange until it fills or the user cancels it. It guarantees the price, not the fill. The API uses integer cents, not a decimal price, to avoid floating point errors, which matter most in a financial system. For example, $522.10 travels as `52210`.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is Server-Sent Events (SSE), and what does the browser handle for you?</summary>
+
+SSE is an ordinary HTTP response that never ends. The server answers with the content type `text/event-stream` and writes each event as a small block of text ended by a blank line, for example `data: {"symbol":"META","priceInCents":52210}`. It is **one-way**: only the server sends. The browser's `EventSource` parses the stream and reconnects by itself after a drop, waiting the `retry` time the server set. Over HTTP/1.1 a browser allows only 6 such connections per domain, so the design opens one stream for all of a user's symbols rather than one per symbol.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is Redis pub/sub, and what happens to a price update while a subscriber is briefly disconnected?</summary>
+
+A publisher sends a message to a named **channel**, and Redis pushes it to every client subscribed to that channel at that moment. Redis stores nothing. Delivery is **at-most-once**: a subscriber that is restarting or disconnected misses the message for good. That is acceptable for prices, because the next tick replaces the last one and a reconnecting server can read the current price from the cache. It is not acceptable for order or fill events, which need a durable log such as Kafka.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is an idempotency key, and why does this design send a <code>clientOrderId</code> to the exchange?</summary>
+
+An **idempotency key** is a unique ID the caller attaches to a request so the receiver can recognize a retry of the same request and return the first result instead of acting twice. A random UUID is the usual choice. Here the order service sends its own order ID as the exchange's `clientOrderId`. If the exchange call times out, we do not know whether the order exists, but we can ask the exchange about that ID, and a resend under the same ID can be recognized as a duplicate instead of becoming a second order.
+
+</details>
+
 ### 🧭 Requirements and Scope
 
 <details>
-<summary><strong>Q1 · Mid</strong> · Robinhood is a brokerage, not an exchange. What does that change about the design?</summary>
+<summary><strong>Q5 · Mid</strong> · Robinhood is a brokerage, not an exchange. What does that change about the design?</summary>
 
 We are not matching orders. We **proxy** an external exchange that places and cancels orders synchronously over request/response and pushes a trade feed. So the hard problems are streaming prices out to many users and dispatching orders in, while keeping the number of exchange connections small, because exchange feeds and client connections are expensive.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What is the difference between a market order and a limit order, and why does the API send <code>priceInCents</code>?</summary>
+<summary><strong>Q6 · Mid</strong> · Estimate the order load from the stated scale. Which requirement is the real difficulty?</summary>
 
-A **market order** buys or sells immediately at the current price and only specifies a number of shares. A **limit order** specifies a target price and can sit on the exchange until it fills or the user cancels it. The API uses integer cents, not a decimal price, to avoid floating point errors, which matter most in a financial system.
-
-</details>
-
-<details>
-<summary><strong>Q3 · Mid</strong> · Estimate the order load from the stated scale, and which requirement is the real difficulty?</summary>
-
-20M daily active users at 5 trades a day is about 100M trades a day, roughly 1,200 per second on average, with sharp bursts at market events. The scale alone is manageable. The difficulty is the combination of strong consistency for orders, under 200ms latency for prices and orders, and few exchange connections.
+20M daily active users at 5 trades a day is about 100M trades a day. Spread over 24 hours that is roughly 1,200 per second, but stocks trade in a 6.5-hour session (9:30 AM to 4:00 PM ET), so the average during market hours is closer to 4,300 per second, with sharp bursts at the open and on news. The scale alone is manageable. The difficulty is the combination of strong consistency for orders, under 200ms latency for prices and orders, and few exchange connections.
 
 </details>
 
 ### 📡 Live Prices
 
 <details>
-<summary><strong>Q4 · Mid</strong> · How would you deliver live prices to clients? Compare polling the exchange, polling a cache, and SSE.</summary>
+<summary><strong>Q7 · Mid</strong> · How would you deliver live prices to clients? Compare polling the exchange, polling a cache, and SSE.</summary>
 
-Polling the exchange makes thousands of identical calls (5000 clients means 5000 calls for the same price) and cannot hit 200ms. Polling an internal cache fixes the exchange load, but clients still poll when nothing changed, and the polling interval is the worst-case delay. **SSE** keeps a one-way connection open over HTTP and pushes changes instantly. It beats WebSockets here because the client never sends data. The cost is sticky sessions and reconnect handling.
+Polling the exchange makes thousands of identical calls (5000 clients means 5000 calls for the same price) and cannot hit 200ms. Polling an internal cache fixes the exchange load, but clients still poll when nothing changed, and the polling interval is the worst-case delay. **SSE** keeps a one-way connection open over HTTP and pushes changes as they happen. It beats WebSockets here because the client never sends data after subscribing. The cost is long-lived connections to manage and reconnect handling.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Many symbol service servers each hold SSE connections. How does a price change reach exactly the servers whose users care?</summary>
+<summary><strong>Q8 · Senior</strong> · Many symbol service servers each hold SSE connections. How does a price change reach exactly the servers whose users care?</summary>
 
 Use **Redis pub/sub** with one channel per symbol. Each server keeps a `Symbol -> Set<userId>` map and subscribes to a symbol's channel only while it has at least one user for it. The price processor publishes each update once, every subscribed server receives it, and each fans it out to its own users over SSE. When the last user leaves a symbol, the server unsubscribes. This spreads load evenly and regulates itself.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · A client's SSE connection drops, or a user closes the app. What must the system handle?</summary>
+<summary><strong>Q9 · Senior</strong> · A client's SSE connection drops, or a user closes the app. What must the system handle?</summary>
 
-Heartbeats detect the dead connection. The server then removes that user from every symbol set and unsubscribes from channels that have no users left. On reconnect, the client calls `/subscribe` again and gets an initial list of prices from the cache, then continues with live pushes. The load balancer needs **sticky sessions** so a user stays on the server holding their connection.
+Heartbeats detect the dead connection. The server then removes that user from every symbol set and unsubscribes from channels that have no users left. On reconnect, the client calls `/subscribe` again and gets an initial list of prices from the cache, then continues with live pushes. Sticky sessions matter less than they sound: an open connection already stays on the server that accepted it, and because the reconnect re-sends the symbol list, it can land on any server. The heartbeats also stop proxies and load balancers from closing a quiet stream as idle.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · A few symbols produce a flood of price updates and overwhelm clients. What would you do?</summary>
+<summary><strong>Q10 · Staff</strong> · A few symbols produce a flood of price updates and overwhelm clients. What would you do?</summary>
 
-There is no single right answer here. A reasonable approach is to **throttle or coalesce** updates per symbol before fan-out, so a client gets the latest price at a bounded rate instead of every tick. The trade-off is freshness against client and bandwidth load. Say that out loud, and confirm with the interviewer what update rate users really need.
+There is no single right answer here. A reasonable approach is to **throttle or coalesce** updates per symbol before fan-out, so a client gets the latest price at a bounded rate instead of every tick. For a slow connection, keep only the newest price per symbol rather than queueing every tick. The trade-off is freshness against client and bandwidth load. Say that out loud, and confirm with the interviewer what update rate users really need.
 
 </details>
 
 ### 🧾 Orders and Consistency
 
 <details>
-<summary><strong>Q8 · Senior</strong> · Why not put a queue and a dispatch service between the order service and the exchange?</summary>
+<summary><strong>Q11 · Senior</strong> · Why not put a queue and a dispatch service between the order service and the exchange?</summary>
 
 A queue does protect the dispatcher and gives a metric to autoscale on. But during a burst, orders wait in the queue until the dispatcher scales up, which can break the 200ms order target. That hurts most when a user wants to buy or cancel quickly. The chosen design sends orders straight from the order service through a **NAT gateway** with a small set of elastic IPs, so the exchange sees few addresses. The trade-off is that the order service must be efficient for both clients and the exchange, and scaled sensitively or over-provisioned for spikes.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · The order database is partitioned by <code>userId</code>. How does the trade processor find the order a trade belongs to?</summary>
+<summary><strong>Q12 · Senior</strong> · The order database is partitioned by <code>userId</code>. How does the trade processor find the order a trade belongs to?</summary>
 
-Partitioning by `userId` makes a user's reads and writes hit one node, but a trade only carries the exchange's `externalOrderId`. So a separate key-value store (for example RocksDB) maps `externalOrderId` to `(orderId, userId)`. The order service fills it after the synchronous exchange submission. The trade processor looks up the key, goes to the right shard, and updates the order. A miss means the trade is not ours.
+Partitioning by `userId` makes a user's reads and writes hit one node, but a trade only carries the exchange's `externalOrderId`. So a separate key-value store maps `externalOrderId` to `(orderId, userId)`. The order service fills it after the synchronous exchange submission, and the trade processor looks up the key, goes to the right shard and updates the order. The page names RocksDB, but RocksDB is an embeddable library, so it would have to sit inside a service; a networked, replicated key-value store is the usual choice. Watch the race: a market order can fill before the mapping is written, so park an unmatched trade and retry briefly before deciding it is not ours.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · Walk me through creating an order. Why is the order stored before it goes to the exchange?</summary>
+<summary><strong>Q13 · Senior</strong> · Walk me through creating an order. Why is the order stored before it goes to the exchange?</summary>
 
 1. Store the order as `pending`.
 2. Submit it to the exchange and get `externalOrderId` back.
 3. Write the key-value mapping and mark the order `submitted`.
 4. Respond to the client.
 
-Storing first matters because if we submitted first and then crashed, an order would be live on the exchange with no record on our side. A failed store means we stop and return an error. A failed exchange call means we mark it `failed`.
+Storing first matters because if we submitted first and then crashed, an order would be live on the exchange with no record on our side. A failed store means we stop and return an error. A clear rejection from the exchange means we mark it `failed`.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · The service crashes right after the exchange accepted the order but before the database update. How do you recover?</summary>
+<summary><strong>Q14 · Staff</strong> · The service crashes right after the exchange accepted the order but before the database update. How do you recover?</summary>
 
 The order is stuck as `pending`. A background **clean-up job** scans old pending orders and asks the exchange whether each one went through, using the `clientOrderId` we sent with the submission. If it did, it records the `externalOrderId`. If not, it marks the order `failed`. A timeout on the exchange call is ambiguous in the same way, so leave that order `pending` for the job rather than marking it `failed` straight away. This only works because the intent was recorded first and the exchange lets us look an order up by our own id.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Senior</strong> · How does cancellation stay consistent, and what states can an order be stuck in?</summary>
+<summary><strong>Q15 · Senior</strong> · How does cancellation stay consistent, and what states can an order be stuck in?</summary>
 
-Set the status to `pending_cancel` first, call the exchange to cancel, then record `cancelled`. If the exchange call or the final write fails, the order stays in `pending_cancel`, and the clean-up job rechecks it. If the exchange already cancelled it, the job just updates the status. Writing the intent first is what makes every failure recoverable.
+Set the status to `pending_cancel` first, call the exchange to cancel, then record `cancelled`. If the exchange call or the final write fails, the order stays in `pending_cancel`, and the clean-up job rechecks it. If the exchange already cancelled it, the job just updates the status. A cancel can also lose a race with a fill: the exchange answers that it is too late to cancel, and the order must end as `filled`, not `cancelled`. Writing the intent first is what makes every failure recoverable.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · The exchange charges per client connection. Which levers keep exchange traffic low, and what does each cost?</summary>
+<summary><strong>Q16 · Staff</strong> · The exchange charges per client connection. Which levers keep exchange traffic low, and what does each cost?</summary>
 
-For prices, one price processor listens to the exchange, writes the cache and publishes to Redis, so thousands of users cost one feed. For orders, the NAT gateway makes all traffic appear from a few IPs, and batching orders into single requests is another option. The costs are that the processor is a critical component to keep highly available, and the order service carries more logic and must be scaled or over-provisioned for bursts.
+For prices, one price processor listens to the exchange, writes the cache and publishes to Redis, so thousands of users cost one feed. For orders, the NAT gateway makes all traffic appear from a few IPs, which helps when the exchange allowlists addresses, but it does not by itself reduce connections. Reusing a small pool of long-lived connections and batching orders into single requests do that. The costs are that the processor is a critical component to keep highly available, and the order service carries more logic and must be scaled or over-provisioned for bursts.
 
 </details>
+
+<details>
+<summary><strong>Q17 · Senior</strong> · A user is watching their open orders in the app. How do they see a fill the moment it happens?</summary>
+
+Reuse the SSE connection they already have. After the trade processor updates the order row, it publishes an event to a per-user channel, for example `orders:{userId}`, and the symbol service server holding that user's connection subscribes to that channel while the user is connected and pushes the event. Pub/sub can drop the event, so the database stays the source of truth: on reconnect or app open, the client reloads `GET /orders`. The trade-off is one more channel per connected user in exchange for not polling the order list.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Staff</strong> · A limit order for 100 shares fills as 30 and then 70, and the feed delivers the 30-share trade twice. How do you keep the order correct?</summary>
+
+Store each execution as its own row keyed by the exchange's trade ID under a unique constraint, so the duplicate insert is a no-op. In the same transaction, recompute the filled quantity and set the status to `partially_filled` until it reaches 100, then `filled`. The page's lifecycle goes straight from `submitted` to `filled`, so a real design needs this extra state. A cancel on a partially filled order cancels only the remaining shares.
+
+</details>
+
+### 📖 Sources
+
+- MDN, [Using server-sent events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events). The `text/event-stream` format, one-way delivery, the `retry` and `id` fields, and the 6-connection limit per domain over HTTP/1.1.
+- Redis, [Redis Pub/Sub](https://redis.io/docs/latest/develop/pubsub/). Channels, and the at-most-once delivery that loses messages a disconnected subscriber misses.
+- Stripe, [Idempotent requests](https://docs.stripe.com/api/idempotent_requests). How a client-generated idempotency key lets a server recognize retries of the same request.
+- RocksDB, [A persistent key-value store for fast storage environments](https://rocksdb.org/). RocksDB is an embeddable key-value store library, not a standalone networked database.
+- OnixS FIX dictionary, [OrdStatus (39)](https://www.onixs.biz/fix-dictionary/4.4/tagNum_39.html) and [CxlRejReason (102)](https://www.onixs.biz/fix-dictionary/4.4/tagNum_102.html). The partially filled order state and the "too late to cancel" reply that the cancel-versus-fill race produces.
 
 ## 📚 Related Concepts
 

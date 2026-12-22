@@ -594,54 +594,77 @@ When an athlete completes an activity, their followers should see it in their fe
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: Tracks, Partitions and Rankings
+
+<details>
+<summary><strong>Q1 · Mid</strong> · The ingest pipeline mentions Douglas-Peucker and a Kalman filter. What does each one actually do?</summary>
+
+They solve different problems. A **Kalman filter** estimates the true position from noisy readings by combining each GPS fix with a prediction from a motion model, so it smooths jitter but keeps every sample. **Douglas-Peucker** simplifies a line: it keeps only the points needed to stay within a tolerance of the original shape and drops the rest, so it cuts point count but does nothing about noise. For example, the page's 5 m tolerance turns about 3,600 points from a one-hour run into 200 to 400. The page lists them as alternatives, but a strong answer uses both: remove outliers, smooth, then simplify.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why is the <code>gps.raw</code> Kafka topic partitioned by <code>activity_id</code>?</summary>
+
+Kafka keeps order only **within a partition**, and messages with the same key always go to the same partition. Keying by `activity_id` keeps one activity's batches in order for the consumer that reassembles and smooths them. It also spreads load evenly, because millions of concurrent activities hash across all partitions. Keying by timestamp or at random would scatter one activity across partitions, so its points could be processed out of order.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · A segment leaderboard stores <code>user_id</code> as the member and elapsed seconds as the score. The athlete rides the segment again, slower. What does a plain <code>ZADD</code> do?</summary>
+
+It overwrites the score, so the athlete's best of 214 seconds becomes the new, slower 230 and they drop down the board. A sorted set keeps one score per member, and plain `ZADD` replaces it. Use `ZADD` with the **`LT`** option (Redis 6.2 and later), which updates an existing member only when the new score is lower and still adds new members. Because a lower time is better here, `ZRANGE` in normal ascending order returns the fastest athletes first.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · A phone on flaky connectivity retries uploads. How do you avoid duplicate or missing points?</summary>
+
+Make the endpoints **idempotent**, so repeating a request has the same effect as sending it once. `POST /activities` carries a `client_activity_uuid`, and each point batch carries a monotonic `batch_id` per activity. The server can detect duplicates and gaps, returns `last_acked_batch_id`, and on `complete` requests any missing ranges. The trade-off is that the client must keep its local log until the batches are acknowledged.
+
+</details>
+
 ### 🎯 Scope and Estimates
 
 <details>
-<summary><strong>Q1 · Mid</strong> · Estimate the ingest throughput and storage for Strava at peak.</summary>
+<summary><strong>Q5 · Mid</strong> · Estimate the ingest throughput and storage for Strava at peak.</summary>
 
-At 10M concurrent activities sampled at 1 Hz, that is 10M points per second sustained. At about 50 bytes per point, raw ingest is roughly 500 MB/sec. A one-hour run is 3,600 points, about 180 KB. With 10M activities per day at 180 KB each, raw GPS grows by about 1.8 TB per day before indexes and aggregates. Retry bursts from phones coming back online can push instantaneous peaks to 5 to 10 times the sustained rate, so size the buffer for that.
+At 10M concurrent activities sampled at 1 Hz, that is 10M points per second sustained. At about 50 bytes per point, raw ingest is roughly 500 MB/sec. A one-hour run is 3,600 points, about 180 KB. With 10M activities per day at 180 KB each, raw GPS grows by about 1.8 TB per day before indexes and aggregates. Retry bursts from phones coming back online can push instantaneous peaks to 5 to 10 times the sustained rate, so size the buffer for that. Expect a follow-up on the inputs: 10M concurrent at peak implies far more than 10M activities a day, and at the 100M a day the companion breakdown assumes, the same math gives about 18 TB a day.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Why does Strava favour availability over consistency, and where does the truth of an in-progress activity live?</summary>
+<summary><strong>Q6 · Mid</strong> · Why does Strava favour availability over consistency, and where does the truth of an in-progress activity live?</summary>
 
 A recording must never be lost because the server is unreachable, and athletes record in canyons and remote areas with no signal. So the **phone is authoritative** while recording: it writes samples to a local append-only log and computes live pace and distance on-device. The server becomes authoritative after upload. Feeds, leaderboards and segment matches can be eventually consistent, with targets of seconds for own history, tens of seconds for the feed and minutes for leaderboards.
-
-</details>
-
-<details>
-<summary><strong>Q3 · Mid</strong> · A phone on flaky connectivity retries uploads. How do you avoid duplicate or missing points?</summary>
-
-Make the endpoints idempotent. `POST /activities` carries a `client_activity_uuid`, and each point batch carries a monotonic `batch_id` per activity. The server can detect duplicates and gaps, returns `last_acked_batch_id`, and on `complete` requests any missing ranges. The trade-off is that the client must keep its local log until the batches are acknowledged.
 
 </details>
 
 ### 📡 Ingest and Offline Recording
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Why not write each GPS point straight into Postgres?</summary>
+<summary><strong>Q7 · Senior</strong> · Why not write each GPS point straight into Postgres?</summary>
 
 At 10M points per second that would need roughly 10M write IOPS, which a single primary cannot do. Each point is tiny and almost never read on its own, so WAL, index maintenance and replication cost far more than the data is worth. Time-series stores are column-oriented with compression tuned for this shape, giving 10 to 50 times better per-byte and per-IOP economics. Mixing GPS rows into the relational database would also force segment and leaderboard queries to wade through rows they do not need.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Describe the hot ingest path. What does the ingest service do and what does it deliberately not do?</summary>
+<summary><strong>Q8 · Senior</strong> · Describe the hot ingest path. What does the ingest service do and what does it deliberately not do?</summary>
 
 The stateless ingest service validates the batch shape, tags it with `user_id` and `activity_id`, produces it to Kafka and acks. It does no database write, no segment match and no aggregate update on the request path. Kafka `gps.raw` is partitioned by `activity_id`, so one activity's points stay ordered on one partition, and retention of hours to days lets consumers reprocess after a failure without asking the phone again. The trade-off is that data is queryable on the server only seconds to tens of seconds later, which is fine because live stats come from the phone.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Raw phone GPS is noisy. How do you clean it, and what do you store?</summary>
+<summary><strong>Q9 · Senior</strong> · Raw phone GPS is noisy. How do you clean it, and what do you store?</summary>
 
-A smoothing consumer runs before any durable store. It removes outliers that imply impossible speeds (over 250 km/h for a runner, over 600 km/h for a cyclist), applies a Kalman filter or Douglas-Peucker simplification, and interpolates gaps shorter than 30 seconds, marking those points as estimated. Douglas-Peucker at a 5 m tolerance often shrinks about 3,600 points to 200 to 400. Store the **smoothed** trace, which cuts time-series storage by 5 to 10 times and makes geometric matching more reliable. A separate step replaces unreliable GPS altitude with DEM ground elevation.
+A cleaning consumer runs before the stores. It removes outliers that imply impossible speeds (over 250 km/h for a runner, over 600 km/h for a cyclist), smooths jitter with a Kalman filter, interpolates gaps shorter than 30 seconds and marks those points as estimated, then simplifies with Douglas-Peucker, which at a 5 m tolerance often shrinks about 3,600 points to 200 to 400. Use the cleaned trace for matching and display, which cuts time-series storage by 5 to 10 times. Also keep the original upload in cheap object storage, so a better filter or elevation model can reprocess it later; the page stores only the smoothed trace, which loses that option. A separate step replaces unreliable GPS altitude with DEM ground elevation.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · The phone and the server compute different distances for the same run. Which one is right, and why recompute at all?</summary>
+<summary><strong>Q10 · Staff</strong> · The phone and the server compute different distances for the same run. Which one is right, and why recompute at all?</summary>
 
 Both, for different purposes. The phone's numbers drive the live UX. The server's numbers, after smoothing, clock-skew handling and DEM-corrected elevation, are canonical for leaderboards and public display. Trusting phone numbers for leaderboards would make manipulation trivial, so the duplicate computation is worth paying for. Show the reconciliation in the UI (for example 12.1 km recorded and 12.05 km after correction) so athletes are not confused.
 
@@ -650,55 +673,76 @@ Both, for different purposes. The phone's numbers drive the live UX. The server'
 ### 📍 Segment Matching
 
 <details>
-<summary><strong>Q8 · Mid</strong> · How do you find which segments an activity traversed without comparing against millions of segments?</summary>
+<summary><strong>Q11 · Mid</strong> · How do you find which segments an activity traversed without comparing against millions of segments?</summary>
 
 Use a spatial pre-filter, then a geometric match. Index each segment's bounding box and the geohash (or H3 or S2) cells its polyline crosses, in PostGIS or a cell index. For a new activity, compute the cells its trace crosses and fetch only segments sharing at least one cell, which drops millions of candidates to hundreds. Then walk the GPS points to find the start within tolerance (for example 10 m) and a continuous path to the end, and record the elapsed time as a `SegmentEffort`.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · Why does matching run asynchronously after upload, and how do you tune the match tolerance?</summary>
+<summary><strong>Q12 · Senior</strong> · Why does matching run asynchronously after upload, and how do you tune the match tolerance?</summary>
 
 Matching can take 30 to 60 seconds and must not block the upload response, so the blob assembler enqueues `segment_match_requested` to Kafka and the athlete sees "Analyzing segments". Matching live during the activity would be wasteful, since the athlete may pause or go off route, and it would mean shipping segment data to the phone. Post-hoc matching also uses the final smoothed, DEM-corrected trace. Tolerance depends on activity type: about 5 m for bikes that follow roads, and 15 to 20 m for trail runners. Too tight misses real efforts due to GPS drift, and too loose credits efforts on adjacent paths.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · A matcher crashes after writing some efforts, and Kafka redelivers <code>segment_match_requested</code>. How do you avoid duplicate efforts and double-counted leaderboards?</summary>
+
+Kafka consumers get at-least-once delivery, so every step must be safe to repeat. Give each `SegmentEffort` a natural unique key, such as activity, segment and the index of the start point, and write it as an upsert. A leaderboard `ZADD ... LT` with the same member and time is a no-op on replay, unlike an increment. Feed entries go into a sorted set with the activity ID as the member, where re-adding is harmless, rather than a list where a second push duplicates. Commit the Kafka offset only after the writes succeed.
 
 </details>
 
 ### 🏆 Leaderboards, Heatmaps and Feed
 
 <details>
-<summary><strong>Q10 · Mid</strong> · Why serve leaderboards from Redis sorted sets instead of querying Postgres?</summary>
+<summary><strong>Q14 · Mid</strong> · Why serve leaderboards from Redis sorted sets instead of querying Postgres?</summary>
 
-An index on `(segment_id, elapsed_s)` can serve one plain top-100, but a real leaderboard needs each athlete's best effort only, a dozen scope filters (year, month, gender, age group) and "what is my rank", which means `GROUP BY` or `COUNT(*)` work over up to 500K efforts on every view, and views far outnumber new efforts. A Redis sorted set per (segment, scope) with `user_id` as the member keeps one best time per athlete and moves the sort to write time: `ZADD` is O(log n), the top-K read is O(log n + k) and `ZRANK` gives a rank in O(log n). One effort fans out to a bounded number of scope sets (all-time, year, month, gender, age group), so write amplification stays constant.
+An index on `(segment_id, elapsed_s)` can serve one plain top-100, but a real leaderboard needs each athlete's best effort only, a dozen scope filters (year, month, gender, age group) and "what is my rank", which means `GROUP BY` or `COUNT(*)` work over up to 500K efforts on every view, and views far outnumber new efforts. A Redis sorted set per (segment, scope) with `user_id` as the member moves the sort to write time: `ZADD` is O(log n), the top-K read is O(log n + k) and `ZRANK` gives a rank in O(log n). Write with `ZADD ... LT` so the set keeps each athlete's best time rather than their latest. One effort fans out to a bounded number of scope sets (all-time, year, month, gender, age group), so write amplification stays constant.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · How do you build the "people you follow" leaderboard?</summary>
+<summary><strong>Q15 · Staff</strong> · How do you build the "people you follow" leaderboard?</summary>
 
 A sorted set per (segment, viewer) up front is a combinatorial explosion, so fan out on write instead: when a user completes a segment, `ZADD` into `lb:{segment_id}:following:{follower_id}` for each follower. Writes are amplified but each read hits one precomputed key, the same trade as the social feed. For users with huge follower counts, fall back to merge-on-read by intersecting the viewer's follow list with efforts on that segment (`ZINTERSTORE`) at query time.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · Design the global heatmap so it never reveals where an athlete lives.</summary>
+<summary><strong>Q16 · Staff</strong> · Design the global heatmap so it never reveals where an athlete lives.</summary>
 
 Billions of GPS points cannot be queried at render time, so build tiles offline. A Spark or Flink batch job first drops every point inside a user's privacy zone, then maps points to pixels per (activity type, zoom, x, y), counts passes (drawing lines between samples), applies a log-scale colormap and writes PNG tiles served from a CDN with long TTLs. Privacy is enforced at aggregation time because pre-rendered tiles give no per-request chance to filter. The cost is that removing an athlete from existing tiles needs a rebuild of the affected region, and tiles are hours to days stale, which is acceptable for an aggregate view. A weekly full rebuild with daily or hourly incremental updates for busy regions balances cost and freshness.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Senior</strong> · How does the friend feed work, and what changes for an athlete with millions of followers?</summary>
+<summary><strong>Q17 · Senior</strong> · The page clips privacy zones at read time on an athlete's own maps but removes them at aggregation time for the heatmap. Is that a contradiction?</summary>
+
+No, the two surfaces are built differently. An activity map is rendered per request, so you can store the full trace and clip the start and end at read time, which lets an athlete change their zones later without reprocessing old activities. Heatmap tiles are pre-rendered and served from a CDN, so there is no per-request step to filter in, and zone points must be dropped before aggregation; a change only reaches the tiles at the next rebuild. The trade-off of read-time clipping is that the hidden points still exist on the server and must be protected like any other personal data.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Senior</strong> · How does the friend feed work, and what changes for an athlete with millions of followers?</summary>
 
 It is the Twitter timeline problem. On `activity.completed`, a Feed Fanout Service writes a `FeedEntry` per follower into a per-user Redis list or sorted set, so `GET /feed` is a cheap range scan. For celebrity accounts (for example above a 50K follower threshold), skip fanout and merge their recent activities into the viewer's feed at read time, which avoids 2M synchronous writes from one race result. KOM and PR achievements go through a separate notification service, not the feed, to avoid ordering and dedup problems.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · Dozens of sorted sets per segment across millions of segments is a lot of Redis memory. How do you contain it, and how do you hide a user who goes private?</summary>
+<summary><strong>Q19 · Staff</strong> · Dozens of sorted sets per segment across millions of segments is a lot of Redis memory. How do you contain it, and how do you hide a user who goes private?</summary>
 
 Only materialize leaderboards for **active** segments, meaning those with efforts in the last N months, and rebuild cold ones lazily from `SegmentEffort` on first read. Period boards such as yearly and monthly live on per-period keys that expire or get swept at rollover. Entries are logical: on read, hydrate the top-K with current privacy and flag state from Postgres and filter, so a user who goes private disappears from the visible list without re-sorting the set. The trade-off is extra read-time work and a possibly short top-K, which you handle by over-fetching.
 
 </details>
+
+### 📖 Sources
+
+- Redis, [ZADD](https://redis.io/docs/latest/commands/zadd/). O(log N) inserts, and the `LT` and `GT` options (Redis 6.2) that update a member only when the new score is lower or higher.
+- Apache Kafka, [Introduction](https://kafka.apache.org/intro). Events with the same key go to the same partition, and each partition is read in the order it was written.
+- Wikipedia, [Ramer–Douglas–Peucker algorithm](https://en.wikipedia.org/wiki/Ramer%E2%80%93Douglas%E2%80%93Peucker_algorithm) and [Kalman filter](https://en.wikipedia.org/wiki/Kalman_filter). Line simplification to fewer points within a tolerance, versus estimating a true position from noisy GPS readings with a motion model.
+- H3, [Introduction](https://h3geo.org/docs/). A hierarchical hexagonal cell index for latitude and longitude, with neighbor lookups, as used for spatial pre-filtering.
 
 ---
 
