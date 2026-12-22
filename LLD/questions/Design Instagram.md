@@ -480,17 +480,47 @@ A simple SHA-256 of the media bytes will not catch a re-upload of the same photo
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: The Building Blocks
+
+<details>
+<summary><strong>Q1 · Mid</strong> · A CDN caches by URL. Why does that let you cache a photo variant indefinitely, and what goes wrong if you overwrite a file in place?</summary>
+
+A **CDN** keeps copies of files on edge servers near users and looks them up by URL. If a URL always names the same bytes, an edge can keep it as long as it likes and never has to check back. So variants get deterministic, versioned keys such as `media/{userId}/{mediaId}/1080.webp`, and a changed file gets a new name. If you overwrite a file under the same URL, edges keep serving the old copy until its TTL runs out or you pay for an invalidation. Versioned names are what CloudFront itself recommends for updating content.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why does upload use a presigned URL in two steps instead of posting the file to your API?</summary>
+
+Step one: the client calls `POST /media/upload-url`. The backend creates a `media` row and returns a **presigned URL**, signed with the backend's credentials, that permits only a `PUT` to that one object key for a short window. The client uploads the bytes **directly to S3**. Step two: it calls `POST /posts` with the returned `mediaId`. The app tier never sees the file body, so 8MB+ requests do not tie up app servers. The trade-off is a two-phase flow with a media record that can exist before any post uses it. That is why the `media` row and the `post` row have separate lifecycles.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · This design keeps each feed as a Redis list. What does a list give you, and when would a sorted set be the better choice?</summary>
+
+A **list** keeps entries in insertion order. `LPUSH` adds to the head in O(1), `LRANGE` reads a page and `LTRIM` caps the list at, say, the latest 1,000 entries. It is cheap, but order is arrival order, so a late fan-out write lands above newer posts, and a retried push creates a duplicate. A **sorted set** orders entries by a score such as post time and keeps members unique. Each insert costs O(log N), but late writes land in the right place, retries are harmless, and you can page by score. Pick the sorted set when fan-out is retried or can arrive out of order.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Why use cursor pagination for the feed, and what does the cursor contain?</summary>
+
+With `LIMIT/OFFSET`, new posts arriving at the top shift every item down, so a scrolling user sees duplicates or skips posts. A **cursor** points at content instead of a position. It encodes the composite `(createdAt, postId)` of the oldest item on the page. The server then returns items strictly older than that pair. `postId` is needed as a tiebreaker because two posts can share the same millisecond timestamp. New posts at the top never disturb pages already served.
+
+</details>
+
 ### 📐 Requirements and Estimates
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What do you clarify before designing Instagram, and what do you leave out of scope?</summary>
+<summary><strong>Q5 · Mid</strong> · What do you clarify before designing Instagram, and what do you leave out of scope?</summary>
 
 In scope are three things: create a post with photos or videos and a caption, follow users, and view a **chronological feed** of followed accounts. Likes, comments, search, stories, Reels, live streaming, DMs and ranking are out of scope (stories come back as a deep dive). The non-functional targets are about 500M DAU, about 100M posts a day, a read-heavy workload, a feed under 500ms, photos up to about 8MB and videos up to about 4GB. Availability wins over strong consistency, so a freshly posted photo may reach followers a few seconds late. Media must never be silently lost.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Senior</strong> · Do a quick back-of-envelope on write rate and media storage for 100M posts a day with photos up to 8MB.</summary>
+<summary><strong>Q6 · Senior</strong> · Do a quick back-of-envelope on write rate and media storage for 100M posts a day with photos up to 8MB.</summary>
 
 100M posts a day is roughly 100M / 86,400, about **1,200 posts per second** on average, with peaks well above that. Storage is bounded by the media limits: if every post carried an 8MB photo, that would be a ceiling of about 800TB of originals a day, before the extra resized variants. Reads dominate, because every post is viewed by many followers. The conclusion is that the post write rate is modest, while **media bytes** and **feed reads** are the real scaling axes. That is why media goes to object storage plus a CDN and feeds are precomputed.
 
@@ -499,92 +529,93 @@ In scope are three things: create a post with photos or videos and a caption, fo
 ### 🔌 Upload, Data Model and API
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Why does upload use a presigned URL in two steps instead of posting the file to your API?</summary>
-
-The client asks `POST /media/upload-url` for a short-lived presigned `PUT` URL and then uploads the bytes **directly to S3**. After that it calls `POST /posts` with the returned `mediaId`. The app tier never sees the file body, which keeps 8MB+ requests from tying up app servers. The trade-off is a two-phase flow with a media record that can exist before any post uses it. That is why the `media` row and the `post` row have separate lifecycles.
-
-</details>
-
-<details>
-<summary><strong>Q4 · Mid</strong> · Why must the original upload never be served to end users?</summary>
+<summary><strong>Q7 · Mid</strong> · Why must the original upload never be served to end users?</summary>
 
 The original carries unstripped **EXIF** data such as GPS coordinates, device serial numbers and shooting timestamps. Serving it would leak things the uploader never meant to share. It is also 8 to 20 MB, which is too heavy for mobile clients. The encoding worker strips EXIF and re-encodes derived variants (150, 320, 640 and 1080px for photos, HLS 480p, 720p and 1080p for video). All traffic goes to those variants through the CDN. The original stays in cold storage for DRM and DMCA workflows.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Mid</strong> · Why use cursor pagination for the feed, and what does the cursor contain?</summary>
+<summary><strong>Q8 · Senior</strong> · A client calls <code>POST /posts</code> before the media has finished processing. What happens, and how do you make video feel fast?</summary>
 
-With `LIMIT/OFFSET`, new posts arriving at the top shift every item down, so a scrolling user sees duplicates or skips posts. A **cursor** points at content instead of a position. It encodes the composite `(createdAt, postId)` of the oldest item on the page. The server then returns items strictly older than that pair. `postId` is needed as a tiebreaker because two posts can share the same millisecond timestamp. New posts at the top never disturb pages already served.
+The media row moves through `uploading`, `processing` and `ready`. The Post Service either refuses media that is not `ready`, or accepts the post and keeps it hidden until it is. For video, the worker encodes the **first 10 seconds** at the lowest bitrate synchronously (about 1 to 2 seconds) and sets `partial_ready`, so playback can begin. The full bitrate ladder continues asynchronously and the status moves to `ready`. The trade-off is extra pipeline complexity in exchange for removing the long "processing" wait on video posts.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · A client calls <code>POST /posts</code> before the media has finished processing. What happens, and how do you make video feel fast?</summary>
+<summary><strong>Q9 · Senior</strong> · Posts are sharded by <code>authorId</code>. How do you generate post IDs that are unique across shards and sort by time, without a central counter?</summary>
 
-The media row moves through `uploading`, `processing` and `ready`. The Post Service either refuses media that is not `ready`, or accepts the post and keeps it hidden until it is. For video, the worker encodes the **first 10 seconds** at the lowest bitrate synchronously (about 1 to 2 seconds) and sets `partial_ready`, so playback can begin. The full bitrate ladder continues asynchronously and the status moves to `ready`. The trade-off is extra pipeline complexity in exchange for removing the long "processing" wait on video posts.
+A per-database auto-increment collides across shards, random UUIDs do not sort, and a separate ID service such as Snowflake adds moving parts. Instagram packs a **64-bit ID** inside each Postgres shard: 41 bits of milliseconds since a custom epoch, 13 bits of logical shard ID and 10 bits of a per-shard sequence taken modulo 1024. That allows 1,024 IDs per shard per millisecond. The ID sorts by creation time and also tells you which shard holds the row. The trade-off is reliance on server clocks, so IDs from different shards are only as ordered as those clocks agree.
 
 </details>
 
 ### 📰 Feed Generation
 
 <details>
-<summary><strong>Q7 · Mid</strong> · Compare fan-out on read and fan-out on write for the feed.</summary>
+<summary><strong>Q10 · Mid</strong> · Compare fan-out on read and fan-out on write for the feed.</summary>
 
 **Pull (fan-out on read)** queries the recent posts of everyone you follow and merges them. Writes are cheap, but a user following 500 accounts triggers a scatter-gather over many shards on every load, which blows the 500ms budget. **Push (fan-out on write)** prepends `(postId, createdAt)` to each follower's Redis list at post time, so a read is a single `LRANGE`. Reads are fast, but one post by an account with 100M followers means 100M writes. Neither works alone, which leads to the hybrid.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · Walk me through the hybrid feed read and write paths.</summary>
+<summary><strong>Q11 · Senior</strong> · Walk me through the hybrid feed read and write paths.</summary>
 
 On write, a router checks a `high_fanout` flag. Normal accounts are fanned out into each follower's Redis list. Celebrities are **not** fanned out. On read, the Feed Service reads the precomputed list, separately queries recent posts from the user's celebrity followees (a small set, typically dozens), merges and sorts in memory by `(createdAt, postId)`, and returns a page. This caps write amplification by the threshold and read amplification by how many celebrities one user follows. The Redis list is bounded (for example the latest 1000 entries) and backed by durable storage for rebuilds.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · Is the celebrity threshold a constant? What happens when an account blows past it?</summary>
+<summary><strong>Q12 · Senior</strong> · Is the celebrity threshold a constant? What happens when an account blows past it?</summary>
 
 No. It should be computed per account from measured **write amplification** and fan-out queue depth. An account can grow from 5K to 500K followers within hours during a viral event, so the routing flag has to flip automatically without manual ops. If fan-out workers are overloaded, you can shift more accounts to pull so fewer posts are fanned out, and you monitor that feedback loop continuously. Migrating an account across the threshold is done at a quiet time with its routing flag updated.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · A user unfollows someone. How do you handle the entries already in their feed list?</summary>
+<summary><strong>Q13 · Senior</strong> · A user unfollows someone. How do you handle the entries already in their feed list?</summary>
 
 Do **not** remove them synchronously. Scanning a 1,000-entry list for every post by that `authorId` is O(N) and adds latency to an action users expect to be instant. Instead, filter at read time: for each entry, check that its `authorId` is still in the follow set and silently skip it if not. A periodic background reconciliation job rebuilds feed lists to clear accumulated dead entries. The trade-off is slightly more work per read and a little stale data in Redis. A new follow works the other way, by backfilling the followee's recent posts into the follower's list.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · While a user scrolls, a celebrity they follow posts. How do you stop it from corrupting the page order?</summary>
+<summary><strong>Q14 · Staff</strong> · While a user scrolls, a celebrity they follow posts. How do you stop it from corrupting the page order?</summary>
 
 If the celebrity query re-ran on every paginated request, new celebrity posts would inject into the middle of the feed mid-scroll. So on page 0 you record the **upper-bound timestamp** of the celebrity query and encode it in the opaque cursor (for example `ts`, `postId` and `celeb_before`). Later pages pass it as a `before=` constraint, so the celebrity window stays frozen for the whole scroll session. New posts show up on the next refresh. The cursor stays opaque to the client, so the format can change.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · An inactive user returns after months and their Redis feed list is gone. What happens, and how do you avoid a DB spike?</summary>
+<summary><strong>Q15 · Staff</strong> · An inactive user returns after months and their Redis feed list is gone. What happens, and how do you avoid a DB spike?</summary>
 
-The first request triggers a cold rebuild: query recent posts for every followee, merge-sort and repopulate Redis. For a user following 2,000 accounts that can mean 2,000 queries, enough to spike database latency. The production pattern is to detect the stale list during the request, return the freshly built feed, and **repopulate Redis asynchronously** before the user reaches page two. This works because the Posts DB is the source of truth and the feed list is a derived, eventually consistent view. Read-your-writes on a user's own profile also goes to the Posts DB, not the feed cache.
+The first request triggers a cold rebuild: query recent posts for every followee, merge-sort and repopulate Redis. For a user following 2,000 accounts that can mean 2,000 queries, enough to spike database latency. The production pattern is to detect the stale list during the request, return the freshly built feed, and **repopulate Redis asynchronously** before the user reaches page two. This works because the Posts DB is the source of truth and the feed list is a derived, eventually consistent view. The flip side is a saving: fanning out to users who rarely log in wastes work, so many designs skip inactive followers at write time and let them pull. Read-your-writes on a user's own profile also goes to the Posts DB, not the feed cache.
 
 </details>
 
 ### 🌍 Stories and Scale
 
 <details>
-<summary><strong>Q13 · Staff</strong> · How do you store 24-hour stories, and why not fan them out like posts?</summary>
+<summary><strong>Q16 · Staff</strong> · How do you store 24-hour stories, and why not fan them out like posts?</summary>
 
-Story media uses the same S3, encoding and CDN pipeline. An S3 **lifecycle policy** physically deletes objects after 25 or more hours, so the app issues no per-expiry deletes. Metadata sits in a `stories` table with a TTL. The active-stories index is a per-user Redis sorted set scored by `createdAt`, read with `ZRANGEBYSCORE` from `now - 86400`. Entries are filtered lazily on read, plus a background sweeper for items older than 25h, because eager deletion would create unpredictable write spikes. Stories are not fanned out because the live set is tiny and per-followee lookups are cheap, while fan-out would repeat the celebrity write-amplification problem for content that dies in a day.
+Story media uses the same S3, encoding and CDN pipeline, and an S3 **lifecycle rule** deletes it so the app issues no per-expiry deletes. Lifecycle rules count whole days: S3 adds the days to the creation time, rounds up to the next midnight UTC and then deletes asynchronously. A 1-day rule therefore removes a story between 24 and 48 hours after upload, sometimes later. That is fine, because the lifecycle rule is only cleanup. The read path enforces the 24 hours: the active-stories index is a per-user Redis sorted set scored by `createdAt`, read with `ZRANGEBYSCORE` from `now - 86400`, with a background sweeper for stale entries. Stories are not fanned out because the live set is tiny and per-followee lookups are cheap, while fan-out would repeat the celebrity write-amplification problem for content that dies in a day.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · How does the design change to survive the loss of a whole region at 10M+ users?</summary>
+<summary><strong>Q17 · Staff</strong> · How does the design change to survive the loss of a whole region at 10M+ users?</summary>
 
 Metadata (Posts DB and follow graph) goes **multi-region active-active** with region-local writes and asynchronous cross-region replication. Each region has its own Redis feed cluster, filled by region-local fan-out. Object storage is geo-partitioned: media lives primarily in the region it was uploaded to, with lazy cross-region replication, and the CDN routes origin pulls to the nearest origin. Old media moves to cheaper tiers (S3 IA or Glacier) behind long CDN TTLs. The costs are replication lag during network events and conflict handling, so at this scale the failure modes are mostly operational: hot-key storms, origin shield failures and capacity planning.
 
 </details>
+
+### 📖 Sources
+
+- Instagram Engineering, [Sharding & IDs at Instagram](https://web.archive.org/web/2023if_/https://instagram-engineering.com/sharding-ids-at-instagram-1cf5a71e5a5c) (archived copy). Covers logical shards on PostgreSQL and the 41/13/10-bit time-sortable ID generated inside each shard.
+- Alex Xu, ByteByteGo, [Design a News Feed System](https://bytebytego.com/courses/system-design-interview/design-a-news-feed-system). Covers fanout on write vs read, the celebrity hybrid, and why precomputing feeds for inactive users wastes work.
+- Redis, [Lists](https://redis.io/docs/latest/develop/data-types/lists/) and [Sorted sets](https://redis.io/docs/latest/develop/data-types/sorted-sets/). Covers capped lists with `LPUSH` and `LTRIM`, and score-ordered unique members with O(log N) inserts.
+- AWS, [Presigned URLs](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html), [Lifecycle rules](https://docs.aws.amazon.com/AmazonS3/latest/userguide/intro-lifecycle-rules.html) and [Expiring objects](https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-expire-general-considerations.html). Covers what a presigned URL allows, the round-up to midnight UTC, and asynchronous removal after expiry.
+- AWS, [How CloudFront delivers content](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/HowCloudFrontWorks.html) and [Use file versioning](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/UpdatingExistingObjects.html). Covers edge caching and the recommendation to version file names instead of overwriting.
 
 ---
 

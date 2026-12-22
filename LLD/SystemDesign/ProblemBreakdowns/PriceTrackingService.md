@@ -489,17 +489,47 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧱 Requirements and Data Model
+### 🧱 Fundamentals
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the core requirements and the hidden one?</summary>
+<summary><strong>Q1 · Mid</strong> · What is a time-series database, and what does it do that a plain table does not?</summary>
+
+A **time-series database** stores measurements stamped with a time, written mostly as appends and read as time ranges, such as "this product's price over the last two years". TimescaleDB, a Postgres extension, turns a table into a **hypertable** that it splits automatically into **chunks**, each holding one time range such as a week. A range query touches only the matching chunks, old chunks can be compressed, and retention drops whole chunks instead of deleting rows one by one. It also adds time functions such as `time_bucket('1 day', ts)` for charts. You keep SQL and joins, which is why it fits a design that already runs Postgres.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is change data capture, and why can't a database trigger simply send the event to Kafka?</summary>
+
+**Change data capture (CDC)** turns committed database changes into a stream of events. The standard form is **log-based**: a connector such as Debezium reads the database's write-ahead log through Postgres logical decoding and publishes one event per committed row change to Kafka. A trigger runs inside the writing transaction and has no built-in way to reach Kafka. Calling out from inside the transaction would also publish events for transactions that later roll back. Log-based CDC needs no trigger or application code and emits only committed changes.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is a crawl frontier with priorities, and what does it mean for a crawler to be polite?</summary>
+
+The **frontier** is the queue of pages waiting to be fetched. A priority frontier orders them by how much a fresh fetch is worth, here by subscriptions, searches and how often the price moves, so a hot product is re-checked every few hours and the long tail weekly. **Politeness** means not overloading the site: cap requests per host (the page assumes about 1 per second per IP), spread them out, and honor `robots.txt`. RFC 9309 standardizes `robots.txt` and says a crawler should not use a cached copy for more than 24 hours. Politeness is why priorities matter: with a fixed request budget, every fetch spent on a stable product is one not spent on a popular one.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is a composite index, and why does <code>(product_id, threshold)</code> serve the subscriber lookup while <code>(threshold, product_id)</code> does not?</summary>
+
+A **composite index** is one B-tree sorted by several columns in order, like a phone book sorted by last name and then first name. Postgres narrows the scan using equality on the leading columns plus a range on the next one. For `WHERE product_id = ? AND threshold >= ?`, the index `(product_id, threshold)` jumps to that product's entries and reads only the thresholds at or above the price. With `(threshold, product_id)`, the range is on the leading column, so the scan covers every product's high thresholds and checks `product_id` along the way.
+
+</details>
+
+### 📋 Requirements and Data Model
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What are the core requirements and the hidden one?</summary>
 
 Users view price history (website or Chrome extension) and subscribe to price drop notifications with a threshold. Non-functionally: availability over consistency, 500 million products, price history queries under 500ms, and notifications within 1 hour of a price change. The hidden requirement is getting the price data in the first place, since Amazon has no API and rate limits to about 1 request per second per IP.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Why keep price history in a separate database from users, products and subscriptions?</summary>
+<summary><strong>Q6 · Mid</strong> · Why keep price history in a separate database from users, products and subscriptions?</summary>
 
 Price history grows to billions of rows, is append-only, needs time-series optimizations, and tolerates eventual consistency. Users, products and subscriptions are small, CRUD-style data. Separating them lets each scale and be tuned independently.
 
@@ -508,28 +538,28 @@ Price history grows to billions of rows, is append-only, needs time-series optim
 ### 🕷️ Data Acquisition
 
 <details>
-<summary><strong>Q3 · Senior</strong> · Why can't you just crawl all 500 million products?</summary>
+<summary><strong>Q7 · Senior</strong> · Why can't you just crawl all 500 million products?</summary>
 
 At about 1 request per second per IP, one crawler needs over 15 years to visit each page once. Even 1,000 servers with distinct IPs take 5+ days per refresh, so many price changes go unnoticed, new products are found late, and the infrastructure cost is prohibitive.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · How would you spend limited crawl capacity wisely?</summary>
+<summary><strong>Q8 · Senior</strong> · How would you spend limited crawl capacity wisely?</summary>
 
 Popularity is Pareto-distributed, so tier crawling by user interest. Products with many subscriptions or frequent searches get the highest priority (every few hours), medium ones daily, the long tail weekly or less. Notifications that lead to clicks boost priority. The gap is new or trending products with no interest signals yet.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Staff</strong> · How does the Chrome extension change the design?</summary>
+<summary><strong>Q9 · Staff</strong> · How does the Chrome extension change the design?</summary>
 
 Its 1 million users become a distributed data collection network: the extension parses product pages the user is already viewing and reports product ID and price to a price reporting API. It naturally covers the popular products and discovers new ones. Crawlers then only handle products not seen recently. The costs are dependence on user adoption, coverage gaps for niche items, and the trust problem of user-generated data.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · A user reports the latest iPhone for $0.01. How do you stop false alerts?</summary>
+<summary><strong>Q10 · Senior</strong> · A user reports the latest iPhone for $0.01. How do you stop false alerts?</summary>
 
 Two options. **Validation by committee**: hold reports as pending until N independent users report the same price (for example 3, or 5 for big drops on popular items, weighted by reputation). It resists lone bad actors but delays legitimate changes on niche products and can still be gamed by colluding accounts. **Trust but verify** (the better fit for fast alerts): accept immediately, but queue a high-priority verification crawl within 1-5 minutes when the change looks suspicious (huge drop, low-trust user, popular product, conflicting reports). If wrong, send corrections and lower that user's trust. The cost is extra crawler load on Amazon and complexity.
 
@@ -538,35 +568,42 @@ Two options. **Validation by committee**: hold reports as pending until N indepe
 ### 🔔 Notifications and Price History
 
 <details>
-<summary><strong>Q7 · Senior</strong> · The first design runs a cron every 2 hours. Why does it fail, and what replaces it?</summary>
+<summary><strong>Q11 · Senior</strong> · The first design runs a cron every 2 hours. Why does it fail, and what replaces it?</summary>
 
 It can delay alerts up to 2 hours, missing the 1-hour requirement, and repeatedly scans large tables. Switch to event-driven: on each price change, publish an event to Kafka and have notification consumers query the subscriptions table for users whose thresholds are met (`threshold >= new_price`), then email them. Only actual changes are processed.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · CDC or dual writes for publishing price-change events?</summary>
+<summary><strong>Q12 · Senior</strong> · CDC or dual writes for publishing price-change events?</summary>
 
 **CDC** publishes every committed change from the database automatically (log-based CDC reads the write-ahead log), so application code cannot forget to publish. **Dual writes** let the collection services write to the database and publish to Kafka themselves, which makes it easy to filter tiny fluctuations or batch rapid changes before publishing. The cost is that the two writes can diverge if the service crashes between them, so you need retries or a transactional outbox. With CDC you can still filter, just in a consumer. Either way, the notification consumers behave the same.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Mid</strong> · How do you avoid duplicate or noisy notifications?</summary>
+<summary><strong>Q13 · Mid</strong> · How do you avoid duplicate or noisy notifications?</summary>
 
 Kafka delivers at least once, so a consumer can see the same price-change event twice. Record each send keyed by subscription and price-change event (a unique constraint), so a retry or reprocessed event does not resend. Also notify only when the price **crosses** the threshold, from above it to at or below it, so a price bouncing around one level does not email the user every time.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · How do you serve a 2-year chart under 500ms?</summary>
+<summary><strong>Q14 · Senior</strong> · Should you store a row for every scrape, or only when the price changes?</summary>
+
+Store a row only when the price or availability changes, and keep the "last checked" time on the product row. A product scraped hourly at a stable price for 30 days would otherwise add about 720 identical rows, and the chart looks the same, because a price holds until the next change. Two cautions follow. A daily chart must carry the last known price forward into days with no row (TimescaleDB's `time_bucket_gapfill` with `locf` does this), or those days come back empty. And only the "last checked" time tells a reader whether a flat line means "unchanged" or "not checked lately".
+
+</details>
+
+<details>
+<summary><strong>Q15 · Senior</strong> · How do you serve a 2-year chart under 500ms?</summary>
 
 Raw aggregation over thousands of rows per popular product is too slow. Option one is nightly **pre-aggregation** into a table (daily, weekly, monthly averages, min, max, open, close) indexed on `(product_id, granularity, date)`, which returns dozens of rows in milliseconds but is up to 24 hours stale. Option two, preferred, is **TimescaleDB**, a Postgres extension using automatic partitioning and compression, so you can run `time_bucket` aggregations on demand without batch jobs, and its continuous aggregates can keep rollups current for the longest ranges. ClickHouse is faster still but splits the stack.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Mid</strong> · A price-change event arrives. How does the consumer find the users to notify quickly?</summary>
+<summary><strong>Q16 · Mid</strong> · A price-change event arrives. How does the consumer find the users to notify quickly?</summary>
 
 Query subscriptions for that product whose threshold is at or above the new price. A composite index on `(product_id, threshold)` makes that one index range scan instead of a table scan. A popular product can have thousands of subscribers, so page through the matches in batches and hand each batch to the notification service rather than sending all the emails inline.
 
@@ -575,18 +612,26 @@ Query subscriptions for that product whose threshold is at or above the new pric
 ### 🏗️ Trade-offs
 
 <details>
-<summary><strong>Q12 · Staff</strong> · Amazon changes its page layout and the extension and crawlers start reporting wrong prices. How do you detect and contain it?</summary>
+<summary><strong>Q17 · Staff</strong> · Amazon changes its page layout and the extension and crawlers start reporting wrong prices. How do you detect and contain it?</summary>
 
 Both sources rely on DOM parsing, so a layout change breaks them at once. Detect it by tracking parse failures and the rate of suspicious price changes per parser version, and alert on a sudden jump. Contain it by holding notifications based on the affected parser until it is fixed (the verification crawl parses the same pages, so it cannot vouch for them), because a burst of wrong alerts costs user trust, not just data quality. Ship parsing rules as server-side config the extension downloads, because pushing a new extension version through the store is slow. Wider staff concerns in the same vein are Amazon's anti-scraping measures and the privacy of extension users' data.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · During a mass sale thousands of prices change at once. What breaks and what do you do?</summary>
+<summary><strong>Q18 · Staff</strong> · During a mass sale thousands of prices change at once. What breaks and what do you do?</summary>
 
 With committee validation, thousands of items sit in pending state and notifications back up even for products that reach consensus quickly. With trust-but-verify, many suspicious changes can flood the verification crawl queue and stress Amazon's rate limits. Prioritize the verification queue (large drops and heavily subscribed products first), and rely on Kafka to buffer notification consumers so alerts stay near the 1-hour target.
 
 </details>
+
+### 📖 Sources
+
+- TimescaleDB, [Hypertables](https://docs.timescale.com/use-timescale/latest/hypertables/), [Data retention](https://docs.timescale.com/use-timescale/latest/data-retention/about-data-retention/), [Continuous aggregates](https://docs.timescale.com/use-timescale/latest/continuous-aggregates/about-continuous-aggregates/) and [time_bucket_gapfill](https://docs.timescale.com/api/latest/hyperfunctions/gapfilling/time_bucket_gapfill/). Time-partitioned chunks, dropping chunks instead of deleting rows, background-refreshed rollups, and carrying the last value forward with `locf`.
+- Debezium, [PostgreSQL connector](https://debezium.io/documentation/reference/stable/connectors/postgresql.html). Log-based CDC that reads committed changes from the Postgres write-ahead log through logical decoding.
+- PostgreSQL, [Multicolumn Indexes](https://www.postgresql.org/docs/current/indexes-multicolumn.html). Why equality on the leading column plus a range on the next one limits the index scan.
+- IETF, [RFC 9309: Robots Exclusion Protocol](https://www.rfc-editor.org/rfc/rfc9309.html). The `robots.txt` standard, that it is not access control, and the 24-hour cache limit.
+- Apache Kafka, [Design](https://kafka.apache.org/44/design/design/). At-least-once delivery by default, which is why notification consumers must deduplicate.
 
 ## 📚 Related Concepts
 

@@ -501,102 +501,153 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: The Building Blocks
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What does the Haversine formula compute, and why not treat latitude and longitude as plain x and y?</summary>
+
+It computes the **great-circle distance** between two latitude/longitude points: the shortest path over the Earth's surface. Latitude and longitude are angles, not flat coordinates. A degree of longitude covers less ground the further you are from the equator (at 60° latitude, about half as much, since cos 60° = 0.5), so Pythagoras on raw degrees overstates east-west distance. The app sums Haversine distances between consecutive GPS points to get the run's distance. Treating the Earth as a sphere is off by up to about 0.3%, which is fine for a run.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · The phone uploads a finished run, the server saves it, but the response never arrives. What stops the retry from creating a second activity?</summary>
+
+An **idempotency key**. The phone generates the activity's ID (a UUID) on the device when recording starts and sends it with every upload attempt. The server stores the activity under that ID with a unique constraint, so a retry finds the existing row and returns it instead of inserting a copy. The phone deletes its local copy only after a confirmed save. Without the key, every network timeout risks a duplicate run in the athlete's history and a doubled leaderboard total.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is a Redis sorted set, and why does it fit a leaderboard?</summary>
+
+A sorted set holds unique members, each with a numeric **score**, and keeps them ordered by score. Redis backs it with a skip list plus a hash table, so adding or updating a member costs O(log N) and a range read is already in order. For a distance leaderboard, the member is the user ID and the score is total distance: `ZINCRBY` adds a new run's distance, `ZRANGE` with `REV` returns the top N, and `ZREVRANK` gives one athlete's rank. A SQL `GROUP BY` would redo that sort on every read.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What makes a good shard key, and what goes wrong with a key that only ever increases, such as a timestamp?</summary>
+
+A good **shard key** has many distinct values, spreads rows evenly, and matches how you query, so most reads hit one shard. A key that only increases sends every new insert to the shard that owns the newest range, so one shard takes all the writes while the others sit idle. For Strava, sharding activities by completion time would put each day's roughly 100M new activities on a single shard. Sharding by `userId` spreads writes and keeps one athlete's history on one shard.
+
+</details>
+
 ### 🧭 Requirements and Data Model
 
 <details>
-<summary><strong>Q1 · Mid</strong> · Which non-functional requirements shape the Strava design, and which one is surprising?</summary>
+<summary><strong>Q5 · Mid</strong> · Which non-functional requirements shape the Strava design, and which one is surprising?</summary>
 
 High availability over consistency, working with no network in remote areas, accurate local stats during the run, and 10 million concurrent activities. The surprising one is offline support, because it moves the work to the phone. Tracking locally satisfies offline use, accuracy of local stats and much of the scale requirement in one move.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Why track elapsed time as a log of status and timestamp pairs instead of one start timestamp?</summary>
+<summary><strong>Q6 · Mid</strong> · Why track elapsed time as a log of status and timestamp pairs instead of one start timestamp?</summary>
 
 With only a start timestamp, elapsed time keeps growing during a pause, so the result is wrong. With a log of `STARTED`, `PAUSED`, `RESUMED` and `STOPPED` entries, you sum the durations between active pairs and skip pauses. For example, 10 active minutes plus 5 gives 15. The log also unlocks "total time" versus "active time" and showing when and how long the athlete paused.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · How does the activity list for "me" and "friends" work, and how do you model friendships?</summary>
+<summary><strong>Q7 · Mid</strong> · How does the activity list for "me" and "friends" work, and how do you model friendships?</summary>
 
-Both modes query activities with state `COMPLETE`. The friends mode filters `userId IN` the user's friends. The friends table has `userId` and `friendId`, stored in both directions for each friendship, with a composite primary key on the pair and an index on `userId`. That makes a friend lookup efficient and prevents duplicates. The list returns partial activities, and the detail call loads the full route.
+Both modes query activities with state `COMPLETE`. The friends mode filters `userId IN` the user's friends. The friends table has `userId` and `friendId`, stored in both directions for each friendship, with a composite primary key on the pair and an index on `userId`. That makes a friend lookup efficient and prevents duplicates. Add an `ORDER BY` on completion time, newest first, or "recent activities" come back in no defined order. The list returns partial activities, and the detail call loads the full route.
 
 </details>
 
 ### 📴 Offline and Scale
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Walk me through how the app records an activity with no network. What happens if the phone dies mid-run?</summary>
+<summary><strong>Q8 · Senior</strong> · Walk me through how the app records an activity with no network. What happens if the phone dies mid-run?</summary>
 
 The app samples GPS at a constant interval (2 seconds for rides, 5 for runs) and keeps points in an in-memory buffer. About every 10 seconds it persists that buffer to local storage. On restart it reloads the saved data before recording more. So the worst case is losing about 10 seconds of data. When the activity completes and the device is online, it uploads everything in one request, chunked if the activity is very long, then clears the local buffer after the server confirms.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · The first design sent every GPS point to the server. What did local tracking change for the backend?</summary>
+<summary><strong>Q9 · Senior</strong> · The first design sent every GPS point to the server. What did local tracking change for the backend?</summary>
 
 Request volume dropped by about 100x because data is sent once at completion, not every few seconds. It also saves client bandwidth, and the user sees accurate stats instantly because the math happens on the device. As a result the backend stays a simple client-server architecture with no microservices, since there is little write load left to split out.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Estimate the storage for a year of activities.</summary>
+<summary><strong>Q10 · Senior</strong> · Estimate the storage for a year of activities.</summary>
 
-Assume about 100M activities a day, or about 36.5B a year. Metadata is about 100 bytes. A 30-minute activity with a point every 3 seconds has about 600 points, each 8 + 8 + 8 bytes for latitude, longitude and timestamp, so about 15KB. That gives about 547.5TB a year. It is large but manageable with time-based sharding, data tiering and caching if reads are slow.
-
-</details>
-
-<details>
-<summary><strong>Q7 · Staff</strong> · How would you shard and tier 547.5TB a year of activities?</summary>
-
-Shard by the activity's completion time, since most queries want recent activities. Tier by age: hot recent data on fast storage, warm data (3 to 12 months) on slower, cheaper storage, and cold data (over a year) on archival storage like S3. Caching is not the first priority, because read throughput is low, but it is the first fix if load times get bad. The trade-off is that old activities load slower.
+Assume about 100M activities a day, or about 36.5B a year. Metadata is about 100 bytes. A 30-minute activity with a point every 3 seconds has about 600 points, each 8 + 8 + 8 bytes for latitude, longitude and timestamp, so about 15KB. That gives about 547.5TB a year. It is large but manageable with sharding, data tiering and caching if reads are slow.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Mid</strong> · Which database would you pick, and would you split the Activity Service into microservices?</summary>
+<summary><strong>Q11 · Staff</strong> · How would you shard and tier 547.5TB a year of activities?</summary>
+
+Shard by `userId`, not by completion time. The page suggests time, but a time key sends every new activity to the newest shard, so one shard takes all the writes, and "my activities" has to visit every time shard. With `userId`, writes spread evenly and one athlete's history sits on one shard. Use time inside each shard for **tiering**: hot recent data on fast storage, warm data (3 to 12 months) on cheaper storage, and cold data (over a year) on archival storage like S3. Caching is not the first priority, because read throughput is low. The trade-offs are slower loads for old activities and a friends query that touches several shards.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Mid</strong> · Which database would you pick, and would you split the Activity Service into microservices?</summary>
 
 The database choice matters little here. The data is large but manageable, throughput is low, and the data is relational but not heavily so, so any major database works. For the service, read and write throughput is low after local tracking, so scale it horizontally when CPU, memory or network limits appear, instead of splitting it into services.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Senior</strong> · One GPS sample jumps 200 m sideways and then snaps back. What does that do to the distance, and how should the app handle it?</summary>
+
+Summing Haversine distances over raw points counts both jumps, so the run gains about 400 m that never happened. Small, constant GPS jitter inflates distance in the same way, most visibly on slow activities. Drop points that imply an impossible speed for the activity type or that the OS reports with poor accuracy, and smooth the track before summing. The trade-off is that aggressive filtering can cut real corners and undercount, so tune the thresholds per activity type.
 
 </details>
 
 ### 📡 Live Sharing and Leaderboards
 
 <details>
-<summary><strong>Q9 · Senior</strong> · Friends want to follow a run live. Would you use WebSockets or polling?</summary>
+<summary><strong>Q14 · Senior</strong> · Friends want to follow a run live. Would you use WebSockets or polling?</summary>
 
 Polling. Updates are predictable, one every 2 to 5 seconds, and a few seconds of delay is acceptable, so persistent connections and pub/sub are over-engineering. The athlete's phone posts locations every 2 to 5 seconds, and friends poll at the same interval, offset for latency. WebSockets or SSE would work but add complexity. Know when real-time infrastructure is not necessary.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · What is the smart buffering trick for live following, and what does it cost?</summary>
+<summary><strong>Q15 · Senior</strong> · What is the smart buffering trick for live following, and what does it cost?</summary>
 
 The friend's client deliberately lags the displayed location by one or two update intervals, about 5 to 10 seconds. That gives smooth, continuous animation instead of jumps between sparse points. The cost is that the live view is always a few seconds behind, which is fine here because friends do not need up-to-the-second data.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · Design a leaderboard of top athletes by distance. How does the design evolve?</summary>
+<summary><strong>Q16 · Senior</strong> · The friends list runs <code>userId IN (friends)</code> on every read. When does that break, and what is the alternative?</summary>
+
+This is **fan-out on read**: each view gathers recent activities from every friend, and once activities are sharded by user it scatters across many shards. It is fine for a few dozen friends but slows down as friend counts and traffic grow. The alternative is **fan-out on write**: when an activity completes, push its ID into a precomputed feed list for each friend, so a read is one range scan of one key. That costs a write per friend and extra storage, so accounts with very large followings are usually merged in at read time instead.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Senior</strong> · Design a leaderboard of top athletes by distance. How does the design evolve?</summary>
 
 Start with a `GROUP BY` and `SUM` over all completed activities, which gets slow as rows grow. Next, a periodic batch job fills a pre-aggregated table. That is fast but eventually consistent and stale between runs. The scalable version uses **Redis sorted sets**, with user ID as member and total distance as score. On each activity, `ZINCRBY` the score, and read the top N with `ZRANGE` in descending order (`REV`, or `ZREVRANGE`), since plain `ZRANGE` returns the lowest scores first. The trade-off is keeping Redis consistent with the primary database.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · How do you add country and time-range filters to the Redis leaderboard?</summary>
+<summary><strong>Q18 · Staff</strong> · How do you add country and time-range filters to the Redis leaderboard?</summary>
 
 For country, keep a sorted set per country and update both the global and country sets on each activity. For time ranges, store a sorted set of activity IDs scored by timestamp and a hash per activity with user ID and distance. Query with `ZRANGEBYSCORE`, fetch the hashes, aggregate by user in memory and sort, and cache results with a short TTL. Be ready to say this does not scale: at about 100M activities a day, a "last week" query reads hundreds of millions of hashes. Fixed ranges are better served by one sorted set per period (for example per day or week), each updated with `ZINCRBY` and given an expiry, so a read stays a single top-N lookup. The remaining risks are consistency with the database and the memory cost of many type, range and region combinations.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · How do you keep Redis leaderboards correct when Redis updates fail or the data grows too big?</summary>
+<summary><strong>Q19 · Staff</strong> · How do you keep Redis leaderboards correct when Redis updates fail or the data grows too big?</summary>
 
 Treat the leaderboard as a **derived view** of the primary database, which stays the source of truth, so it can always be rebuilt from completed activities. Retries need care because `ZINCRBY` is not idempotent: a retried update adds the distance twice. So record which activity IDs have been applied, or run a periodic job that recomputes the sets from the database and fixes drift. For memory, keep only the most-used combinations of activity type, time range and geography in Redis and compute rare ones on demand. Some staleness is the accepted trade-off.
 
 </details>
+
+### 📖 Sources
+
+- Chris Veness, Movable Type Scripts, [Calculate distance, bearing and more between Latitude/Longitude points](https://www.movable-type.co.uk/scripts/latlong.html). The Haversine formula for great-circle distance, the up-to-0.3% error of a spherical Earth, and the equirectangular shortcut for short distances.
+- Redis, [Redis sorted sets](https://redis.io/docs/latest/develop/data-types/sorted-sets/). The skip list plus hash table behind sorted sets, O(log N) updates, `REV` ranges, ranks and the leaderboard pattern.
+- MongoDB, [Choose a Shard Key](https://www.mongodb.com/docs/manual/core/sharding-choose-a-shard-key/). Cardinality, frequency, and why a monotonically increasing shard key sends all new inserts to one place.
+- Stripe, [Idempotent requests](https://docs.stripe.com/api/idempotent_requests). How a client-generated key lets a server recognize a retried request and return the first result.
 
 ## 📚 Related Concepts
 

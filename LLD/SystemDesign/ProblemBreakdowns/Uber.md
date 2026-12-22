@@ -471,24 +471,54 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: The Building Blocks
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is a quadtree, and why does it beat a B-tree on latitude and longitude for "drivers near me"?</summary>
+
+A **quadtree** splits a map region into four quadrants, and splits any quadrant again once it holds more points than its capacity. Busy areas end up with small cells and empty areas with large ones. A search visits only the cells that overlap the search circle. A B-tree sorts on one column, so an index on latitude returns a strip of latitude that crosses the whole map, and every row in it must still be checked for longitude. Example: a pickup in a dense downtown reads a few small cells, while an empty desert is one big cell. The cost is that constantly moving points force constant updates to the tree, which is one reason the design prefers a fixed grid such as Redis geohash for live drivers.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is a distributed lock, and why does a lock on a driver need a TTL?</summary>
+
+A **distributed lock** gives mutual exclusion across many machines by storing the lock in a shared store, so only one matcher instance at a time can act on a resource. In Redis it is a key set only if absent (`SET key value NX PX ttl`). The **TTL** makes the lock expire on its own, so a matcher that crashes while holding it cannot block that driver forever. The price is that a slow holder can outlive its lock without knowing. Example: a 10 second lock on `driverId` covers the acceptance window, and if the matcher dies the driver is free again 10 seconds later.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What does at-least-once delivery mean for a queue consumer, and why does it force idempotent processing?</summary>
+
+**At-least-once** means a message is never lost but may be processed more than once. It is what you get when a consumer processes a message and only then saves its position, such as a Kafka offset commit. If the consumer crashes after processing but before committing, the next consumer gets the same message again. So the handler must be **idempotent**: running it twice has the same effect as once. Example: "set ride 7 to matched with driver 42 if it is still requested" is safe to replay, because the second run finds the ride already matched and changes nothing. "Add 1 to driver 42's trip count" is not, because a replay counts the trip twice.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is durable execution, and what does it fix that an in-memory timer cannot?</summary>
+
+**Durable execution** means a workflow engine, such as Temporal, records each workflow's state and progress, so after a crash it resumes where it left off instead of starting over or vanishing. Its timers are persisted too: if the worker is down when a timer fires, the workflow continues once a worker is back. An in-memory timer lives in one process, so a restart loses it. Example: "offer driver A, wait 10 seconds, then offer driver B" survives a matcher pod restart in the middle of the wait.
+
+</details>
+
 ### 🧭 Requirements and Core Flow
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the core requirements and the key non-functional constraints for Uber?</summary>
+<summary><strong>Q5 · Mid</strong> · What are the core requirements and the key non-functional constraints for Uber?</summary>
 
 The core flows are fare estimate, ride request, matching with a nearby available driver, and driver accept or decline. The non-functional constraints are matching in under a minute (or failing), strong consistency so no driver gets two rides at once, and high throughput at peaks, such as 100k requests from the same location.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Walk me through what happens from the rider asking for a fare to the driver accepting.</summary>
+<summary><strong>Q6 · Mid</strong> · Walk me through what happens from the rider asking for a fare to the driver accepting.</summary>
 
 The rider's app calls the fare endpoint through the API gateway. The Ride Service gets distance and time from a third-party mapping API, applies the pricing model, and stores a Fare. When the rider accepts, a Ride is created with status `requested`, and the Ride Matching Service is triggered. Meanwhile, drivers send locations to the Location Service. The matcher finds the closest available drivers, ranks them, and the Notification Service pushes the request to the top driver through APNs or FCM. The driver's accept sets the ride to `accepted` and returns pickup coordinates.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Why does the design keep fares and rides in the database and use a separate Location Service?</summary>
+<summary><strong>Q7 · Mid</strong> · Why does the design keep fares and rides in the database and use a separate Location Service?</summary>
 
 Fares and rides are transactional records of what the rider agreed to and how the trip progresses. Driver location is a different workload, a firehose of constantly overwritten positions used for matching. Keeping it in its own service lets it be built for write volume and proximity search, and scaled independently of ride state.
 
@@ -497,28 +527,28 @@ Fares and rides are transactional records of what the rider agreed to and how th
 ### 📍 Location Updates and Proximity Search
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Estimate the location write load, and say why a normal database fails.</summary>
+<summary><strong>Q8 · Senior</strong> · Estimate the location write load, and say why a normal database fails.</summary>
 
-About 10 million drivers sending a location every 5 seconds is about 2 million writes a second. DynamoDB or PostgreSQL would fall over or need enormous capacity. On DynamoDB on-demand, 2M writes a second of 100 bytes would cost on the order of $100k a day. Proximity queries are also a problem, since without a geospatial structure you scan the table and compute the distance to every driver.
+About 10 million drivers sending a location every 5 seconds is about 2 million writes a second, or about 173 billion a day. DynamoDB or PostgreSQL would fall over or need enormous capacity. On DynamoDB on-demand, a 100-byte write is one write request unit, and at the current $0.625 per million that is roughly $108k a day. (Older figures of $1.25 per million and over $200k a day predate the 50% on-demand price cut of November 2024.) Proximity queries are also a problem, since without a geospatial structure you scan the table and compute the distance to every driver.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Compare batching location writes into a geospatial database with using Redis geo commands.</summary>
+<summary><strong>Q9 · Senior</strong> · Compare batching location writes into a geospatial database with using Redis geo commands.</summary>
 
 Batching cuts the number of writes, and a geospatial database (for example PostGIS on PostgreSQL, using quad-tree style indexes) answers proximity queries efficiently. But the batch interval makes stored locations stale, so matches can be suboptimal. **Redis** removes the batching. `GEOADD` overwrites each driver's latest position in a sorted set keyed by a geohash score, and `GEOSEARCH` finds drivers within a radius or box, all in memory at high throughput. The trade-off is durability.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Redis is in memory. What happens to driver locations if it crashes, and how do you handle stale drivers?</summary>
+<summary><strong>Q10 · Senior</strong> · Redis is in memory. What happens to driver locations if it crashes, and how do you handle stale drivers?</summary>
 
 Enable persistence (RDB or AOF) and use Redis Sentinel for automatic failover to a replica. Even with data loss, locations refresh every 5 seconds, so the state rebuilds quickly. Since `GEOADD` only overwrites, drivers who go offline leave stale entries, so run a periodic cleanup process to remove them.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · How would you reduce the volume of location updates without hurting accuracy?</summary>
+<summary><strong>Q11 · Staff</strong> · How would you reduce the volume of location updates without hurting accuracy?</summary>
 
 Use **adaptive update intervals** decided on the driver's device from speed, direction, proximity to pending requests and driver status. A stationary or slow driver sends less often and a fast-moving or turning driver sends more often. This cuts load on servers and network. The cost is the complexity of designing and testing the algorithm so accuracy holds.
 
@@ -527,48 +557,63 @@ Use **adaptive update intervals** decided on the driver's device from speed, dir
 ### 🔒 Consistent Matching
 
 <details>
-<summary><strong>Q8 · Senior</strong> · How do you make sure a driver never receives two ride requests at once?</summary>
+<summary><strong>Q12 · Senior</strong> · How do you make sure a driver never receives two ride requests at once?</summary>
 
 Lock the driver while a request is outstanding. Application-level locks fail with several matcher instances because they lack coordination, can leave stale locks after a crash and do not scale. A database status such as `outstanding_request` fixes coordination, but the unlock then relies on an in-memory timeout, which is lost if the service restarts. The best option is a Redis distributed lock on `driverId` with a TTL equal to the 10 second acceptance window, so the lock releases itself.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · What are the risks of relying on Redis for the driver lock, and how do you mitigate them?</summary>
+<summary><strong>Q13 · Staff</strong> · What are the risks of relying on Redis for the driver lock, and how do you mitigate them?</summary>
 
 The system now depends on Redis availability, so it needs monitoring and failover. Failover itself is a risk: replication is asynchronous, so a lock written just before the primary dies can vanish and a second matcher can lock the same driver. Keep the database as the final guard, so accepting a ride is a conditional update that succeeds only if the driver has no active ride. A lost lock then costs a duplicate request at worst, never a double assignment. Acquire with `SET NX` plus a TTL, and release only if the stored value is still yours, so a slow matcher cannot delete another's lock. Locks live only 10 seconds and the TTL doubles as cleanup, so the blast radius is small and no cron job is needed.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Senior</strong> · A driver taps accept after their 10 seconds ran out and the ride went to someone else. What should happen?</summary>
+
+The accept must fail cleanly. Make it a conditional update that names the expected state and the offered driver, for example set the ride to `accepted` only where its status is still the outstanding offer to this driver. A late accept changes zero rows, and the driver is told the request expired. The lock's expiry alone cannot decide this, because the driver's request can arrive after the lock is gone. The same check lets a stale timeout message be ignored once the ride is already accepted.
 
 </details>
 
 ### 🌊 Peaks, Timeouts and Scale
 
 <details>
-<summary><strong>Q10 · Senior</strong> · How do you avoid dropping ride requests during a surge or when a matcher instance crashes?</summary>
+<summary><strong>Q15 · Senior</strong> · How do you avoid dropping ride requests during a surge or when a matcher instance crashes?</summary>
 
 Put a queue in front of the Ride Matching Service with dynamic scaling. With Kafka, commit the offset only after a match is found, so a crashed instance's request is picked up again. Offsets commit in order within a partition, so one slow match holds back the commits behind it, and a crash redelivers those requests too, which means matching must be idempotent. A plain FIFO queue can block requests behind a slow one, so a priority queue can reorder by factors like driver proximity. The cost is running the queue, which a managed service (SQS, MSK, Confluent Cloud) reduces.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · A driver puts their phone down and never responds. How does the system move on?</summary>
+<summary><strong>Q16 · Senior</strong> · A driver puts their phone down and never responds. How does the system move on?</summary>
 
 A **delay queue** schedules a message for the timeout when the request is sent. When it fires, the system checks whether the ride is still unassigned and, if so, offers it to the next driver and schedules another. The complexity is cancelling or ignoring the delayed message if the driver accepts late, and avoiding races with the matcher.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · When would you reach for Temporal or Step Functions in the matching flow?</summary>
+<summary><strong>Q17 · Staff</strong> · When would you reach for Temporal or Step Functions in the matching flow?</summary>
 
 A human-in-the-loop process with timeouts and retries is a signal for **durable execution** (the multi-step process pattern). The workflow sends the request to a driver, sets a 10 second timeout, completes on accept and moves to the next driver on decline or timeout. Its state is persisted, so it resumes after a crash. The trade-off is one more system for the team to learn and operate. Mention that Uber authored Cadence, which led to Temporal.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · How would you scale the whole system for latency and throughput?</summary>
+<summary><strong>Q18 · Staff</strong> · How would you scale the whole system for latency and throughput?</summary>
 
 Vertical scaling is easy but expensive, needs downtime, has a limit and is not fault tolerant. Scale horizontally and shard services, queues and databases geographically, so rides and drivers in a region stay together, which reduces latency. Use read replicas for reads. Proximity searches that cross a shard boundary need scatter-gather. The risks are uneven distribution and rebalancing, which consistent hashing helps with.
 
 </details>
+
+### 📖 Sources
+
+- Redis, [GEOADD](https://redis.io/docs/latest/commands/geoadd/), [GEOSEARCH](https://redis.io/docs/latest/commands/geosearch/) and [Distributed locks with Redis](https://redis.io/docs/latest/develop/clients/patterns/distributed-locks/). The geohash sorted-set encoding, the radius search, and `SET NX PX` with an ownership-checked release.
+- Wikipedia, [Quadtree](https://en.wikipedia.org/wiki/Quadtree). Recursive four-way splitting with a bucket capacity per cell.
+- Apache Kafka, [Design](https://kafka.apache.org/44/design/design/). Why processing before saving the position gives at-least-once delivery, and why idempotent updates make that safe.
+- Temporal, [What is Temporal?](https://docs.temporal.io/temporal) and [Timers and Start Delays](https://docs.temporal.io/workflow-execution/timers-delays). Durable execution that resumes after a crash, and persisted timers.
+- AWS, [Amazon DynamoDB on-demand pricing](https://aws.amazon.com/dynamodb/pricing/on-demand/) and [the November 2024 price reduction](https://aws.amazon.com/about-aws/whats-new/2024/11/amazon-dynamo-db-reduces-prices-on-demand-throughput-global-tables/). Write request units in 1 KB increments, the current price per million writes, and the 50% cut.
 
 ## 📚 Related Concepts
 

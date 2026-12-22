@@ -471,91 +471,128 @@ If your monitoring infrastructure runs on the same cluster as your application, 
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals
+
+<details>
+<summary><strong>Q1 · Mid</strong> · How does a TSDB identify a time series, and which costs grow with cardinality?</summary>
+
+A **series** is the ordered sequence of points sharing one unique `(metric name + label set)`, identified by a series ID derived by hashing the labels. So `cpu_usage{host="a"}` and `cpu_usage{host="b"}` are two series. **Cardinality** is the count of distinct such combinations. It governs memory (inverted index and head block), query cost (posting list intersection size) and disk layout (one chunk per series per flush), so nearly every scaling problem reduces to controlling it.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is the difference between a counter and a gauge, and why do you query a counter with <code>rate()</code>?</summary>
+
+A **gauge** is a value that goes up and down, such as memory in use or queue depth, so you read it directly. A **counter** only increases, such as `http_requests_total`, and resets to zero when the process restarts. Its raw value means little, so you ask for its per-second rate over a window, for example `rate(http_requests_total[5m])`. `rate()` detects resets and adjusts for them, so a restart does not show up as a huge negative drop. Because the counter is cumulative, a lost sample costs resolution, not the requests it counted.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Why partition the Kafka topic by <code>series_id</code>, and what does that guarantee?</summary>
+
+Kafka writes every record with the same key to the same partition, and a consumer reads each partition in the order it was written. Keying by `series_id` (a hash of the metric name and sorted labels) therefore keeps each series' points in order and on one consumer. One TSDB writer owns each series and appends to its chunk without coordinating with others. Parallelism comes from the number of partitions. The risks are a hot partition if a few series dominate, and remapped keys if the partition count changes.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · The TSDB keeps the newest points in an in-memory head block. What stops a crash from losing them?</summary>
+
+A **write-ahead log** (WAL). Each incoming point is appended to a log file on disk as well as to memory, and after a crash the database replays the log to rebuild the head. Prometheus works this way: recent samples live in the in-memory head, the WAL protects them, and about every two hours the head is cut into an immutable block on disk. The costs are extra disk writes and a slower restart while the log replays. In this design, Kafka's retention is a second chance to replay anything not yet written.
+
+</details>
+
 ### 📐 Requirements and Estimates
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What scale and requirements do you establish for a metrics platform, and how do you size storage?</summary>
+<summary><strong>Q5 · Mid</strong> · What scale and requirements do you establish for a metrics platform, and how do you size storage?</summary>
 
 The ingest target is **5M data points per second**, from about 500K hosts each emitting 100 metrics every 10 seconds. At about 100 bytes per point that is roughly 500 MB/s raw, closer to 1 GB/s on the wire with labels. Raw retention is about 15 days, which at 1 GB/s is about 1.3 PB, with downsampled rollups kept for 1 to 2 years, so compression and retention policy dominate cost. After TSDB compression (about 1.3 bytes per point) the same 5M points per second is only about 6.5 MB/s, roughly 8.4 TB over 15 days, which is why compression is the first lever. Other targets: dashboards p95 under 3 seconds, alert latency under 1 minute from emission to firing, no dropped points during failures, and tenant isolation. Writes outnumber reads about 100 to 1 by volume, and late or out-of-order points must not crash the pipeline.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What is a time series, and why is cardinality the central concept?</summary>
+<summary><strong>Q6 · Mid</strong> · Push or pull for collecting metrics?</summary>
 
-A **series** is the ordered sequence of points sharing one unique `(metric name + label set)`, identified by a series ID derived by hashing the labels. **Cardinality** is the count of distinct such combinations. It governs memory (inverted index and head block), query cost (posting list intersection size) and disk layout (one chunk per series per flush), so nearly every scaling problem reduces to controlling it.
-
-</details>
-
-<details>
-<summary><strong>Q3 · Mid</strong> · Push or pull for collecting metrics?</summary>
-
-Pull (Prometheus style) is easier to debug and self-healing on agent failure, since the platform scrapes `GET /metrics` at a fixed interval. Push (Datadog, CloudWatch style) scales better for serverless and ephemeral workloads that may not live long enough to be scraped. The failure modes differ: with pull a dead target shows up as a scrape failure, because the platform knows what should exist, while with push a silent host is invisible unless you alert on missing data. Either way, agents should **batch** (one request per interval, not one per point) and use Protobuf instead of text exposition format at this scale, because text parsing is CPU-bound at millions of requests.
+Pull (Prometheus style) is easier to debug and self-healing on agent failure, since the platform scrapes `GET /metrics` at a fixed interval. Push (Datadog, CloudWatch style) scales better for serverless and ephemeral workloads that may not live long enough to be scraped. Prometheus is built to pull: its docs point short-lived batch jobs at a separate Pushgateway that the server scrapes, and recent versions can also accept pushed samples through opt-in remote-write and OTLP receivers. The failure modes differ: with pull a dead target shows up as a scrape failure, because the platform knows what should exist, while with push a silent host is invisible unless you alert on missing data. Either way, agents should **batch** (one request per interval, not one per point) and use Protobuf instead of text exposition format at this scale, because text parsing is CPU-bound at millions of requests.
 
 </details>
 
 ### 📥 Ingest, Storage and Rollups
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Walk through the ingest path at 5M points per second and justify each stage.</summary>
+<summary><strong>Q7 · Senior</strong> · Walk through the ingest path at 5M points per second and justify each stage.</summary>
 
 Agents batch to a stateless, load-balanced ingestion service that validates and stamps a tenant ID, then appends to **Kafka partitioned by `series_id`**. TSDB writers each own a subset of series, found by hashing `metric_name + sorted_labels`, which keeps all points for a series on one writer so chunk building stays efficient. Consistent hashing with virtual nodes means adding writers moves only a fraction of series. Kafka absorbs spikes such as deploy storms, allows restart or re-sharding without data loss (24+ hours retained), and feeds multiple consumers: TSDB writer, stream aggregator and alert evaluator. The trade-off is a few hundred milliseconds of latency, and **consumer lag** becomes a critical metric, since growing lag means alerts see stale data.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Why a specialised TSDB instead of Postgres or Cassandra, and how does it compress?</summary>
+<summary><strong>Q8 · Senior</strong> · Why a specialised TSDB instead of Postgres or Cassandra, and how does it compress?</summary>
 
 Postgres row overhead (20+ bytes) dwarfs a small value, and Cassandra's LSM design targets arbitrary keys without time-series compression. A TSDB appends to an in-memory **head block** per series, stores timestamps as **delta-of-delta** (usually 0 for regular intervals, so a few bits) and values with Gorilla **XOR encoding**. That gives about 1.3 bytes per point versus about 16 raw, around 12x, which makes petabyte retention affordable. Every 2 hours the head is sealed into an immutable chunk, with a write-ahead log covering crashes. Immutability means reads never block writes, and old chunks can move to object storage without coordination.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · How does a query like <code>http_requests{service="api", status="500"}</code> execute, and what slows it down?</summary>
+<summary><strong>Q9 · Senior</strong> · How does a query like <code>http_requests{service="api", status="500"}</code> execute, and what slows it down?</summary>
 
 An **inverted index** maps each label-value pair to a posting list of series IDs. The engine intersects the sorted lists to find matching series, then fetches their chunks for the time range. For wide queries matching millions of series, the intersection is the bottleneck, so controlling cardinality directly controls query latency. A chunk cache keyed by `(series_id, chunk_start)` helps operational dashboards, which keep reading the same recent windows. Long historical queries should be routed to rollups instead.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · An agent restarts and replays points from 20 minutes ago. What should the pipeline do?</summary>
+<summary><strong>Q10 · Staff</strong> · An agent restarts and replays points from 20 minutes ago. What should the pipeline do?</summary>
 
 The head block should accept out-of-order points within a configurable window (for example 10 minutes behind wall clock). Older points are either rejected with a **counter incremented** so the loss is observable, or sent to a backfill path that writes directly to the appropriate sealed chunk. Silently dropping them is the wrong answer because it corrupts rate calculations and alert evaluation. This is the trade-off between a simple, fast hot head and correctness for late data.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · How do you make a 30-day dashboard fast?</summary>
+<summary><strong>Q11 · Senior</strong> · How do you make a 30-day dashboard fast?</summary>
 
 Thirty days of 10-second raw points is about 259K points per series, times thousands of series per panel. Instead, keep tiers: raw at 10s for 15 days, 1-minute rollups (avg, min, max, count, p50, p95, p99) for 90 days, and 1-hour rollups for 2 years. A stream aggregator builds them from the Kafka topic. The query planner picks the coarsest tier that satisfies the step, for example when `(end - start) / step` exceeds a threshold. The trade-off is that rollups are **lossy by design**: a 3-second CPU spike 45 days ago is gone, which is fine operationally but needs explicit retention rules for SLA or compliance data.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · Why can't you average p99 values from 1-minute rollups to get an hourly p99?</summary>
+<summary><strong>Q12 · Senior</strong> · Why can't you average p99 values from 1-minute rollups to get an hourly p99?</summary>
 
-Percentiles are not additive: the average of 60 p99s is mathematically wrong for the hour's p99. Store **histograms** (t-digest or HDR) per window and merge them at query time, which is why Prometheus exposes `histogram_quantile()` over bucket counts. t-digest has better tail accuracy with a smaller footprint and suits operational approximations. HDR histograms are exact within a configured precision and suit SLA compliance data.
+Percentiles are not additive: the average of 60 p99s is mathematically wrong for the hour's p99. Store **histograms** (t-digest or HDR) per window and merge them at query time, which is why Prometheus exposes `histogram_quantile()` over bucket counts. The same rule applies across hosts: a Prometheus summary computes quantiles inside each client, and the docs say those quantiles cannot be aggregated, while histogram buckets can be summed. t-digest has better tail accuracy with a smaller footprint and suits operational approximations. HDR histograms are exact within a configured precision and suit SLA compliance data.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Senior</strong> · Raw data stays 15 days and rollups stay 2 years. Where does all of it live, and how do queries reach it?</summary>
+
+Tier it. Recent blocks sit on local SSD on the TSDB nodes, and older immutable blocks are uploaded to object storage such as S3. Thanos's design doc puts object storage at about $0.02 per GB against about $0.17 for block storage. A query layer fans out to both tiers, merges the results and picks rollups for long ranges. Thanos is built this way: a sidecar uploads each Prometheus block, store nodes serve blocks from the bucket, and a compactor merges blocks and downsamples them. The costs are slower cold queries and the need for idempotent uploads, so a crash mid-upload never leaves a corrupt block.
 
 </details>
 
 ### 🚨 Alerting
 
 <details>
-<summary><strong>Q10 · Senior</strong> · Design the alert evaluator. Where does it read from, and how does it avoid flapping?</summary>
+<summary><strong>Q14 · Senior</strong> · Design the alert evaluator. Where does it read from, and how does it avoid flapping?</summary>
 
 Every 10 to 30 seconds it runs each rule as a query and compares against the threshold. The `for` duration moves a rule to `pending` on first breach and to `firing` only if the condition holds for the full duration, so transient spikes clear back to inactive. State is tracked per `(rule_id, label_set)` so one rule can fire per host, and it is persisted durably (etcd or Redis with AOF) so a restart neither re-fires resolved alerts nor loses pending ones. Evaluation reads the hot head block, not a lagging replica or cold storage: a 10-second-old snapshot is fine, but a 2-minute-old one breaks the 1-minute latency SLO.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Mid</strong> · 500 hosts fire the same alert at once. What should on-call see?</summary>
+<summary><strong>Q15 · Mid</strong> · 500 hosts fire the same alert at once. What should on-call see?</summary>
 
 The alert manager **groups** them into one notification listing all hosts, which is the most important protection against alert storms. It also **deduplicates** alerts sent by redundant evaluators, applies **inhibition** (suppress host-unreachable alerts when a region-down alert is firing), honours **silences** for maintenance, and routes by labels (`team=payments` to its channel). Too many noisy pages cause alert fatigue, so these features matter as much as the evaluation itself.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · How do you make alerting highly available, and what anti-pattern do you avoid?</summary>
+<summary><strong>Q16 · Senior</strong> · Should high CPU on one database host page someone at night?</summary>
+
+Usually not. Page on **symptoms** users feel, such as errors or slow responses, and keep causes such as CPU or disk usage for dashboards and lower-urgency tickets. Google's SRE book frames monitoring as two questions, what is broken (the symptom) and why (the cause), and warns that frequent pages get skimmed or ignored until a real one is missed. A CPU spike that hurts no user wakes someone for nothing, while a symptom alert also catches failures whose cause nobody predicted. Every page should need a human to act.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Staff</strong> · How do you make alerting highly available, and what anti-pattern do you avoid?</summary>
 
 Run two independent evaluators against two independent TSDB replicas. Both send to the alert manager, which deduplicates on the alert's identity (the rule and its label set), so losing either side does not miss a page. The two evaluators tick independently, so a key that also includes the firing start time only works if both derive the same start time. The anti-pattern is routing alert queries through the dashboard query service: a slow dashboard query can starve evaluation of CPU exactly during incidents, when dashboards are busiest. Alerting needs its own hot-path read path. Also support **dead man's switches**, which alert on absence of a heartbeat metric and are a different evaluation mode from threshold breach.
 
@@ -564,18 +601,26 @@ Run two independent evaluators against two independent TSDB replicas. Both send 
 ### 🧨 High Cardinality
 
 <details>
-<summary><strong>Q13 · Staff</strong> · A developer adds <code>user_id</code> as a label. What happens, and how do you stop it?</summary>
+<summary><strong>Q18 · Staff</strong> · A developer adds <code>user_id</code> as a label. What happens, and how do you stop it?</summary>
 
-A 10K-series metric becomes 10M series, since cardinality multiplies across labels. A single Prometheus handles roughly 10M active series, and beyond that the in-memory index causes OOMs and queries time out. The fix has to be **structural, at ingestion**: label allowlists and validation that reject unbounded values with a 400 naming the offending label, per-tenant series quotas with a cardinality explorer (top metrics by series count and fastest-growing series), agent-side pre-aggregation, histograms instead of per-value series, and sharding by tenant first so a runaway tenant hurts only its own shard. At hyperscale, auto-detect metrics whose series count doubles in a rolling hour. The rule of thumb is that anything with more than a few thousand distinct values belongs in logs or traces, and exemplars link a sample to a trace ID without making it a label.
+A 10K-series metric becomes 10M series, since cardinality multiplies across labels. The page's rule of thumb is that a single Prometheus handles roughly 10M active series, and beyond that the in-memory index causes OOMs and queries time out. The fix has to be **structural, at ingestion**: label allowlists and validation that reject unbounded values with a 400 naming the offending label, per-tenant series quotas with a cardinality explorer (top metrics by series count and fastest-growing series), agent-side pre-aggregation, histograms instead of per-value series, and sharding by tenant first so a runaway tenant hurts only its own shard. At hyperscale, auto-detect metrics whose series count doubles in a rolling hour. The rule of thumb is that anything with more than a few thousand distinct values belongs in logs or traces, and exemplars link a sample to a trace ID without making it a label.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · Your monitoring runs in the same cluster as the application, and the cluster fails. What goes wrong, and what do you change?</summary>
+<summary><strong>Q19 · Staff</strong> · Your monitoring runs in the same cluster as the application, and the cluster fails. What goes wrong, and what do you change?</summary>
 
 Both the application and your ability to observe the failure go down together. Run monitoring in a **separate failure domain** (a separate cluster or cloud account, or a managed observability platform), and have an independent third party watch the monitor's own health, for example uptime monitors or cross-region health checks. Inside the platform, Kafka buffering shields the TSDB from spikes, tenant sharding contains noisy neighbours, and alerting has dedicated hot-path reads plus redundant evaluators. Watch consumer lag and rejected or dropped-point counters too.
 
 </details>
+
+### 📖 Sources
+
+- Prometheus, [Storage](https://prometheus.io/docs/prometheus/latest/storage/). The in-memory head, the write-ahead log and the two-hour blocks.
+- Prometheus, [Metric types](https://prometheus.io/docs/concepts/metric_types/) and [Histograms and summaries](https://prometheus.io/docs/practices/histograms/). Counters versus gauges, and why histogram buckets aggregate while summary quantiles do not.
+- Apache Kafka, [Introduction](https://kafka.apache.org/intro). Records with the same key go to the same partition and are read in the order written.
+- Thanos, [Design](https://thanos.io/tip/thanos/design.md/). Uploading immutable blocks to object storage, compaction, downsampling and the storage cost comparison.
+- Google SRE book, [Monitoring Distributed Systems](https://sre.google/sre-book/monitoring-distributed-systems/). Symptoms versus causes, and why noisy pages get ignored.
 
 ---
 

@@ -224,81 +224,160 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🎯 The Core Trade-off
+### 🧱 Fundamentals
 
 <details>
-<summary><strong>Q1 · Mid</strong> · CAP says you get only two of three properties. Why do interviewers treat it as a choice between just consistency and availability?</summary>
+<summary><strong>Q1 · Mid</strong> · Define consistency, availability and partition tolerance the way the CAP theorem means them.</summary>
 
-Because **partition tolerance** is a must in any distributed system: network failures will happen and the system has to keep operating through them. That leaves one real decision, made when a partition occurs: do you prioritize **consistency** (all reads return the latest write) or **availability** (every request to a non-failing node gets a response, possibly stale)?
+- **Consistency**: every read sees the most recent completed write, as if there were only one copy of the data. The formal name is **linearizability**.
+- **Availability**: every request to a node that has not crashed eventually gets a real response, not an error.
+- **Partition tolerance**: the system keeps its guarantees even when the network between nodes delays or drops messages.
+
+For example, if a name change lands in the USA and a European replica can no longer hear from the USA, the European node cannot both answer and be sure its answer is current.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Is "consistency" in CAP the same as the consistency in ACID?</summary>
+<summary><strong>Q2 · Mid</strong> · CAP is often summed up as "pick two of three". Why do interviewers treat it as a choice between just consistency and availability?</summary>
 
-No, they are different. **CAP consistency** is about all nodes agreeing on the latest value, so a read after a write returns that write from any node. ACID consistency is about a transaction moving the database from one valid state to another. The naming is confusing, so say which one you mean when you use the word.
+Because **partition tolerance** is a must in any distributed system: network failures will happen and the system has to keep operating through them. That leaves one real decision, made when a partition occurs: do you prioritize **consistency** (all reads return the latest write) or **availability** (every request to a non-failing node gets a response, possibly stale)? When the network is healthy, a system can have both.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · A site has servers in the USA and Europe, and the link between them breaks. A European user views a profile that was just renamed in the USA. What do you show, and why?</summary>
+<summary><strong>Q3 · Mid</strong> · Is "consistency" in CAP the same as the consistency in ACID?</summary>
+
+No, they are different. **CAP consistency** is about all nodes agreeing on the latest value, so a read after a write returns that write from any node. **ACID consistency** is about a transaction moving the database from one valid state to another, so rules like "balance never below zero" hold. The naming is confusing, so say which one you mean when you use the word.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · A site has servers in the USA and Europe, and the link between them breaks. A European user views a profile that was just renamed in the USA. What do you show, and why?</summary>
 
 Show the **old name** (choose availability). Seeing a stale name is better than seeing no name, and the replica catches up when the partition heals. Contrast that with seat 6A on a flight: if a partitioned replica shows it as free and sells it again, two people show up for one seat. The ask-yourself question is whether it would be catastrophic if users briefly saw inconsistent data. If yes, choose consistency. If not, choose availability.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · How does a node know a partition has happened?</summary>
+
+It cannot know for sure. A dead link and a very slow link look the same from one side, so in practice a node decides by **timeout**: if a replica has not answered within the time bound, it treats the link as partitioned. At that moment it must choose: keep waiting or return an error (consistency), or go ahead with what it has (availability). A tighter timeout means faster answers, but the system makes that choice more often, including when the network was only slow.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · What does "eventually consistent" promise, and what does it not promise?</summary>
+
+It promises that if writes stop, all replicas will **converge** to the same value. It does not promise when, and in the meantime a read may return an older value. For example, a DynamoDB read is eventually consistent by default, so it might not reflect a write that just completed, but repeating it after a short time should return the new item. It is what you get when you favor availability, and it is fine for profile names or likes, not for the last seat.
 
 </details>
 
 ### 🏗️ Design Consequences
 
 <details>
-<summary><strong>Q4 · Senior</strong> · You decide the system must be consistent. What does the design look like, and what does it cost?</summary>
+<summary><strong>Q7 · Senior</strong> · You decide the system must be consistent. What does the design look like, and what does it cost?</summary>
 
-Options are **distributed transactions** such as two-phase commit across stores like the cache and database, or a **single-node** database with one source of truth. Technologies include traditional RDBMSs (PostgreSQL, MySQL), Google Spanner and DynamoDB in strong consistency mode. The costs are higher latency, since the system makes sure all nodes agree before answering, and for the single node, limited scalability. The benefit is that propagation problems disappear or stay bounded.
-
-</details>
-
-<details>
-<summary><strong>Q5 · Senior</strong> · You decide availability matters more. What do you build, and what do users experience?</summary>
-
-Use **read replicas with asynchronous replication**, so reads can be served from any replica even if it lags. Use **Change Data Capture (CDC)** to propagate changes from the primary to replicas, caches and other systems asynchronously, so the primary stays available. Technology examples are Cassandra, Redis clusters and DynamoDB with its default eventually consistent reads (or global tables replicating across regions). Users may see **stale data** for seconds or minutes, which is eventual consistency. It is the default of most distributed databases, and what you implicitly choose when you favor availability.
+Options are a **single-node** database with one source of truth, **consensus-replicated** storage that commits a write only once a majority of replicas have it, or **distributed transactions** such as two-phase commit across stores. Technologies include a single-primary RDBMS with reads served by the primary (PostgreSQL, MySQL), Google Spanner and DynamoDB strongly consistent reads. The costs are higher latency, since the system makes sure replicas agree before answering, errors for clients cut off from the majority during a partition, and for the single node, limited scalability.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · For a ticketing system like Ticketmaster, do you pick CP or AP?</summary>
+<summary><strong>Q8 · Senior</strong> · You decide availability matters more. What do you build, and what do users experience?</summary>
+
+Use **read replicas with asynchronous replication**, so reads can be served from any replica even if it lags. Use **Change Data Capture (CDC)** to propagate changes from the primary to replicas, caches and other systems asynchronously, so the primary stays available. Technology examples are Cassandra, Redis clusters and DynamoDB with its default eventually consistent reads (or global tables in their default multi-Region eventual consistency mode, since global tables can also be set to multi-Region strong consistency). Users may see **stale data** for seconds or minutes, which is eventual consistency. If two sides accept writes during a partition, you also need a rule for merging them afterwards, such as last write wins.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Three replicas use quorum reads and writes (N=3, W=2, R=2). A partition cuts one replica off from the other two. What happens on each side?</summary>
+
+The side with two replicas can still form a write quorum and a read quorum, so it keeps serving. The side with one replica cannot reach W=2 or R=2, so its quorum requests fail. That side gives up availability to protect consistency. If you lower both settings to W=1 and R=1, both sides keep answering, but reads can be stale and the two sides can accept conflicting writes. Quorum settings are where many "AP" stores let you trade availability for fresher reads per request, though quorums alone do not guarantee linearizability.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · For a ticketing system like Ticketmaster, do you pick CP or AP?</summary>
 
 Both, per feature. **Booking a seat** needs strong consistency to prevent double-booking. **Viewing event details** can favor availability, because a slightly outdated description is acceptable. A good interview line is "consistency for booking transactions, availability for browsing". The same pattern fits Tinder: matching is consistent (two users who swipe right at about the same time should both see the match) while profile viewing is available.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · An interviewer asks "is your database CP or AP?" and you are using DynamoDB. How do you answer?</summary>
+<summary><strong>Q11 · Staff</strong> · An interviewer asks "is your database CP or AP?" and you are using DynamoDB. How do you answer?</summary>
 
-Say it is a configuration choice, not a fixed label. Most modern distributed databases offer options for both consistency and availability. DynamoDB reads are **eventually consistent by default**, which favors availability and costs half the read capacity, and you can ask for a **strongly consistent read** per request on the paths that need it. Every DynamoDB table already replicates across three availability zones, so "multi-AZ" is not the availability switch; the read setting is. So the real answer ties back to the requirement: per feature, ask whether stale reads would be catastrophic, then choose the setting and say what it costs in latency or staleness.
+Say it is a configuration choice, not a fixed label. DynamoDB reads are **eventually consistent by default**, which favors availability and costs half as much, and you can ask for a **strongly consistent read** per request on the paths that need it. Strong reads work on tables and local secondary indexes only. Reads from global secondary indexes are always eventually consistent, which matters if your access pattern depends on a GSI. Every DynamoDB table already replicates across three availability zones, so "multi-AZ" is not the availability switch. The read setting is. Tie the answer back to the requirement: per feature, ask whether stale reads would be catastrophic, then choose the setting and say what it costs.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · Your system stays available during a partition, so two sides may break a business rule. How do you limit the damage?</summary>
+
+Design for the partition explicitly: **detect** it, enter a **partition mode** that limits risky operations, and **recover** when the link returns. In partition mode, allow operations that cannot break the rule and bound the ones that can. An ATM that loses contact with the bank still takes deposits and still pays out, but caps net withdrawals at a small amount, such as $200, so the possible overdraft is bounded. On recovery, merge the two sides' histories and **compensate** for violations, for example with an overdraft fee. Data types that merge cleanly, such as a shopping cart merged by set union, avoid conflicts entirely.
 
 </details>
 
 ### 🎚️ The Consistency Spectrum and the Interview
 
 <details>
-<summary><strong>Q8 · Senior</strong> · Name the consistency models between strong and eventual, and give a use case for each.</summary>
+<summary><strong>Q13 · Senior</strong> · Name the consistency models between strong and eventual, and give a use case for each.</summary>
 
 From strictest to most relaxed: **strong** (all reads reflect the latest write, the most expensive, needed for things like bank balances), **causal** (related events appear in the same order for everyone, such as a comment never appearing before its post), **read-your-own-writes** (you see your own updates immediately, though others may see older versions, common for profile edits on social media) and **eventual** (converges over time, as in DNS). Pick the weakest model your requirements tolerate, so you buy back performance and availability.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · Users on a social app edit their profile photo and then see the old one after refresh, but strong consistency for everyone is too expensive. What do you do?</summary>
+<summary><strong>Q14 · Staff</strong> · Users on a social app edit their profile photo and then see the old one after refresh, but strong consistency for everyone is too expensive. What do you do?</summary>
 
 You do not need strong consistency, only **read-your-own-writes**: the author sees their own update immediately while other users may see the old photo for a while (eventual consistency). That keeps the system available and fast for everyone else. The standard mechanisms are: route a user's reads to the **primary** for a short window after they write (for example, a few seconds tracked in their session), or have the client remember the write's version or timestamp and only accept a replica that has caught up to it. The point of the answer is choosing the weakest model that fixes the visible problem.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · Partitions are rare. If the network is healthy almost all the time, does the consistency trade-off still matter day to day?</summary>
+<summary><strong>Q15 · Staff</strong> · Partitions are rare. If the network is healthy almost all the time, does the consistency trade-off still matter day to day?</summary>
 
-Yes. CAP only describes behavior during a partition, but even with a healthy network, a consistent read or write has to wait for replicas to agree, which is the **higher latency** of consistency-first designs. So the everyday trade-off is **latency versus consistency**, often called PACELC (a well-established extension of CAP). Synchronous replication or quorum reads give fresh data but slower requests, while asynchronous replicas answer fast but may be stale. Make that choice per feature too: pay the latency on booking and payment paths, and take fast, possibly stale reads for browsing and feeds.
+Yes. CAP only describes behavior during a partition, but even with a healthy network, a consistent read or write has to wait for replicas to agree, which is the **higher latency** of consistency-first designs. So the everyday trade-off is **latency versus consistency**, captured by **PACELC**: if there is a Partition, choose A or C, Else choose Latency or Consistency. Synchronous replication or quorum reads give fresh data but slower requests, while asynchronous replicas answer fast but may be stale. Make that choice per feature too: pay the latency on booking and payment paths, and take fast, possibly stale reads for browsing and feeds.
 
 </details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is common in CAP explainers and interview answers, and each is wrong or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "Pick any two of the three. A CA system gives you consistency and availability."</summary>
+
+You cannot opt out of partitions in a distributed system, so "CA" has no clear meaning there. Brewer himself called the "2 of 3" wording misleading. The real statement is narrower: **when** a partition happens, a system must give up consistency or availability for the requests it affects. Without a partition, it can provide both.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "PostgreSQL is a CP database."</summary>
+
+Under CAP's strict definitions, a typical setup is neither. With one leader, a client cut off from the leader cannot write, so it is not CAP-available. Reads from asynchronous replicas can be stale, and snapshot isolation is not linearizable, so it is not CAP-consistent either. CP and AP describe how a whole configuration behaves during a partition, not a database brand.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "A CP system goes down whenever there is a network partition."</summary>
+
+Only the requests that cannot reach enough replicas fail. In a majority-quorum system, the side holding the majority keeps serving reads and writes, and only the minority side returns errors. Partitions are also rare, so a CP system answers normally almost all the time. What it pays every day is latency, not downtime.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "Banking needs consistency, so an ATM must refuse withdrawals when it cannot reach the bank."</summary>
+
+Real ATMs choose availability with a **bounded risk**. In stand-in mode they keep paying out, but only up to a small limit, and the bank reconciles afterwards, charging an overdraft fee if the account went negative. Consistency is restored by compensation after the partition, not by refusing every customer during it.
+
+</details>
+
+### 📖 Sources
+
+- Eric Brewer, [CAP Twelve Years Later: How the "Rules" Have Changed](https://www.infoq.com/articles/cap-twelve-years-later-how-the-rules-have-changed/). Why "2 of 3" is misleading, partitions detected by timeout, partition mode and recovery, and the ATM and shopping-cart examples.
+- Seth Gilbert and Nancy Lynch, [Perspectives on the CAP Theorem](https://groups.csail.mit.edu/tds/papers/Gilbert/Brewer2.pdf). The formal definitions: consistency as an atomic (linearizable) register, availability as every request eventually answered, partitions as lost or delayed messages.
+- Martin Kleppmann, [Please stop calling databases CP or AP](https://martin.kleppmann.com/2015/05/11/please-stop-calling-databases-cp-or-ap.html). CAP consistency means linearizability, why single-leader databases are neither CP nor AP, and how quorum settings behave on each side of a partition.
+- Daniel Abadi, [Consistency Tradeoffs in Modern Distributed Database System Design](https://www.cs.umd.edu/~abadi/papers/abadi-pacelc.pdf), IEEE Computer 2012. The PACELC formulation and the latency-versus-consistency trade-off when there is no partition.
+- AWS, [DynamoDB read consistency](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html). Eventually consistent reads by default at half the cost, strongly consistent reads on tables and LSIs only, and global table consistency modes.
 
 ## 📚 Related Concepts
 

@@ -483,31 +483,54 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧱 Requirements and Data Model
+### 🧱 Fundamentals: The Building Blocks
 
 <details>
 <summary><strong>Q1 · Mid</strong> · What is the difference between a task and a job, and why does the design split a job from its executions?</summary>
 
-A **task** is reusable work ("send an email"). A **job** is one instance of it with a schedule and parameters. The `Jobs` table holds the definition, and the `Executions` table holds each individual time it should run. Without the split you would store a CRON expression and have to evaluate every one to find what is due soon. With it, a recurring job just creates its next `Executions` row when the current one completes.
+A **task** is reusable work ("send an email"). A **job** is one instance of it with a schedule and parameters. The `Jobs` table holds the definition, and the `Executions` table holds each individual time it should run. Without the split you would store a CRON expression and have to evaluate every one to find what is due soon. With it, "what runs in the next 5 minutes" becomes a lookup by time, and a recurring job just creates its next `Executions` row when the current one completes. A calendar works the same way: one repeating event, many dated occurrences.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · How does a user see the status of all their jobs efficiently?</summary>
+<summary><strong>Q2 · Mid</strong> · What does at-least-once execution mean, and why does it force tasks to be idempotent?</summary>
+
+**At-least-once** means every job runs one or more times, never zero. You get it by removing a message from the queue only after the work has finished, so a crash before that point makes the job run again. The price is duplicates: a worker that sends an email and crashes before deleting the message will send it twice. So tasks must be **idempotent**, meaning a second run has the same effect as the first. For example, "set the counter to 5" instead of "add 1", or a payment keyed by a unique execution ID. The alternative, at-most-once, deletes first and loses the job on a crash, which is worse for a scheduler.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · SQS can hide a message for two different reasons. What are a delivery delay and a visibility timeout?</summary>
+
+A **delivery delay** hides a message from the moment it is sent, for up to 15 minutes. You can set it for a whole queue or, on standard queues, per message with `DelaySeconds`. A **visibility timeout** hides a message only after a consumer has received it, 30 seconds by default and at most 12 hours. If the consumer deletes the message in time it is gone, and if not it reappears for another consumer. The scheduler uses both. A job due in 90 seconds is sent with a 90-second delay, and once a worker picks it up, the visibility timeout makes sure a crashed worker's job comes back.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is a lease, and how is it different from a plain lock?</summary>
+
+A **lease** is a lock that expires. The holder must renew it before it runs out, and if the holder crashes, the lease lapses and someone else can take over. A plain lock held by a dead process would block everyone forever. For example, Worker A leases Job 123 until 10:30:15 and extends it every 15 seconds while it works. The catch is a holder that pauses, for example in a long GC, past its expiry and then carries on, so two holders act at once. Fencing tokens close that gap. An SQS visibility timeout is really a lease on one message, and `ChangeMessageVisibility` is the renewal.
+
+</details>
+
+### 📐 Requirements and Data Model
+
+<details>
+<summary><strong>Q5 · Mid</strong> · How does a user see the status of all their jobs efficiently?</summary>
 
 Add a **global secondary index** on `Executions` with `user_id` as partition key and `execution_time` plus `job_id` as sort key. One query then returns that user's executions, sorted and paginated, with optional status filtering. Without it you would scan `Jobs` for the user's job IDs and then look up each one. The trade-off is extra write cost on every execution row, which is worth it so the main access pattern (find work due soon) is untouched.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · Why is <code>time_bucket</code> the partition key of <code>Executions</code>, and what goes wrong with it?</summary>
+<summary><strong>Q6 · Senior</strong> · Why is <code>time_bucket</code> the partition key of <code>Executions</code>, and what goes wrong with it?</summary>
 
-An hourly bucket means the scheduler only queries 1-2 partitions to find upcoming work. The downside is that all writes for the current hour land on one partition, a **hot partition** under heavy load. The fix is **write sharding**: append a random suffix such as `time_bucket#shard_3`, and have workers query all shards of the bucket in parallel.
+An hourly bucket means the scheduler only queries 1-2 partitions to find upcoming work. The downside is that all writes for the current hour land on one partition, a **hot partition** under heavy load. A DynamoDB partition takes up to 1,000 write units a second, far below 10k jobs a second. The fix is **write sharding**: append a random suffix such as `time_bucket#shard_3`, and have workers query all shards of the bucket in parallel.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Mid</strong> · Which database would you pick, and does it matter?</summary>
+<summary><strong>Q7 · Mid</strong> · Which database would you pick, and does it matter?</summary>
 
 A key-value store such as DynamoDB (or Cassandra where open source is preferred) fits, because the data has few relationships, needs no strong consistency, and scales out easily. Postgres or MySQL would also work, you would just pay closer attention to scaling later. The honest answer is that access patterns (by time bucket, by user) matter more than the brand.
 
@@ -516,69 +539,91 @@ A key-value store such as DynamoDB (or Cassandra where open source is preferred)
 ### ⏱️ Precision and Scale
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Why not simply run the database query every 2 seconds to meet the 2s precision requirement?</summary>
+<summary><strong>Q8 · Senior</strong> · Why not simply run the database query every 2 seconds to meet the 2s precision requirement?</summary>
 
 At 10k jobs per second, each query would fetch around 20k jobs. Even indexed, that could take several hundred milliseconds, and with network and serialization it might cost 500ms before any work starts. It also loads the database heavily. The fix is a **two-layered scheduler**: a cron queries the DB every ~5 minutes for durability, then pushes jobs to a delayed queue that provides the precision.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Why not put scheduled jobs into Kafka?</summary>
+<summary><strong>Q9 · Senior</strong> · Why not put scheduled jobs into Kafka?</summary>
 
 Kafka orders messages within a partition, so a newly created job that should run sooner lands behind everything already queued. It cannot be made visible at its scheduled time, which breaks the 2s requirement. You need a queue with **delayed delivery**, such as SQS `DelaySeconds`, a RabbitMQ TTL plus dead-letter exchange, or a Redis sorted set scored by execution timestamp. Beware the RabbitMQ trick: messages expire only from the head of a queue, so mixed delays in one queue block each other, which is why people use one queue per delay or the delayed-message plugin.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · A job is created to run in 90 seconds, but the cron only runs every 5 minutes. How does it still run on time?</summary>
+<summary><strong>Q10 · Senior</strong> · A job is created to run in 90 seconds, but the cron only runs every 5 minutes. How does it still run on time?</summary>
 
 The cron would never see it until the next run, up to 5 minutes later. So when the create request arrives with a scheduled time under 5 minutes away, it is sent straight to SQS with the matching delay, in addition to being stored in the database. SQS `DelaySeconds` is capped at 15 minutes, so the 5-minute window fits. Note that it is a minimum delay, not a precision guarantee, but continuously polling workers keep the extra latency negligible.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · Estimate the queue load for 10k jobs per second.</summary>
+<summary><strong>Q11 · Senior</strong> · Why a standard SQS queue and not a FIFO queue?</summary>
 
-Each 5-minute window holds about 3 million jobs (`10k * 300 s`). At roughly 200 bytes per message (job ID, execution time, metadata), that is about 600MB per window. SQS Standard queues scale on their own, so extra queues are only for functional separation such as priorities. Even a Redis priority queue would hold 3 million entries in memory, though you would then worry about Redis fault tolerance.
+FIFO queues do not support a delay on individual messages, only one delay for the whole queue, and per-job delays are the whole point here. Standard queues allow per-message delays and nearly unlimited throughput. Their cost is at-least-once delivery with occasional duplicates and only best-effort ordering. Neither matters much, because each message carries its own execution time and tasks are already idempotent. Anything due more than 15 minutes out stays in the database layer, or goes to a managed scheduler such as EventBridge Scheduler.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · Containers or Lambda for workers, and what would make you change your mind?</summary>
+<summary><strong>Q12 · Senior</strong> · Estimate the queue load for 10k jobs per second.</summary>
 
-Pick containers (ECS with auto-scaling) because the load is steady at 10k per second and needs 2s precision. Lambda has cold starts that threaten that precision and costs more at steady high volume. Lambda fits short jobs under 15 minutes with spiky load. Containers can also use spot instances, queue-depth scaling and a pre-warmed pool. Long-running jobs also favor containers.
+Each 5-minute window holds about 3 million jobs (`10k * 300 s`). At roughly 200 bytes per message (job ID, execution time, metadata), that is about 600MB per window. SQS Standard queues scale on their own, so extra queues are mostly for functional separation such as priorities. One limit to check is **in-flight** messages, those received but not yet deleted, which a standard queue caps at about 120,000. At 10k jobs a second, jobs averaging over 12 seconds would hit it, so long jobs need several queues. A Redis priority queue would hold 3 million entries in memory, though you would then worry about Redis fault tolerance.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · Containers or Lambda for workers, and what would make you change your mind?</summary>
+
+Pick containers (ECS with auto-scaling) because the load is steady at 10k per second and needs 2s precision. Lambda has cold starts that threaten that precision and costs more at steady high volume. Lambda fits short, spiky jobs that finish well inside its hard time limit, which AWS now sets at 30 minutes per invocation. Containers can also use spot instances, queue-depth scaling and a pre-warmed pool. Long-running jobs also favor containers.
 
 </details>
 
 ### 🔁 Failures and Idempotency
 
 <details>
-<summary><strong>Q10 · Mid</strong> · How do you retry a job that fails visibly?</summary>
+<summary><strong>Q14 · Mid</strong> · How do you retry a job that fails visibly?</summary>
 
-Wrap the task in try/catch, set the execution to `RETRYING` with the attempt count, and re-enqueue it with an increasing delay, for example 5s, 25s, then 125s. A re-enqueued message is a new SQS message whose receive count starts again, so carry the attempt count in the message or the `Executions` row. After 3 failed retries mark it `FAILED`. The backoff stops a broken task from hammering its dependencies.
-
-</details>
-
-<details>
-<summary><strong>Q11 · Senior</strong> · A worker crashes mid-job. How does the system notice and recover?</summary>
-
-Compare the options. **Health checks** do not scale to thousands of workers and cause false positives on network blips. **Job leasing** works but needs frequent renewals (around 50k lease updates per second at 5s intervals), clock sync, and can double-execute after a partition. The better fit is **SQS visibility timeouts**. A short timeout (30s) plus a periodic `ChangeMessageVisibility` heartbeat (every 15s for a long job) means a crashed worker's message reappears within 30 seconds, with no extra infrastructure.
+Wrap the task in try/catch, set the execution to `RETRYING` with the attempt count, and re-enqueue it with an increasing delay, for example 5s, 25s, then 125s. A re-enqueued message is a new SQS message whose receive count starts again, so carry the attempt count in the message or the `Executions` row. After 3 failed retries mark it `FAILED`. The backoff stops a broken task from hammering its dependencies. Add random jitter to each delay so jobs that failed together do not all retry at the same moment.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · Can a job still run twice, and how do you make that harmless?</summary>
+<summary><strong>Q15 · Senior</strong> · A worker crashes mid-job. How does the system notice and recover?</summary>
 
-Yes. The design is **at-least-once**, so a crash after the task finished but before the message was deleted causes a re-run. Tasks must be idempotent. Options: a deduplication table keyed by job ID plus execution time (adds a write per execution and has a small race window between check and write), or make the task naturally idempotent with idempotency keys and conditional writes ("set counter to X", not "increment"). The latter is the most robust because downstream services can deduplicate on the key.
+Compare the options. **Health checks** do not scale to thousands of workers and cause false positives on network blips. **Job leasing** works but needs frequent renewals (the page estimates around 50k lease updates per second with 5s renewals), clock sync, and can double-execute after a partition. The better fit is **SQS visibility timeouts**. A short timeout (30s) plus a periodic `ChangeMessageVisibility` heartbeat (every 15s for a long job) means a crashed worker's message reappears within 30 seconds, with no extra infrastructure.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · What status does an execution end up in if its worker crashes every time?</summary>
+<summary><strong>Q16 · Staff</strong> · Can a job still run twice, and how do you make that harmless?</summary>
 
-A crashed worker never writes `FAILED`. The visibility timeout expires and the message reappears for another worker. Only visible failures that exhaust 3 retries reach `FAILED`. If crashes repeat, the receive count passes the limit and the dead-letter queue catches the message, but the `Executions` row will not say so unless something updates it, so you need an alert or a DLQ consumer that does.
+Yes. The design is **at-least-once**, so a crash after the task finished but before the message was deleted causes a re-run, and standard SQS queues can also deliver a message twice on their own. Tasks must be idempotent. Options: a deduplication table keyed by job ID plus execution time (adds a write per execution and has a small race window between check and write), or make the task naturally idempotent with idempotency keys and conditional writes ("set counter to X", not "increment"). The latter is the most robust because downstream services can deduplicate on the key.
 
 </details>
+
+<details>
+<summary><strong>Q17 · Staff</strong> · What status does an execution end up in if its worker crashes every time?</summary>
+
+A crashed worker never writes `FAILED`. The visibility timeout expires and the message reappears for another worker. Only visible failures that exhaust 3 retries reach `FAILED`. If crashes repeat, the receive count passes the queue's `maxReceiveCount` and the dead-letter queue catches the message, but the `Executions` row will not say so unless something updates it, so you need an alert or a DLQ consumer that does.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Staff</strong> · The 5-minute cron that loads jobs into SQS crashes halfway, or two copies of it run at once. What happens?</summary>
+
+A crash halfway leaves some due jobs not enqueued, and the next run only looks at the next 5 minutes. So record the hand-off on the row (for example an `enqueuedAt` field) only **after** its message is sent, and have each run also pick up `PENDING` rows that are already due but were never enqueued, sending them with no delay. A crash then causes a duplicate send at worst, never a lost job. Two copies running at once would enqueue every job twice, so run the loader as a single leader holding a lease. Whatever duplicate still slips through is absorbed by idempotent tasks.
+
+</details>
+
+### 📖 Sources
+
+- AWS, [Delay queues](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-delay-queues.html), [Message timers](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-message-timers.html) and [Visibility timeout](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html). Covers the 15-minute delay cap, no per-message timers on FIFO queues, delay vs visibility timeout, the 30-second default and 12-hour cap, and the about 120,000 in-flight limit.
+- AWS, [Standard queues](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/standard-queues.html) and [Dead-letter queues](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html). Covers at-least-once delivery with occasional duplicates and `maxReceiveCount`.
+- Martin Kleppmann, [How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html). Covers leases, a paused holder outliving its lease, and fencing tokens.
+- RabbitMQ, [Time-To-Live and Expiration](https://www.rabbitmq.com/docs/ttl). Covers per-message TTL and that expired messages are dead-lettered when they reach the head of the queue.
+- AWS Builders' Library, [Timeouts, retries, and backoff with jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/). Covers why retries need backoff and jitter.
 
 ## 📚 Related Concepts
 

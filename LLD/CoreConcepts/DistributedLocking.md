@@ -715,7 +715,7 @@ Use this checklist when reviewing a production lock. Grouping by responsibility 
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🔴 Basics: Redis Locks
+### 🧱 Fundamentals: What a Lock Must Guarantee
 
 <details>
 <summary><strong>Q1 · Mid</strong> · Why can't a normal in-process mutex protect a resource shared by many servers, and what are typical cases that need a distributed lock?</summary>
@@ -725,16 +725,20 @@ A mutex only coordinates threads inside one process. Servers on different machin
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Walk me through acquiring and releasing a lock with Redis. What does each part of the command do?</summary>
+<summary><strong>Q2 · Mid</strong> · What must a distributed lock guarantee, and why do those guarantees pull against each other?</summary>
 
-Acquire with a single `SET lock:{resource} <token> NX PX 30000`. `NX` sets the key only if it does not exist, so two servers cannot both win. The random **token** records who owns it. `PX` is the **TTL**, so a crashed holder cannot leave the lock behind forever. Release must check the token and delete in one atomic step, which is why it uses a **Lua script** instead of a separate GET and DEL.
+- **Safety (mutual exclusion):** at any moment only one client holds the lock.
+- **Liveness, deadlock-free:** the lock can always be acquired eventually, even if the holder crashes or is cut off.
+- **Fault tolerance:** locking keeps working when some lock servers fail.
+
+Deadlock freedom needs the lock to **expire** on its own, usually through a TTL or lease. Expiry is also what threatens safety: a holder that is only slow, not dead, loses the lock while still working. Much of this topic is about handling that gap.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · A teammate acquires the lock with <code>SETNX</code> and then calls <code>EXPIRE</code> as a second command. What can go wrong?</summary>
+<summary><strong>Q3 · Mid</strong> · Walk me through acquiring and releasing a lock with Redis. What does each part of the command do?</summary>
 
-The two commands are not atomic. If the process crashes, or the connection drops, after `SETNX` succeeds but before `EXPIRE` runs, the key exists with **no TTL**, and nobody can ever acquire the lock again until someone deletes it by hand. Use the single atomic `SET key token NX PX ttl` instead. The same reasoning applies to release: checking the token and deleting must happen together in a Lua script, or an expired holder can delete a lock that now belongs to someone else.
+Acquire with a single `SET lock:{resource} <token> NX PX 30000`. `NX` sets the key only if it does not exist, so two servers cannot both win. The random **token** records who owns it. `PX` is the **TTL**, so a crashed holder cannot leave the lock behind forever. Release must check the token and delete in one atomic step, which is why it uses a **Lua script** instead of a separate GET and DEL.
 
 </details>
 
@@ -746,120 +750,207 @@ Too short, and the lock expires mid-work, so two holders run at once. Too long, 
 </details>
 
 <details>
-<summary><strong>Q5 · Mid</strong> · A client fails to acquire the lock. What should the code do?</summary>
+<summary><strong>Q5 · Mid</strong> · Is the lock there for efficiency or for correctness? Why does the answer change the design?</summary>
+
+An **efficiency** lock stops duplicate work, such as two workers rebuilding the same cache entry. If it fails now and then, you pay a little extra cost or send a duplicate email. A **correctness** lock protects data, such as a balance or a booking. If it fails, data is corrupted. Efficiency locks can use a single Redis node. Correctness locks need more than a lock: the protected resource must reject stale writers, for example with **fencing tokens** or a database constraint, because any lock with expiry can fail.
+
+</details>
+
+### 🔴 Redis Locks in Practice
+
+<details>
+<summary><strong>Q6 · Mid</strong> · A teammate acquires the lock with <code>SETNX</code> and then calls <code>EXPIRE</code> as a second command. What can go wrong?</summary>
+
+The two commands are not atomic. If the process crashes, or the connection drops, after `SETNX` succeeds but before `EXPIRE` runs, the key exists with **no TTL**, and nobody can ever acquire the lock again until someone deletes it by hand. Use the single atomic `SET key token NX PX ttl` instead. The same reasoning applies to release: checking the token and deleting must happen together in a Lua script, or an expired holder can delete a lock that now belongs to someone else.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Mid</strong> · A client fails to acquire the lock. What should the code do?</summary>
 
 Treat it as a failure and not run the critical section. A common bug is calling `SET NX`, ignoring the result and processing the order anyway, which means the lock protects nothing. Check the return value and either raise a "retry later" error or retry with a bounded wait, depending on whether the caller can wait.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Mid</strong> · At what granularity would you lock for an order system: all orders, one order, or something else?</summary>
+<summary><strong>Q8 · Mid</strong> · At what granularity would you lock for an order system: all orders, one order, or something else?</summary>
 
-Lock the smallest unit that actually must not run concurrently. One lock for all orders serializes everything and kills throughput. Prefer a per-user key such as `lock:user:{user_id}:orders`, because operations on one user's orders can conflict with each other while different users never do. A lock per single row can miss conflicts that span a user's related orders.
+Lock the smallest unit that covers the rule you are protecting. One lock for all orders serializes everything and kills throughput. If a rule spans several of a user's orders, such as a spending limit across them, a lock per order lets two orders pass the check at once. A per-user key such as `lock:user:{user_id}:orders` covers that rule, while different users never block each other. Start from the invariant, then pick the narrowest key that contains it.
 
 </details>
 
-### 🔐 Redlock, Fencing and Consensus
-
 <details>
-<summary><strong>Q7 · Senior</strong> · Process 1 holds a lock with a 30 second TTL and pauses for 31 seconds in garbage collection. What happens, and how do you defend against it?</summary>
+<summary><strong>Q9 · Senior</strong> · Process 1 holds a lock with a 30 second TTL and pauses for 31 seconds in garbage collection. What happens, and how do you defend against it?</summary>
 
 The lock expires while P1 is paused. P2 acquires it and writes to the database. P1 then wakes up still believing it holds the lock and writes too, so the same work is processed twice. A **heartbeat** renewal does not help if the whole process is frozen, because the renewal thread is paused as well. The robust defense is a **fencing token**, so the database rejects the stale write from P1. Keep the TTL sized sensibly as a first line of defense.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · Why is a lock on a single Redis master with a replica not safe for strict correctness?</summary>
+<summary><strong>Q10 · Senior</strong> · Why is a lock on a single Redis master with a replica not safe for strict correctness?</summary>
 
-Replication is asynchronous. If the master crashes after granting the lock but before the key reaches the replica, the replica is promoted with no record of the lock. A second client then acquires it, and both believe they hold it. This is acceptable only when a brief split-brain during failover is tolerable, such as job deduplication.
+Replication is asynchronous. If the master crashes after granting the lock but before the key reaches the replica, the replica is promoted with no record of the lock. A second client then acquires it, and both believe they hold it. This is acceptable only when a brief split-brain during failover is tolerable, which is exactly the efficiency case, such as job deduplication.
+
+</details>
+
+### 🔐 Redlock, Fencing and Consensus
+
+<details>
+<summary><strong>Q11 · Senior</strong> · Explain how Redlock works and why it needs a majority.</summary>
+
+The client records the start time, then tries `SET NX PX` on **5 independent Redis instances** (no replication between them) in parallel, with short timeouts. It holds the lock only if it got a **majority** (3 of 5) and the **validity time** is still positive, where validity is the TTL minus the time spent acquiring minus a clock drift margin. If it fails, it releases the lock on every instance. Majority means any two clients must overlap on at least one instance, so they cannot both succeed, and one or two dead instances do not stop locking.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · Explain how Redlock works and why it needs a majority.</summary>
+<summary><strong>Q12 · Staff</strong> · Is Redlock safe enough for financial operations? What is the criticism?</summary>
 
-The client records the start time, then tries `SET NX PX` on **5 independent Redis instances** (no replication between them) with short timeouts. It holds the lock only if it got a **majority** (3 of 5) and the **validity time** is still positive, where validity is the TTL minus the time spent acquiring minus a clock drift margin. If it fails, it releases whatever it did acquire. Majority means any two clients must overlap on at least one instance, so they cannot both succeed, and one or two dead instances do not stop locking.
-
-</details>
-
-<details>
-<summary><strong>Q10 · Staff</strong> · Is Redlock safe enough for financial operations? What is the criticism?</summary>
-
-Martin Kleppmann's 2016 critique makes two points. Redlock issues no **fencing token**, so a client that pauses (GC, VM stall) past the TTL can still write after another client took the lock. And its safety depends on timing assumptions: bounded network delay, bounded pauses and clocks that do not jump, so a clock jump on one instance can expire a key early and let a second client win a majority. Redis's author disputes parts of this, but the safe interview position stands. Redlock also costs five independent Redis instances. For strict correctness, pair any lock with **fencing tokens**, or use a consensus system like ZooKeeper or etcd. In an interview, say that the lock gives efficiency and the fencing check gives correctness.
+Martin Kleppmann's 2016 critique makes two points. Redlock issues no **fencing token**, so a client that pauses (GC, VM stall) past the TTL can still write after another client took the lock. And its safety depends on timing assumptions: bounded network delay, bounded pauses and clocks that do not jump, so a clock jump on one instance can expire a key early and let a second client win a majority. He calls it "neither fish nor fowl": too heavy for efficiency locks, not safe enough for correctness locks. Redis's author disputes parts of this, but the safe interview position stands. For strict correctness, pair any lock with **fencing tokens**, or use a consensus system like ZooKeeper or etcd. Say that the lock gives efficiency and the fencing check gives correctness.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · What is a fencing token and how does the storage layer use it?</summary>
+<summary><strong>Q13 · Senior</strong> · What is a fencing token and how does the storage layer use it?</summary>
 
-A fencing token is a **monotonically increasing number** issued each time the lock is granted. The client sends it with every write, and the resource remembers the highest token it has seen and rejects anything lower. Example: P1 gets 33 and pauses, the lock expires, P2 gets 34 and writes. When P1 wakes up and writes with 33, the database rejects it. The check must live in the resource being protected, not in the client.
-
-</details>
-
-<details>
-<summary><strong>Q12 · Senior</strong> · Can the random UUID in your Redis lock serve as a fencing token? Where do real tokens come from?</summary>
-
-No. A random UUID has no order, so the database cannot tell which holder is newer. The token must increase with each grant. ZooKeeper provides one through the sequence number of an ephemeral sequential node. The same idea appears as version numbers in SQL optimistic locking, DynamoDB conditional writes and Kafka producer epochs.
+A fencing token is a **monotonically increasing number** issued each time the lock is granted. The client sends it with every write, and the resource remembers the highest token it has seen and rejects anything lower. Example: P1 gets 33 and pauses, the lock expires, P2 gets 34 and writes. When P1 wakes up and writes with 33, the database rejects it. The check must live in the resource being protected, not in the client, and it must be atomic with the write, for example `UPDATE ... WHERE last_token < 33`. A separate read-then-write leaves a race.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Senior</strong> · When would you pick ZooKeeper or etcd over Redis for a lock?</summary>
+<summary><strong>Q14 · Senior</strong> · Can the random UUID in your Redis lock serve as a fencing token? Where do real tokens come from?</summary>
 
-Pick them when correctness matters more than speed: leader election, distributed configuration, service registration and critical financial operations. They use consensus (ZAB for ZooKeeper, Raft for etcd) so they are strongly consistent, at roughly 5-10ms against about 1ms for Redis. Redis suits best-effort uses such as cache stampede prevention, rate limiting and job deduplication.
+No. A random UUID has no order, so the database cannot tell which holder is newer. The token must increase with each grant. With ZooKeeper you can use the **zxid** or the znode version, or the sequence number of the lock's ephemeral sequential node. The same idea appears as version numbers in SQL optimistic locking, DynamoDB conditional writes and Kafka producer epochs.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · How do ZooKeeper and etcd release a lock automatically when a holder crashes?</summary>
+<summary><strong>Q15 · Senior</strong> · When would you pick ZooKeeper or etcd over Redis for a lock?</summary>
+
+Pick them when correctness matters more than speed: leader election, distributed configuration, service registration and critical financial operations. They replicate every write through consensus (ZAB for ZooKeeper, Raft for etcd), so a failover does not lose a granted lock the way async Redis replication can. The price is a quorum round-trip on each write, which makes them slower than a single Redis node. Redis suits best-effort uses such as cache stampede prevention, rate limiting and job deduplication.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Staff</strong> · How do ZooKeeper and etcd release a lock automatically when a holder crashes?</summary>
 
 ZooKeeper locks use **ephemeral nodes**, which are deleted when the client's session expires. etcd uses a **lease** with a TTL that the holder keeps refreshing, and the key attached to the lease disappears when it lapses. Both give crash cleanup like a Redis TTL, but backed by a consensus cluster. The trade-off is the same one: failover is not instant, since others wait for the session or lease to expire.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Senior</strong> · Describe the ZooKeeper lock recipe. Why does each waiter watch only the node just before its own?</summary>
+
+Each client creates an **ephemeral sequential** node under the lock path, such as `/locks/order/lock-0000000034`. The client with the lowest sequence number holds the lock. Every other client sets a watch on the node immediately before its own and waits. When the holder deletes its node, or its session dies, only the next client in line is woken. If everyone watched the holder's node, each release would wake all waiters at once to race for it, the **herd effect**. The queue also makes the lock fair, granting it in arrival order.
 
 </details>
 
 ### 🏭 Alternatives and Production Patterns
 
 <details>
-<summary><strong>Q15 · Senior</strong> · A payment request may be retried by the client. How do you prevent double charging, and do you need a lock?</summary>
+<summary><strong>Q18 · Senior</strong> · A payment request may be retried by the client. How do you prevent double charging, and do you need a lock?</summary>
 
-Start with an **idempotency key** and avoid the lock if you can. The client sends a unique key with each charge. The server inserts it with `ON CONFLICT DO NOTHING`, processes the charge only if the insert was new, and stores the response. A retry finds the key and returns the saved response without charging again. If the retry arrives while the first request is still running, return a "request in progress" error rather than processing it. Stripe's API popularised this pattern. Because the unique constraint in the database decides the winner, there is no lock to expire.
+Start with an **idempotency key** and avoid the lock if you can. The client sends a unique key with each charge. The server inserts it with `ON CONFLICT DO NOTHING`, processes the charge only if the insert was new, and stores the response. A retry finds the key and returns the saved response without charging again. If the retry arrives while the first request is still running, return a "request in progress" error rather than processing it. Stripe's API works this way: it also rejects a reused key sent with different parameters, and removes keys after at least 24 hours. Because the unique constraint in the database decides the winner, there is no lock to expire.
 
 </details>
 
 <details>
-<summary><strong>Q16 · Senior</strong> · When is optimistic locking better than a distributed lock, and when is it worse?</summary>
+<summary><strong>Q19 · Senior</strong> · When is optimistic locking better than a distributed lock, and when is it worse?</summary>
 
 With **optimistic locking** you read a row with its version and update only if the version is unchanged: `UPDATE ... WHERE id = 5 AND version = 7`. Zero rows affected means a conflict, so retry. No lock exists, so nothing can expire or be held by a crashed process. It fits rare conflicts and read-heavy data. Under high contention it degrades into many retries, and a real lock or queue is better.
 
 </details>
 
 <details>
-<summary><strong>Q17 · Staff</strong> · Walk me through the decision of which mechanism to use for "prevent concurrent access".</summary>
+<summary><strong>Q20 · Senior</strong> · The data you are protecting already lives in PostgreSQL. What can the database give you instead of a separate lock service?</summary>
 
-Ask in order. Can idempotency keys solve it? Then no lock. Is it scoped to one PostgreSQL database? Use **advisory locks** or optimistic locking, noting advisory locks do not work across multiple DB servers. Is best effort enough, such as job dedup? Use Redis `SET NX`. Is strong consistency needed? Use etcd or ZooKeeper plus fencing tokens, and consider Redlock only if a brief failure window is acceptable.
+- **Row locks:** `SELECT ... FOR UPDATE` inside a transaction blocks other writers to those rows until it commits or rolls back. The lock is tied to the transaction, so it can't outlive a crash.
+- **Advisory locks:** `pg_advisory_xact_lock(id)` locks an application-chosen number and releases at transaction end. The session-level form, `pg_advisory_lock`, stays held until you unlock it or the session ends, even across a rollback.
+
+Both live on one database server, so they don't coordinate across shards or separate databases. Keep the transaction short, since every waiter queues behind it.
 
 </details>
 
 <details>
-<summary><strong>Q18 · Staff</strong> · Design leader election for a set of service instances. What happens when the leader crashes?</summary>
+<summary><strong>Q21 · Staff</strong> · Walk me through the decision of which mechanism to use for "prevent concurrent access".</summary>
+
+Ask in order:
+
+1. Can idempotency keys or a database constraint solve it? Then no lock.
+2. Is it scoped to one PostgreSQL database? Use row locks, **advisory locks** or optimistic locking.
+3. Is it an efficiency lock, such as job dedup? A single Redis `SET NX` is enough.
+4. Is correctness at stake? Use etcd or ZooKeeper **plus fencing tokens** checked by the resource.
+
+Redlock rarely earns its place: it costs five Redis nodes, yet it still lacks fencing.
+
+</details>
+
+<details>
+<summary><strong>Q22 · Staff</strong> · Design leader election for a set of service instances. What happens when the leader crashes?</summary>
 
 Each instance tries to acquire a `/leader` key in etcd or ZooKeeper with a TTL, for example 10s. One wins and renews its lease about every 5s, doing leader work such as scheduling jobs. If it crashes, renewals stop, the lease expires after 10s, and another instance acquires the key. Expect up to roughly one TTL without a leader. A paused old leader can still act after losing leadership, so protect shared writes with fencing tokens. Kubernetes controller managers work this way, renewing a Lease object that the API server stores in etcd.
 
 </details>
 
 <details>
-<summary><strong>Q19 · Staff</strong> · Design double-booking prevention for a listing's nights. Is the lock alone enough?</summary>
+<summary><strong>Q23 · Staff</strong> · Design double-booking prevention for a listing's nights. Is the lock alone enough?</summary>
 
 Take a lock per listing (and date range) so concurrent bookings queue up instead of racing. But the lock is only the efficiency layer. Make the **database enforce correctness**, for example a unique constraint on `(listing_id, night)` in a booked-nights table, a PostgreSQL exclusion constraint on the date range, or a conditional write with a version check. Then a holder that lost its lock during a pause cannot create an overlapping booking. That keeps correctness independent of timing.
 
 </details>
 
 <details>
-<summary><strong>Q20 · Staff</strong> · Your heartbeat thread fails to renew the lock because the key now belongs to someone else. What should the worker do?</summary>
+<summary><strong>Q24 · Staff</strong> · Your heartbeat thread fails to renew the lock because the key now belongs to someone else. What should the worker do?</summary>
 
-It must treat the lock as lost: stop the critical section as soon as possible and not commit further writes. In a typical renewal loop, a mismatch ends renewal, but the main work would not know unless it checks. Renewal should itself be atomic, like release, so it extends the TTL only if the token still matches. Combine it with fencing so late writes are rejected. Also monitor lock wait time and contention to catch this in production.
+It must treat the lock as lost: stop the critical section as soon as possible and not commit further writes. In a typical renewal loop, a mismatch ends renewal, but the main work would not know unless it checks a shared "lock lost" flag. Renewal should itself be atomic, like release: a Lua script that extends the TTL only if the token still matches. Combine it with fencing so late writes are rejected, and monitor lock wait time and contention to catch this in production.
 
 </details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is a common belief about distributed locks, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "Wrap the job in a distributed lock and it runs exactly once."</summary>
+
+A lock gives mutual exclusion only while its lease holds, and it records nothing about whether the work finished. If the holder crashes after charging the card but before marking the job done, the next holder runs it again. If the holder pauses past its TTL, two run at once. **Exactly-once effects** come from the resource side: an idempotency key, a unique constraint or a fencing check makes a repeat harmless. The lock cuts duplicate work, but it is not the guarantee.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "ZooKeeper locks are backed by consensus, so you don't need fencing tokens."</summary>
+
+Consensus keeps the lock state consistent, but the client can still pause. If its session expires during a long GC pause, ZooKeeper deletes its ephemeral node and grants the lock to the next client, while the paused client still believes it holds it. You still need fencing. ZooKeeper makes this easy: the zxid or znode version works as the token.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "A PostgreSQL advisory lock is released when the transaction ends."</summary>
+
+Only the transaction-level form, `pg_advisory_xact_lock`, behaves that way. A session-level lock from `pg_advisory_lock` is held until you unlock it or the session ends. It even survives a rollback of the transaction that took it. Forgetting the unlock on a long-lived pooled connection leaves the lock held indefinitely.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "Kafka uses ZooKeeper to elect its controller."</summary>
+
+Outdated. Kafka 4.0 (March 2025) is the first major release that runs entirely without ZooKeeper. Controllers now run in **KRaft** mode, keeping cluster metadata in a Raft-replicated log and electing the active controller through that quorum.
+
+</details>
+
+<details>
+<summary><strong>M5</strong> · "Renewing a lock with <code>GET</code>, a token check, then <code>EXPIRE</code> is safe because the token is checked first."</summary>
+
+The check and the extend are two separate commands. Between them the lock can expire and another client can take it, and the `EXPIRE` then extends the new holder's lock. Do the compare and the extend in one Lua script, the same way a safe release does the compare and the delete.
+
+</details>
+
+### 📖 Sources
+
+- Redis, [Distributed Locks with Redis](https://redis.io/docs/latest/develop/clients/patterns/distributed-locks/). Covers the safety and liveness properties, the single-instance lock, why async replication breaks it, and the Redlock algorithm.
+- Martin Kleppmann, [How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html). Covers efficiency versus correctness locks, process pauses, fencing tokens and the timing assumptions behind Redlock.
+- Apache ZooKeeper, [ZooKeeper Recipes and Solutions](https://zookeeper.apache.org/doc/r3.9.3/recipes.html). Covers the ephemeral sequential lock recipe and how watching the predecessor avoids the herd effect.
+- PostgreSQL Global Development Group, [Explicit Locking](https://www.postgresql.org/docs/current/explicit-locking.html). Covers row-level locks such as `FOR UPDATE` and session-level versus transaction-level advisory locks.
+- Stripe, [Idempotent requests](https://docs.stripe.com/api/idempotent_requests). Covers idempotency keys, parameter checks on reuse, concurrent requests and key expiry.
 
 ---
 

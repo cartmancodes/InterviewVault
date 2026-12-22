@@ -416,109 +416,202 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧭 Similarity Search Basics
+### 🧱 Fundamentals
 
 <details>
-<summary><strong>Q1 · Mid</strong> · Why can't you just compare the query vector to every stored vector?</summary>
+<summary><strong>Q1 · Mid</strong> · What is an embedding, and what problem does a vector database solve?</summary>
 
-That is **exact KNN**, effectively `O(n)`. For a million vectors of 1536 dimensions it costs about 6 billion floating point operations per query, which is too slow for many applications. SIMD on CPUs and vectorized GPU operations can speed it up, but most applications tolerate a little inaccuracy, so vector databases use **approximate nearest neighbor (ANN)** indexes to skip most comparisons.
+An **embedding** is a fixed-length array of numbers that a model produces for a piece of content, placed so that similar things land close together. "The cat sat on the mat" and "A feline rested on a rug" get nearby vectors, while "The stock market crashed" lands far away. A **vector database** stores those vectors and answers "which stored items are nearest to this query vector?" quickly. Ordinary indexes answer exact matches and ranges, so they can't do this. It powers semantic search, recommendations, deduplication and retrieval for RAG.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What is recall and what trade-off does an ANN index make?</summary>
+<summary><strong>Q2 · Mid</strong> · Why can't you just compare the query vector to every stored vector?</summary>
+
+That is **exact KNN**, effectively `O(n)`. For a million vectors of 1536 dimensions, one dot product per vector is about 1.5 billion multiply-adds per query, which is too slow for many applications at high query rates. SIMD on CPUs and vectorized GPU operations can speed it up, and exact search is still the right call for small or heavily filtered sets. Most applications tolerate a little inaccuracy, so vector databases use **approximate nearest neighbor (ANN)** indexes to skip most comparisons.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is recall and what trade-off does an ANN index make?</summary>
 
 **Recall** is the fraction of the true top-K neighbors your search actually returns, so 0.95 means 95%. A vector database lets you trade three things against each other: recall, latency and memory. 95% or higher recall is usually acceptable, and 99% or more is achievable but costs more latency or memory. In practice you tune with an evaluation set of queries with known good results.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Which similarity metric would you use, and does it matter in a system design interview?</summary>
+<summary><strong>Q4 · Mid</strong> · Which similarity metric would you use, and does it matter in a system design interview?</summary>
 
-**Cosine similarity** measures the angle and ignores magnitude, which suits normalized embeddings (most models normalize). **Dot product** skips the normalization and is slightly faster, **Euclidean (L2)** uses straight-line distance, and **Hamming** counts differing bits and suits binary vectors and LSH. In an infra-style interview, saying "cosine or an appropriate metric" is enough. If your embedding model was trained for a specific objective, use the metric it was trained with.
+**Cosine similarity** measures the angle and ignores magnitude. **Dot product** skips the normalization and is slightly faster, **Euclidean (L2)** uses straight-line distance, and **Hamming** counts differing bits and suits binary vectors and LSH. If the embeddings are normalized to length 1, which many models do, cosine, dot product and L2 rank results the same way. In an infra-style interview, saying "cosine or an appropriate metric" is enough. If your embedding model was trained for a specific objective, use the metric it was trained with.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Estimate the memory needed for 100 million 1536-dimension vectors. What does it imply?</summary>
+<summary><strong>Q5 · Mid</strong> · How does an ANN index avoid comparing against every vector? Name the main families.</summary>
 
-float32 uses 4 bytes per dimension, so one vector is about 6 KB. 100 million vectors is therefore roughly 600 GB of raw vectors. HNSW adds graph edges on top, a fixed number of neighbor IDs per vector (a few hundred bytes with typical settings), so at 1536 dimensions the total stays in the 600 to 700 GB range. The edge overhead is relatively much larger for low-dimension vectors. Either way that is far beyond a simple extension on one node and is around the point to consider a purpose-built vector database. Options to reduce it include lower-dimension embeddings (128 can be plenty for some applications), and partitioned or distributed indexes.
+Each one builds a structure that narrows the search to a small candidate set, then compares exactly within it.
+
+- **Graph (HNSW):** vectors are nodes linked to their neighbors, and search walks the graph toward the query.
+- **Clusters (IVF):** k-means groups the vectors, and search scans only the clusters nearest the query.
+- **Hashing (LSH):** hash functions put similar vectors in the same bucket.
+- **Trees (Annoy):** random hyperplanes split space, and search follows the query's side of each split.
+
+Each trades a little recall for skipping most of the data.
 
 </details>
 
 ### 🏗️ Indexes and Filtering
 
 <details>
-<summary><strong>Q5 · Senior</strong> · How does HNSW search work, and what does it cost?</summary>
+<summary><strong>Q6 · Senior</strong> · Estimate the memory needed for 100 million 1536-dimension vectors. What does it imply?</summary>
 
-HNSW is a multi-layer graph, like a skip list for high-dimensional space. Search starts at a sparse top layer, greedily moves to the neighbor closest to the query, drops down a layer when it can't get closer, and at layer 0 does a more thorough local search for the K nearest. This gives `O(log n)` search with 95% or higher recall. The costs are memory (the graph edges sit in RAM on top of the vectors), slow index builds and relatively expensive inserts, since each new vector must search for and link to neighbors on every layer it belongs to.
-
-</details>
-
-<details>
-<summary><strong>Q6 · Senior</strong> · When would you choose IVF over HNSW?</summary>
-
-**IVF** clusters vectors with k-means and, at query time, searches only the clusters nearest the query (`nprobe` controls how many). It builds faster, handles inserts more gracefully (assign the new vector to a cluster) and uses less memory because it stores no full graph. The downsides are typically lower recall for the same latency, especially if the data isn't naturally clustered, and the **edge problem**: a query near a cluster boundary needs adjacent clusters, so higher `nprobe` improves recall at the cost of latency. Clusters also drift, so you may need to rebuild over time.
+float32 uses 4 bytes per dimension, so one vector is about 6 KB. 100 million vectors is therefore roughly 600 GB of raw vectors. HNSW adds graph edges on top, about `M × 2` neighbor IDs per vector at the bottom layer, so 128 bytes at the common `M = 16`. At 1536 dimensions the total stays in the 600 to 700 GB range. The edge overhead is relatively much larger for low-dimension vectors. That is far beyond a simple extension on one node and is around the point to consider a purpose-built vector database. Options to reduce it include lower-dimension embeddings, quantization, and partitioned or distributed indexes.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · Compare Annoy and LSH, and say when you'd actually use each over HNSW.</summary>
+<summary><strong>Q7 · Senior</strong> · How does HNSW search work, and what does it cost?</summary>
 
-**Annoy** builds a forest of random-projection trees and is stored as one memory-mapped file, so many processes share it, it can exceed RAM and it loads instantly. But it is **immutable**, so any change means a rebuild, which suits static catalogs updated in batches, like a music library. **LSH** uses hash functions that deliberately collide similar vectors, builds very fast and suits streaming data and Hamming distance. HNSW usually gets better recall for the same latency, so these two are for specific constraints: static data with mmap, or very fast builds and streaming inserts.
-
-</details>
-
-<details>
-<summary><strong>Q8 · Senior</strong> · Users want the 10 most similar products that are in stock and in their price range. How do you handle the filter?</summary>
-
-This is filtered vector search. **Post-filtering** takes the top N (N much larger than K) and filters down, but a restrictive filter may leave fewer than K results. **Pre-filtering** filters first and searches only the subset, but the ANN index may not work on an arbitrary subset. Real systems differ: pgvector leans on the Postgres planner and can pick a poor plan when selectivity is in the middle, Elasticsearch applies the filter during HNSW traversal so you get K results if they exist, and Pinecone treats metadata as a first-class part of the search. The honest answer is that it depends on the data, so benchmark with real data.
+HNSW is a multi-layer graph, like a skip list for high-dimensional space. Each vector's top layer is picked at random with exponentially falling odds, so upper layers are sparse. Search starts at the top layer, greedily moves to the neighbor closest to the query, drops down a layer when it can't get closer, and at layer 0 does a wider local search for the K nearest. This gives roughly logarithmic search with high recall. The costs are memory (the graph and the vectors usually sit in RAM), slow index builds and relatively expensive inserts, since each new vector must find and link to neighbors on every layer it belongs to.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · A restrictive filter makes your top-K results come back with fewer than K items. What do you do?</summary>
+<summary><strong>Q8 · Senior</strong> · Recall is too low on your HNSW index. Which knobs do you turn, and what does each cost?</summary>
 
-Post-filtering fails here because the filter discards most of the top-N candidates. Raising N helps but does more work per query. If the filtered subset is tiny, **pre-filter** and brute-force the subset, which is exact and often faster than using the index. Otherwise use a system that filters during traversal, accepting that restrictive filters make it explore more of the graph and slow down. Plan around where filter selectivity sits, and validate with a benchmark.
+- **`ef_search`** (query time): how many candidates the search keeps. Raising it improves recall and slows each query. It is the cheapest knob because it needs no rebuild. pgvector's default is 40.
+- **`M`** (build time): links per node. More links improve recall and cost memory and build time. pgvector's default is 16.
+- **`ef_construction`** (build time): candidate list size while building. Higher gives a better graph and a slower build. pgvector's default is 64.
+
+Tune `ef_search` first against an evaluation set, and change `M` or `ef_construction` only with a rebuild.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · When would you choose IVF over HNSW?</summary>
+
+**IVF** clusters vectors with k-means and, at query time, searches only the clusters nearest the query (`nprobe` controls how many). It builds faster, handles inserts more gracefully (assign the new vector to a cluster) and uses less memory because it stores no graph. The downsides are typically lower recall for the same latency, a training step to find the centroids, and the **edge problem**: a query near a cluster boundary needs adjacent clusters, so higher `nprobe` improves recall at the cost of latency. Clusters also drift as data changes, so you may need to retrain and rebuild.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · The vectors don't fit in RAM. How does quantization help, and what does it cost?</summary>
+
+**Quantization** stores a compressed code instead of each full float32 vector. **Scalar quantization** stores each dimension in fewer bits, for example half precision or 8-bit. **Product quantization** splits the vector into chunks and stores a small codebook ID per chunk, so a vector costs a few dozen bytes. **Binary quantization** keeps one bit per dimension. The cost is recall, because distances are now approximate, so systems usually search the compressed index for extra candidates and **re-rank** them with the full vectors, kept on disk or in cheaper storage.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · Compare Annoy and LSH, and say when you'd actually use each over HNSW.</summary>
+
+**Annoy** builds a forest of random-projection trees and is stored as one memory-mapped file, so many processes share it, it can exceed RAM and it loads instantly. But it is **read-only** once built, so any change means a rebuild, which suits static catalogs updated in batches, like a music library. **LSH** uses hash functions that deliberately collide similar vectors, builds very fast and suits streaming data and Hamming distance. HNSW usually gets better recall for the same latency, so these two are for specific constraints: static data with mmap, or very fast builds and streaming inserts.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · Users want the 10 most similar products that are in stock and in their price range. How do you handle the filter?</summary>
+
+This is filtered vector search. **Post-filtering** takes the top N (N much larger than K) and filters down, but a restrictive filter may leave fewer than K results. **Pre-filtering** filters first and searches only the subset, which works well when the subset is small enough to scan exactly. Real systems differ. pgvector can use a B-tree on the filter column for exact search, or an HNSW scan with iterative index scans that keep reading until enough rows pass the filter. Elasticsearch applies the filter during HNSW traversal, so you get K results if they exist. The honest answer is that it depends on filter selectivity, so benchmark with real data.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · A restrictive filter makes your top-K results come back with fewer than K items. What do you do?</summary>
+
+Post-filtering fails here because the filter discards most of the top-N candidates. Raising N helps but does more work per query. If the filtered subset is tiny, **pre-filter** and brute-force the subset, which is exact and often faster than using the index. If a few filter values dominate, build a partial index or partition per value. Otherwise use a system that filters during traversal or scans iteratively, accepting that restrictive filters make it explore more of the graph and slow down.
 
 </details>
 
 ### 🏭 Operating and Designing with Vector Search
 
 <details>
-<summary><strong>Q10 · Mid</strong> · Do you need a dedicated vector database for a new feature?</summary>
+<summary><strong>Q14 · Mid</strong> · Do you need a dedicated vector database for a new feature?</summary>
 
 Probably not at first. Extensions like **pgvector**, Elasticsearch kNN or Redis Vector Search handle millions of vectors and avoid another system to run. pgvector adds ACID, familiar tooling and joins with relational data, so "similar, in stock and in the user's region" is one query. Consider a purpose-built database (Pinecone, Weaviate, Milvus, Qdrant) around 100 million or more vectors, or when scale or features demand it. The trade-off is operational overhead versus headroom.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · Vector indexes are expensive to write to. How do you handle continuous inserts, updates and deletes?</summary>
+<summary><strong>Q15 · Senior</strong> · Vector indexes are expensive to write to. How do you handle continuous inserts, updates and deletes?</summary>
 
 HNSW inserts are compute-heavy and the graph can degrade after many inserts, and IVF may need rebuilds as clusters move. A common pattern is a small **hot index** (or even an unindexed list searched exhaustively) for recent inserts plus a large **cold index**, searching both and merging, with periodic merges via a rebuild. Updates are delete plus insert, and deletes are usually soft, so deleted vectors keep taking space until compaction. Rebuilds can take hours, so use rolling rebuilds or partitioned indexes.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · You must switch to a new embedding model. How do you migrate without breaking search?</summary>
+<summary><strong>Q16 · Staff</strong> · You must switch to a new embedding model. How do you migrate without breaking search?</summary>
 
 Embeddings from different models are incompatible, so this is **embedding drift**. Re-embedding everything is expensive, so build a new index alongside the old one, with items tagged by which model produced the embedding. Serve queries from the matching index until the new one is complete, then swap. Mixing query embeddings from one model with stored vectors from another gives wrong results. Budget for re-embedding cost and the time to build, since a big HNSW build can take an hour or more at 10 million vectors.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Senior</strong> · Design semantic document search or a RAG knowledge base. Where does the vector database fit?</summary>
+<summary><strong>Q17 · Senior</strong> · You run keyword search and vector search in parallel. How do you merge the two result lists?</summary>
+
+The scores aren't comparable: a BM25 score and a cosine similarity live on different scales. A standard answer is **Reciprocal Rank Fusion (RRF)**, which ignores raw scores and adds `1 / (k + rank)` for each list a document appears in. Elasticsearch's default `k` is 60. A document ranked well in both lists rises to the top, and no score normalization is needed. The alternative is a weighted sum of normalized scores, which you can tune but must recalibrate when either side changes.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Senior</strong> · Design semantic document search or a RAG knowledge base. Where does the vector database fit?</summary>
 
 Use the common pattern: the application embeds the query, sends it to the vector service, gets back IDs of similar items, then fetches full records from the primary database. The vector database is an index, not the source of truth, since it isn't a transactional database. State that results can be eventually consistent, so a new item may take seconds or minutes to become searchable, and decide whether embeddings are created in real time or by a batch job. For RAG, the retrieved documents are passed to the LLM to synthesize the answer. Keep it simple and avoid extra patterns unless required.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · Design a recommendation feed with strict latency limits. Why would you add a second stage, and what new problems appear?</summary>
+<summary><strong>Q19 · Staff</strong> · Design a recommendation feed with strict latency limits. Why would you add a second stage, and what new problems appear?</summary>
 
 Use **two-stage retrieval**: vector search returns a large candidate set (maybe the top 1000) cheaply, then a slower, richer model reranks it using features the embedding doesn't capture. This keeps the expensive model off the full corpus. New problems: **cold start**, because new users have no behavior to embed, so you need fallbacks, and the extra complexity, which isn't worth it unless the question focuses on this. You can also combine keyword and vector results in a hybrid search for queries like "red running shoes".
 
 </details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is a common shortcut about vector databases, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "An HNSW index roughly doubles the memory of the raw vectors."</summary>
+
+The graph adds about `M × 2` neighbor IDs per vector at the bottom layer. Faiss gives HNSW memory as `d × 4 + M × 2 × 4` bytes per vector. With 1536 dimensions and `M = 16`, that is 6,144 bytes of vector plus 128 bytes of links, about 2% extra. The overhead only becomes large for low-dimension vectors.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "pgvector can't combine a filter with an HNSW search. It uses either the vector index or the filter's index."</summary>
+
+This is outdated. pgvector added **iterative index scans**, which keep reading the HNSW index until enough rows pass the `WHERE` clause, and pgvector 1.0 turns them on by default for HNSW. Partial indexes and partitioning per filter value are other options.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "A vector index returns the true nearest neighbors, just faster."</summary>
+
+ANN indexes are approximate. Recall below 1 means some true neighbors are missed, and you trade recall against latency and memory. For exact results, scan every vector (or every vector in a filtered subset).
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "Post-filtering is fine: if K matching items exist, you'll get K results."</summary>
+
+Post-filtering applies the filter after the ANN step returns its top candidates. With a selective filter most candidates are dropped, so you can get fewer than K results even when enough matching items exist. Filtering during the search, or pre-filtering a small subset, avoids this.
+
+</details>
+
+<details>
+<summary><strong>M5</strong> · "Always use the largest embedding the model offers. More dimensions means better results."</summary>
+
+Memory and search cost grow with dimension: 1536 float32 dimensions are about 6 KB per vector. For many applications 384, 768 or even 128 dimensions are plenty. Measure recall on your own evaluation set before paying for the biggest size.
+
+</details>
+
+### 📖 Sources
+
+- Malkov and Yashunin, [Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs](https://arxiv.org/abs/1603.09320). Covers HNSW's layers, random level assignment and logarithmic search.
+- Faiss wiki, [Guidelines to choose an index](https://github.com/facebookresearch/faiss/wiki/Guidelines-to-choose-an-index). Covers the HNSW memory formula, `M` and `efSearch`, IVF, and PQ and scalar quantization.
+- pgvector, [README](https://github.com/pgvector/pgvector). Covers HNSW and IVFFlat parameters and defaults, filtering, iterative index scans and binary quantization with re-ranking.
+- Elastic, [Filtered kNN search](https://www.elastic.co/docs/solutions/search/vector/knn/filtered-knn-search) and [Reciprocal rank fusion](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/reciprocal-rank-fusion). Covers filtering during the search vs post-filtering, and the RRF formula with its default constant of 60.
+- Spotify, [Annoy](https://github.com/spotify/annoy). Covers random-projection tree forests, read-only memory-mapped index files and the no-adds-after-build rule.
 
 ## 📚 Related Concepts
 

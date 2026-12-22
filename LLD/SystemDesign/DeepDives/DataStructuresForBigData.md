@@ -530,116 +530,204 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🔍 Bloom Filters
+### 🧱 Fundamentals
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What can a Bloom filter tell you, and what can it never tell you?</summary>
+<summary><strong>Q1 · Mid</strong> · What is a probabilistic data structure, and why would a system use one?</summary>
 
-It can say an element is **definitely not** in the set, or that it is **probably** in the set. It can never prove membership, because other elements' bits may overlap with the ones you check. It checks `k` hash positions, and a single unset bit proves absence. It also cannot remove elements in its standard form.
+It answers a question about a huge dataset **approximately**, using far less memory than an exact structure. You accept a small, known error in exchange. Pick it by the question you are asking:
+
+- "Is X in the set?" → **Bloom filter**.
+- "How often has X appeared?" → **Count-Min Sketch**.
+- "How many distinct items?" → **HyperLogLog**.
+- "What is the p95?" → **bucketed histogram**.
+
+For example, an exact set of a billion user IDs needs gigabytes, while a Redis HyperLogLog counts them in at most 12 KB with about 0.81% standard error.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · When is a Bloom filter the right choice over a plain hash set?</summary>
+<summary><strong>Q2 · Mid</strong> · How does a Bloom filter work, and what can it never tell you?</summary>
 
-Only when all three conditions hold: you need set membership queries, you are genuinely **space constrained**, and you can **tolerate false positives**. If memory is not a hard limit, use a hash table. Reaching for a Bloom filter where a hash table would do is a red flag to interviewers.
-
-</details>
-
-<details>
-<summary><strong>Q3 · Senior</strong> · How much memory does a Bloom filter need for 1 billion 4-byte elements at a 1% false positive rate?</summary>
-
-About **1GB**. A well-optimized hash table would need around 5GB for the same data, so the saving is about 80%. That is large, but not orders of magnitude, so the filter is not a small structure. The size depends on the bit count `m` and hash count `k`, which you pick for the false positive rate you can accept.
+It is a bit array plus `k` hash functions. To insert, set the `k` bits the element hashes to. To check, test those `k` bits: one unset bit proves the element is **definitely not** in the set, and all set means it is **probably** in it. It can never prove membership, because other elements' bits may overlap with the ones you check. It also cannot remove elements in its standard form.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · How would you use a Bloom filter to speed up a cache in front of an expensive operation, and what can go wrong?</summary>
-
-Check the filter first. If the item is definitely not cached, skip the cache lookup and run the expensive operation directly, which saves the cache round trip on misses. If it might be cached, check the cache as usual. Two issues: caches evict by TTL but the filter cannot remove items, so it grows less accurate over time. And with several writers, the filter can miss hits that other clients already cached.
-
-</details>
-
-<details>
-<summary><strong>Q5 · Senior</strong> · Why is a Bloom filter acceptable for web crawler deduplication?</summary>
-
-The crawler needs "have we probably seen this URL?" over a huge set of URLs, and storing every URL in a hash table is expensive. A false positive only means the crawler skips a page it has not actually visited, which is usually acceptable for a crawler. A false negative never happens, so a URL that was seen is not crawled again.
-
-</details>
-
-<details>
-<summary><strong>Q6 · Staff</strong> · Your set has frequent deletions or expirations. Does a Bloom filter still fit?</summary>
-
-Poorly. A standard Bloom filter cannot remove elements, so bits only accumulate. As more bits are set it becomes less certain, and a fully set filter says nothing useful. For sets with frequent removals prefer an exact structure, or accept the drift and plan to rebuild the filter periodically.
-
-</details>
-
-### 🔢 Count-Min Sketch
-
-<details>
-<summary><strong>Q7 · Mid</strong> · What does a Count-Min Sketch estimate, and why is the answer an upper bound?</summary>
+<summary><strong>Q3 · Mid</strong> · What does a Count-Min Sketch estimate, and why is the answer an upper bound?</summary>
 
 It estimates how many times an item appeared in a stream. Each item hashes to one counter per row, and you take the **minimum** of those counters. Other items can share a counter and inflate it, so the minimum can overestimate but never underestimate. It also cannot list which items it has seen, so you must already know what to ask about.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · Design a top-K most viewed videos feature with billions of daily views.</summary>
+<summary><strong>Q4 · Mid</strong> · You need daily unique visitors for every page on a huge site. What do you use and why?</summary>
+
+Use **HyperLogLog**, which does cardinality estimation. It hashes each visitor ID and records, in each of many buckets, the longest run of leading zeros seen. Long runs are rare, so they reveal roughly how many distinct values have passed. A hash set would grow linearly with the number of unique visitors, while HLL needs only kilobytes, for example about 1.5KB for roughly 2% error. Redis and PostgreSQL support it natively. The trade-off is that the count is approximate.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What does "p95 latency is 200 ms" mean, and why is it hard to compute exactly on a busy service?</summary>
+
+95% of requests finished in 200 ms or less, and 5% took longer. Teams watch it because an average hides the slow tail that users notice. An exact percentile needs every value kept and sorted, which is impossible at millions of requests per minute. So production systems **estimate** percentiles in fixed memory and accept a small, bounded error.
+
+</details>
+
+### 🔍 Bloom Filters
+
+<details>
+<summary><strong>Q6 · Mid</strong> · When is a Bloom filter the right choice over a plain hash set?</summary>
+
+Only when all three conditions hold: you need set membership queries, you are genuinely **space constrained**, and you can **tolerate false positives**. If memory is not a hard limit, use a hash table. Reaching for a Bloom filter where a hash table would do is a red flag to interviewers.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · How much memory does a Bloom filter need for 1 billion 4-byte elements at a 1% false positive rate?</summary>
+
+About **1.2GB**, so roughly a gigabyte. At 1% a well-sized filter needs about 9.6 bits per element, whatever the element's size. A well-optimized hash table would need around 5GB for the same data. That is a large saving, but not orders of magnitude, so the filter is not a small structure. If you insert more elements than you sized it for, the false positive rate climbs.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · How would you use a Bloom filter to speed up a cache in front of an expensive operation, and what can go wrong?</summary>
+
+Check the filter first. If the item is definitely not cached, skip the cache lookup and run the expensive operation directly, which saves the cache round trip on misses. If it might be cached, check the cache as usual. Two issues: caches evict by TTL but the filter cannot remove items, so it grows less accurate over time. And with several writers, the filter can miss hits that other clients already cached.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Why does an LSM-tree database such as Cassandra keep a Bloom filter for every SSTable?</summary>
+
+A read for one key might otherwise have to search every SSTable on disk. The Bloom filter says "definitely not here" for most files without touching the disk, so the read only opens the few SSTables that might hold the key. A false positive costs one wasted disk lookup, never a wrong answer, so the error is harmless. Bigtable, HBase and Cassandra all use Bloom filters this way.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · Why is a Bloom filter acceptable for web crawler deduplication?</summary>
+
+The crawler needs "have we probably seen this URL?" over a huge set of URLs, and storing every URL in a hash table is expensive. A false positive only means the crawler skips a page it has not actually visited, which is usually acceptable for a crawler. A false negative never happens, so a URL that was seen is not crawled again.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · Your set has frequent deletions or expirations. Does a Bloom filter still fit?</summary>
+
+A standard one fits poorly. It cannot remove elements, because clearing a bit could erase another element's bit and create a false negative, so bits only accumulate. Options:
+
+- A **counting Bloom filter** replaces each bit with a small counter you decrement on delete. It uses 3 to 4 times the space.
+- A **cuckoo filter** supports deletion with better locality.
+- Or rebuild the filter periodically, or use an exact structure if memory allows.
+
+</details>
+
+### 🔢 Count-Min Sketch
+
+<details>
+<summary><strong>Q12 · Senior</strong> · Design a top-K most viewed videos feature with billions of daily views.</summary>
 
 Keep a Count-Min Sketch and a sorted list of the top K videos. On each view of a `videoId`, increment the sketch, then read its estimated count. If the video is already in the list, or beats the smallest entry, add or update it. This gives a good approximation in far less space than a full hash table. The cost is that counts are upper bounds, so rankings near the cutoff can be slightly off.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · What do the width and depth of a Count-Min Sketch control?</summary>
+<summary><strong>Q13 · Senior</strong> · What do the width and depth of a Count-Min Sketch control?</summary>
 
-**Width** controls collision probability, so more width means fewer collisions and better accuracy. **Depth** controls confidence in the estimate, so more depth means higher confidence. Error has defined bounds based on both. Both cost memory, and the sketch still needs a non-trivial amount of it.
+**Width** controls collision probability, so more width means fewer collisions and better accuracy. **Depth** controls confidence in the estimate, so more depth means higher confidence. Formally, the overestimate stays within ε times the total stream size with probability 1 − δ, where width grows with 1/ε and depth with ln(1/δ). Because the error is relative to the whole stream, heavy hitters are counted well and rare items poorly, which is why sketches suit top-K.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · Why does Redis not use a Count-Min Sketch for LFU eviction, and what does that teach you?</summary>
+<summary><strong>Q14 · Staff</strong> · Why does Redis not use a Count-Min Sketch for LFU eviction, and what does that teach you?</summary>
 
-Redis already stores a small metadata field in every key's header, so it keeps the counter there: in LFU mode an 8-bit logarithmic frequency counter plus a 16-bit decay time, which together carry frequency and recency. That costs no extra memory, needs no extra hashing, and lets counts decay over time, which a Count-Min Sketch cannot easily do. The lesson: a sketch pays off only when you would otherwise need a separate per-item table, and it is a poor fit when other parts of the system depend on precise counts.
+Redis already stores a small metadata field in every key's header, so it keeps the counter there: in LFU mode an 8-bit logarithmic frequency counter plus a 16-bit access time in minutes, which together carry frequency and recency. That costs no extra memory, needs no extra hashing, and lets counts decay over time, which a Count-Min Sketch cannot easily do. The lesson: a sketch pays off only when you would otherwise need a separate per-item table, and it is a poor fit when other parts of the system depend on precise counts.
 
 </details>
 
 ### 👥 HyperLogLog and Quantiles
 
 <details>
-<summary><strong>Q11 · Mid</strong> · You need daily unique visitors for every page on a huge site. What do you use and why?</summary>
+<summary><strong>Q15 · Senior</strong> · When should you not use HyperLogLog?</summary>
 
-Use **HyperLogLog**, which does cardinality estimation. A hash set would grow linearly with the number of unique items. HLL needs only kilobytes, for example about 1.5KB for roughly 2% error, and Redis and PostgreSQL support it natively. The trade-off is that the count is approximate.
-
-</details>
-
-<details>
-<summary><strong>Q12 · Senior</strong> · When should you not use HyperLogLog?</summary>
-
-When you need exact counts, because it cannot give them. Also when you expect only a small number of unique items, where HLL adds overhead with no benefit and a hash set is simpler. Accuracy improves with more registers, with error scaling as `1/√m`.
+When you need exact counts, because it cannot give them. Also when you expect only a small number of unique items, where HLL adds overhead with no benefit and a hash set is simpler. Accuracy improves with more registers: the standard error is about `1.04/√m` for `m` registers.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · How could you detect scrapers hiding behind a large corporate proxy IP?</summary>
+<summary><strong>Q16 · Staff</strong> · How could you detect scrapers hiding behind a large corporate proxy IP?</summary>
 
 Request volume alone would block legitimate proxies with many users. Instead look at the share of distinct URLs per IP: real users revisit popular pages, scrapers tend to visit net-new pages. HyperLogLog estimates distinct URLs per IP without a huge hash table of every URL each IP visited. It is a signal, not proof, so combine it with other checks.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Senior</strong> · How do you track p95 latency across millions of requests without storing every value?</summary>
+<summary><strong>Q17 · Senior</strong> · How do you track p95 latency across millions of requests without storing every value?</summary>
 
 Use a **histogram of buckets**. Increment the counter for each value's range, then sum counters until you reach the target percentage. Error is bounded by bucket width. Choose **exponential** buckets for latency, since most responses are fast and coarse buckets would hide the common case. Accuracy drops at the extremes, and Prometheus histograms work this way.
 
 </details>
 
 <details>
-<summary><strong>Q15 · Staff</strong> · You count unique visitors per page on 50 servers and need global daily and weekly uniques. How do you combine them?</summary>
+<summary><strong>Q18 · Senior</strong> · Each of 20 servers reports its own p95. How do you get the p95 for the whole service?</summary>
+
+You cannot average the 20 values: percentiles do not combine that way, and a busy server's tail would count the same as an idle one's. Have every server record a **histogram with the same bucket boundaries**, add the bucket counts across servers, then compute p95 from the combined histogram. Prometheus histograms are built for this, while Prometheus summaries, which compute quantiles on each server, cannot be aggregated.
+
+</details>
+
+<details>
+<summary><strong>Q19 · Staff</strong> · You count unique visitors per page on 50 servers and need global daily and weekly uniques. How do you combine them?</summary>
 
 Keep a **HyperLogLog** per page on each server and ship the sketches, not the counts, to an aggregator. HLLs are **mergeable**: taking the register-wise maximum of two sketches gives the sketch of the union, so the merged result is as accurate as one HLL that saw every event (Redis does this with `PFMERGE`). For weekly uniques, merge the seven daily sketches. You cannot add daily unique counts, because the same visitor would be counted on every day they return. The trade-off is that you must store sketches per page per day to answer new time ranges later.
 
 </details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is a common shortcut in explanations of these structures, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "A Bloom filter can give false negatives as well as false positives."</summary>
+
+A standard Bloom filter never gives a false negative. Inserting an element sets all its bits, and bits are never cleared, so a later check always finds them. False negatives appear only if you add deletion by clearing bits, which is exactly why the standard filter forbids it.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "A Bloom filter is orders of magnitude smaller than a hash table."</summary>
+
+It depends on what you store. The filter needs about 9.6 bits per element at a 1% false positive rate, whatever the element's size. For a billion 4-byte IDs that is about 1.2GB against roughly 5GB for a hash table, a several-fold saving, not a thousand-fold one. The saving only grows large when the elements themselves are large, such as long URLs.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "Redis tracks LFU with a 16-bit pseudo-counter per key."</summary>
+
+Redis reuses the 24-bit LRU field in each object. In LFU mode it splits it into a 16-bit access time, kept in minutes so the counter can decay, and an **8-bit** logarithmic counter, a Morris counter that runs from 0 to 255.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "HyperLogLog gets less accurate as the number of distinct items grows."</summary>
+
+Its standard error is relative and depends on the number of registers, about `1.04/√m`, not on the cardinality. The same 1.5KB sketch gives about 2% error whether it has seen a million items or more than a billion. Small cardinalities need extra corrections, which implementations apply.
+
+</details>
+
+<details>
+<summary><strong>M5</strong> · "To get the fleet-wide p99, average each server's p99."</summary>
+
+Percentiles do not average. One overloaded server can hold most of the slow requests, and averaging would hide them. Merge the underlying histograms, which must share bucket boundaries, and compute the percentile from the merged counts.
+
+</details>
+
+### 📖 Sources
+
+- Wikipedia, [Bloom filter](https://en.wikipedia.org/wiki/Bloom_filter). Covers no false negatives, about 9.6 bits per element at 1%, counting and cuckoo filters for deletion, and Bloom filters in Bigtable, HBase and Cassandra.
+- Wikipedia, [Count-min sketch](https://en.wikipedia.org/wiki/Count%E2%80%93min_sketch). Covers the width and depth formulas, the εN error bound, and why the estimate never undercounts.
+- Philippe Flajolet et al., [HyperLogLog: the analysis of a near-optimal cardinality estimation algorithm](https://algo.inria.fr/flajolet/Publications/FlFuGaMe07.pdf). The original paper: standard error of about 1.04/√m, and 2% error for cardinalities beyond 10^9 in 1.5 KB.
+- Redis, [HyperLogLog](https://redis.io/docs/latest/develop/data-types/probabilistic/hyperloglogs/), [Key eviction](https://redis.io/docs/latest/develop/reference/eviction/) and the [evict.c source](https://raw.githubusercontent.com/redis/redis/unstable/src/evict.c). Covers the 12 KB and 0.81% Redis HLL, `PFMERGE`, the Morris counter behind LFU eviction, and its 16-bit plus 8-bit layout.
+- Prometheus, [Histograms and summaries](https://prometheus.io/docs/practices/histograms/). Covers bucketed histograms, why summaries' quantiles cannot be aggregated, and quantile estimation error.
 
 ## 📚 Related Concepts
 

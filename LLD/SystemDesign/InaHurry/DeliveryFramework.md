@@ -227,7 +227,7 @@ So for example, one of our non-functional requirements for Twitter was that our 
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### ⏱️ Running the Interview
+### 🧱 Fundamentals: What Each Stage Is For
 
 <details>
 <summary><strong>Q1 · Mid</strong> · Walk me through the delivery framework and the time you give each step.</summary>
@@ -237,37 +237,82 @@ The steps are **Requirements (~5 min)**, **Core Entities (~2 min)**, **API or Sy
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Why list only a few core entities up front instead of drawing the full data model?</summary>
+<summary><strong>Q2 · Mid</strong> · What is the difference between a functional and a non-functional requirement? Give one of each for Twitter.</summary>
+
+A **functional requirement** says what users can do, treating the system as a black box: "users should be able to post tweets". It describes what to build, not how and not at what scale. A **non-functional requirement** says how well the system must do it: "render feeds in under 200ms" or "prioritize availability over consistency". Functional requirements drive the API and the high level design. Non-functional requirements drive the deep dives, because they are where the simple design falls short.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Why list only a few core entities up front instead of drawing the full data model?</summary>
 
 Because **you don't know what you don't know**. New entities and relationships appear as you design. Start with a short bulleted list (for Twitter: User, Tweet, Follow), explain it is a first draft, and extend it. Once the high level design shows what state each request changes, add only the fields that matter next to the database. Do not write every column, since your interviewer knows a User table has a name, email, and password hash.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · The interviewer asks for 'low latency'. How do you turn that into a good non-functional requirement?</summary>
+<summary><strong>Q4 · Mid</strong> · How does each stage feed the next?</summary>
+
+Each stage's output is the next stage's input:
+
+- **Requirements** decide what must work.
+- **Core entities** are the nouns those requirements need (User, Tweet, Follow).
+- **The API** turns each functional requirement into an endpoint, using the entities as resources (`POST /v1/tweets`).
+- **The high level design** is built one endpoint at a time until every endpoint works.
+- **Deep dives** take each non-functional requirement the design does not yet meet.
+
+If a box on your diagram serves no endpoint, or an endpoint serves no requirement, something is off.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What belongs in the high level design, and what waits for the deep dives?</summary>
+
+The high level design is the **simplest set of components that makes every API endpoint work**, so it satisfies the functional requirements. Talk through what state each request changes. Deep dives **harden** that design: meet the non-functional requirements, handle edge cases, remove bottlenecks, and answer the interviewer's probes. For Twitter, the high level design can build the feed by reading follows and tweets at request time. Whether to precompute feeds (fanout-on-write) is a deep dive, driven by the feed latency requirement.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · When do you include the optional data flow step, and when do you skip it?</summary>
+
+Include it for **data-processing systems** where the work is a long sequence of steps on an input. A web crawler is the example: fetch seed URLs, parse HTML, extract URLs, store data, repeat. A short numbered list is enough, and it shapes the high level design. Skip it for request-response products such as Twitter or a booking site, where the API already describes what happens.
+
+</details>
+
+### ⏱️ Running the Interview
+
+<details>
+<summary><strong>Q7 · Mid</strong> · The interviewer asks for 'low latency'. How do you turn that into a good non-functional requirement?</summary>
 
 **Quantify it and point it at the part that matters.** 'The system should be low latency' is nearly meaningless because almost every system should be. 'Low latency search, under 500ms' names the critical path and gives a target. For Twitter, a good one is rendering feeds in under 200ms. Pick the top 3-5 from the checklist (CAP, environment, scalability, latency, durability, security, fault tolerance, compliance) that fit the system.
 
 </details>
 
-### 🧱 Estimation, Entities and API
+<details>
+<summary><strong>Q8 · Senior</strong> · You are asked to "design Twitter", which has hundreds of features. How do you scope it in five minutes?</summary>
+
+Ask targeted questions as you would ask a product manager ("does it need search?", "do we support DMs?"), then propose a **prioritized list of about three core features**: post tweets, follow users, see a feed. Say out loud what you are leaving out, and confirm it with the interviewer, so nobody expects it later. A long list hurts, because the rest of the interview is spent building what you listed. Many interviewers score your ability to focus on what matters.
+
+</details>
+
+### 📐 Estimation, Entities and API
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Should you do capacity estimation at the start of the interview?</summary>
+<summary><strong>Q9 · Senior</strong> · Should you do capacity estimation at the start of the interview?</summary>
 
 Usually not. Calculating storage, DAU, and QPS only to conclude 'ok, so it's a lot' shows nothing beyond arithmetic. Tell the interviewer you will **do the math when it affects a decision**. For a TopK trending-topics system, estimate the number of topics, because that decides whether one min-heap instance works or you must shard it across instances. If asked how many servers you need, walk through the math aloud rather than reciting numbers.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · While drawing the high level design you notice you will need a cache and a queue. What do you do?</summary>
+<summary><strong>Q10 · Senior</strong> · While drawing the high level design you notice you will need a cache and a queue. What do you do?</summary>
 
 **Make a quick verbal call-out, jot a note, and move on.** Starting with a simple design that meets the core functional requirements keeps you from never reaching a complete solution, which is a common failure. Then address the non-functional requirements in deep dives, where the cache and queue get their proper treatment. Build the design one API endpoint at a time and talk through what state changes with each request.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Sketch the API for a Twitter-like system. What do you get wrong if you are careless?</summary>
+<summary><strong>Q11 · Senior</strong> · Sketch the API for a Twitter-like system. What do you get wrong if you are careless?</summary>
 
 Default to **REST** with plural noun resources from your entities: `POST /v1/tweets`, `GET /v1/tweets/{tweetId}`, `POST /v1/follows`, `GET /v1/feed`. The careless mistake is taking the current user's ID from the request body or path. Derive it from the **authentication token in the header** and never trust sensitive IDs from user input. Choose GraphQL only for diverse clients with varied data needs, and RPC such as gRPC for performance-critical internal calls. Design the core API before WebSockets or SSE.
 
@@ -276,25 +321,44 @@ Default to **REST** with plural noun resources from your entities: `POST /v1/twe
 ### 🔬 Deep Dives and Leadership
 
 <details>
-<summary><strong>Q7 · Staff</strong> · Your simple Twitter design is on the board. What do you choose to deep dive on, and why?</summary>
+<summary><strong>Q12 · Staff</strong> · Your simple Twitter design is on the board. What do you choose to deep dive on, and why?</summary>
 
 Pick the non-functional requirements the design does not meet yet. Scaling to over 100M DAU leads to horizontal scaling, caches, and database sharding. Feed latency (feeds under 200ms) is the most interesting problem for Twitter, and it leads to **fanout-on-read versus fanout-on-write** and the use of caches. Fanout-on-write precomputes feeds so reads are cheap, but one post from an account with millions of followers becomes millions of writes, which is why designs often fan out on read for those accounts. The high level design is woefully inefficient at fetching feeds, so leading with that shows you can find bottlenecks yourself, as long as you update the diagram as you go.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Staff</strong> · How does your behavior in deep dives change with seniority, and what is the trap?</summary>
+<summary><strong>Q13 · Staff</strong> · How does your behavior in deep dives change with seniority, and what is the trap?</summary>
 
-Junior candidates can expect the interviewer to point out weaknesses. Senior candidates are expected to **identify the issues and lead the discussion**. The trap is talking over the interviewer. They often have specific signals to collect, and leaving no room to probe hurts the communication and collaboration score. Be proactive but pause, invite questions, and respond to probes by improving the design.
+At mid-level and below, the interviewer usually drives and points out weaknesses, so follow where they take you. Senior candidates are expected to **identify the issues and lead the discussion**. The trap is talking over the interviewer. They often have specific signals to collect, and leaving no room to probe hurts the communication and collaboration score. Be proactive but pause, invite questions, and respond to probes by improving the design.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · You get a banking system and a social network. How do their non-functional requirements differ, and how do you say so?</summary>
+<summary><strong>Q14 · Staff</strong> · You get a banking system and a social network. How do their non-functional requirements differ, and how do you say so?</summary>
 
 Walk the checklist. **Durability** is the sharpest contrast: a social network can tolerate some data loss, a banking system cannot. On **CAP**, partition tolerance is a given, so the real choice is consistency versus availability: the social network can prioritize availability, while balances need strong consistency. Banking adds security and compliance, and a social network adds scale, such as 100M+ DAU and bursty traffic. State each as a quantified, system-specific requirement and keep to the top 3-5.
 
 </details>
+
+<details>
+<summary><strong>Q15 · Senior</strong> · Halfway through, the interviewer changes a requirement, for example "now users can edit tweets". How do you respond?</summary>
+
+Treat it as a test of how you adapt, not as a sign you were wrong. Restate the new requirement and its effect: a new endpoint, a new field or entity, and maybe a consistency question (do caches and precomputed feeds show the edit?). Then **trace it through the design** you already have and change only the parts it touches. Name the trade-off of the change instead of defending the old design. Keep the diagram current so the interviewer can see the system still works end to end.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Staff</strong> · You are 35 minutes in and the high level design is still incomplete. How do you recover?</summary>
+
+**Close the loop first.** Get one simple path working for every core endpoint, even if the storage is naive, so you have a complete system on the board. Then name the two or three deep dives you would do, tied to the non-functional requirements, and ask the interviewer which one they want. A complete simple design with one good deep dive beats a detailed design that never handles a core requirement. Running out of time on a half-built system is the failure the framework exists to prevent.
+
+</details>
+
+### 📖 Sources
+
+- interviewing.io, [A Senior Engineer's Guide to the System Design Interview](https://interviewing.io/guides/system-design-interview) and [Part 3: a 3-step framework](https://interviewing.io/guides/system-design-interview/part-three). Cover functional requirements as "what, not how", non-functional requirements as quality attributes, who drives the interview at each level, and interviewers changing the requirements mid-session.
+- Donne Martin, [The System Design Primer](https://github.com/donnemartin/system-design-primer). Its "How to approach a system design interview question" section lays out the same arc: clarify use cases and constraints, sketch a high level design, design core components, then find and address bottlenecks.
 
 ## 📚 Related Concepts
 

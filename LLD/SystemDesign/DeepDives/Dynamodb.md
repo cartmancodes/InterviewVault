@@ -426,111 +426,202 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧱 Data Modeling and Indexes
+### 🧱 Fundamentals
 
 <details>
-<summary><strong>Q1 · Mid</strong> · How do you choose a partition key and sort key? Use a group chat as the example.</summary>
+<summary><strong>Q1 · Mid</strong> · What is DynamoDB, and what problem does it solve?</summary>
 
-Choose the partition key from your most common query while spreading data evenly across partitions. Add a sort key when you need ordering or range queries within a partition. For chat, use `chat_id` as the partition key and `message_id` as the sort key, so one query returns a chat's messages in order. Prefer a monotonically increasing ID over a timestamp, because timestamps are not unique when two messages arrive in the same millisecond.
+DynamoDB is AWS's fully managed **key-value and document** database. Its goal is **predictable** single-digit millisecond latency at any scale: AWS handles servers, replication, partitioning and patching. The price is query flexibility. You look items up by key, so you design tables around known access patterns instead of writing ad hoc SQL. A shopping cart keyed by `user_id` or a chat history keyed by `chat_id` is a typical fit.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What is the difference between <code>Query</code> and <code>Scan</code>, and why does it matter?</summary>
+<summary><strong>Q2 · Mid</strong> · How do you choose a partition key and sort key? Use a group chat as the example.</summary>
+
+Choose the partition key from your most common query while spreading data evenly across partitions. DynamoDB hashes the partition key to pick the partition. Add a sort key when you need ordering or range queries within a partition. For chat, use `chat_id` as the partition key and `message_id` as the sort key, so one query returns a chat's messages in order. Prefer a monotonically increasing ID over a timestamp, because timestamps are not unique when two messages arrive in the same millisecond.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is the difference between <code>Query</code> and <code>Scan</code>, and why does it matter?</summary>
 
 `Query` reads items by primary key or index key and only touches matching items, including sort-key ranges. `Scan` reads every item in the table or index. Scans are inefficient at scale and should be avoided, which is why you model keys so that the access patterns become queries.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · You also need to show a user all messages they sent across every chat. How do you support that?</summary>
+<summary><strong>Q4 · Mid</strong> · Is DynamoDB strongly or eventually consistent?</summary>
 
-Add a **Global Secondary Index** with `user_id` as its partition key, so queries by user hit their own index. A GSI has its own partitions and replicas, with separate capacity. The trade-offs are extra storage and write cost, and that GSI updates are asynchronous, so GSI reads are eventually consistent only.
+It is your choice per request. Reads are eventually consistent by default. Set `ConsistentRead=true` on `GetItem`, `Query` or `Scan` for a strongly consistent read. It is not a table-level setting, and strong reads are available only on tables and LSIs, not on GSIs or streams.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · GSI or LSI: how do you decide?</summary>
+<summary><strong>Q5 · Mid</strong> · What are RCUs and WCUs? How many does it take to read a 20 KB item, and to write a 3 KB one?</summary>
+
+They are DynamoDB's units of throughput. One **RCU** is one strongly consistent read per second of up to 4 KB, or two eventually consistent reads. One **WCU** is one write per second of up to 1 KB. Sizes round up, so a strongly consistent read of a 20 KB item costs 5 RCUs (half that if eventually consistent), and writing a 3 KB item costs 3 WCUs. This is why item size matters: big items cost more on every access.
+
+</details>
+
+### 🗂️ Data Modeling and Indexes
+
+<details>
+<summary><strong>Q6 · Senior</strong> · You also need to show a user all messages they sent across every chat. How do you support that?</summary>
+
+Add a **Global Secondary Index** with `user_id` as its partition key, so queries by user hit their own index. A GSI has its own partitions and replicas, with separate capacity. The trade-offs are extra storage and write cost, and that GSI updates are asynchronous, so GSI reads are eventually consistent only. In provisioned mode, a GSI without enough write capacity throttles writes to the base table, so give it at least the table's write capacity.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · GSI or LSI: how do you decide?</summary>
 
 An **LSI** shares the base table's partition key but uses a different sort key. It is stored on the same partitions, updated synchronously, shares the table's capacity and supports strongly consistent reads. But it must be defined at table creation, cannot be removed without deleting the table, and is limited to 10 GB per partition key. A **GSI** can be added or removed any time and has its own capacity, but is eventually consistent only. Reach for a GSI for non-key attribute lookups. If you rely on many indexes, consider whether a relational database fits better.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Users upload 5 MB documents with some metadata. How do you store them?</summary>
+
+Not in the item. An item can be at most **400 KB**. Put the document in **S3** and store its key plus the metadata in DynamoDB. This also keeps reads cheap, because every read of an item is charged on the item's full size. The cost is that the item and the object can disagree, so write the object first and the item last.
 
 </details>
 
 ### ⚖️ Consistency and Replication
 
 <details>
-<summary><strong>Q5 · Mid</strong> · Is DynamoDB strongly or eventually consistent?</summary>
-
-It is your choice per request. Reads are eventually consistent by default. Set `ConsistentRead=true` on `GetItem`, `Query` or `Scan` for a strongly consistent read. It is not a table-level setting, and strong reads are not available on GSIs.
-
-</details>
-
-<details>
-<summary><strong>Q6 · Senior</strong> · What happens under the hood for a strong read compared with an eventually consistent read, and what does it cost?</summary>
+<summary><strong>Q9 · Senior</strong> · What happens under the hood for a strong read compared with an eventually consistent read, and what does it cost?</summary>
 
 Each partition has a leader and two followers across three Availability Zones. All writes go through the leader, which acknowledges once 2 of 3 replicas persist the log record. A strong read goes to the leader, so it sees every prior write. An eventually consistent read can go to any replica, and a follower may lag. Strong reads cost twice the read capacity (1 RCU per 4KB instead of 0.5) and may have slightly higher latency.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Does DynamoDB support transactions, and how should that change your answer to "NoSQL cannot do transactions"?</summary>
+<summary><strong>Q10 · Senior</strong> · Does DynamoDB support transactions, and how should that change your answer to "NoSQL cannot do transactions"?</summary>
 
-Yes. `TransactWriteItems` and `TransactGetItems` give serializable isolation across up to 100 items, including across tables. So it is no longer true that NoSQL means no transactions. The limit remains that DynamoDB lacks the flexible querying of SQL, such as joins and ad hoc aggregations.
+Yes. `TransactWriteItems` groups up to 100 actions into one all-or-nothing operation across tables in the same account and Region, and `TransactGetItems` reads up to 100 items atomically. Transactions are serializable with respect to other single-item reads and writes. Pass a `ClientRequestToken` so a retried transaction is not applied twice. So it is no longer true that NoSQL means no transactions. The limit remains that DynamoDB lacks the flexible querying of SQL, such as joins and ad hoc aggregations.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Staff</strong> · One availability zone or node holding a partition replica fails. What happens to writes and reads?</summary>
+<summary><strong>Q11 · Senior</strong> · Two users try to book the last seat at the same moment. How do you stop both from succeeding?</summary>
 
-No acknowledged data is lost, because every write was persisted on 2 of 3 replicas. If a follower fails, writes continue on the leader and the other follower. If the leader fails, the replication group (Multi-Paxos) elects a new leader. Writes and strongly consistent reads for that partition pause briefly during the election, while eventually consistent reads keep being served by the remaining replicas. For global resilience across regions, enable Global Tables. The replica placement across three AZs is managed by AWS and is not user-configurable.
+Use a **conditional write**. The update succeeds only if a condition holds when it is applied, for example `seats_left > 0`, or `attribute_not_exists(booking_id)` for "create only if new". The loser gets a `ConditionalCheckFailedException` instead of silently overwriting. For general **optimistic locking**, store a `version` attribute and update only where `version` still equals the value you read. If the booking must also update another item, wrap both in a transaction.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · One availability zone or node holding a partition replica fails. What happens to writes and reads?</summary>
+
+No acknowledged data is lost, because every write was persisted on 2 of 3 replicas. If a follower fails, writes continue on the leader and the other follower. If the leader fails, the replication group (Multi-Paxos) elects a new leader. The new leader serves no writes or strongly consistent reads until the old leader's lease expires, so those pause briefly, while eventually consistent reads keep being served by the remaining replicas. For global resilience across regions, enable Global Tables. The replica placement across three AZs is managed by AWS and is not user-configurable.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · You use Global Tables so users in two regions can both write. What consistency do you get?</summary>
+
+By default, **multi-Region eventual consistency** (MREC). Each region accepts writes locally and replicates them to the others, typically within a second. Concurrent writes to the same item in two regions are resolved by **last writer wins**, so one update is silently lost. If that is unacceptable, either route each item's writes to one home region, or create the table with **multi-Region strong consistency** (MRSC), which replicates synchronously to another region before the write returns, so every write waits on a second region. The mode is chosen at creation and cannot be changed.
 
 </details>
 
 ### 💰 Capacity, Cost and Caching
 
 <details>
-<summary><strong>Q9 · Senior</strong> · Estimate the partitions needed to store 10 million video views per second.</summary>
+<summary><strong>Q14 · Senior</strong> · Estimate the partitions needed to store 10 million video views per second.</summary>
 
 Each write consumes at least 1 WCU, since sizes round up to 1KB. A partition supports 1,000 WCU, so about 1,000 writes per second. 10,000,000 per second needs roughly **10,000 partitions**. At a provisioned price of about $0.00065 per WCU-hour, 10,000,000 WCU for 24 hours is about $156,000 per day. That shows why very high write volumes can make DynamoDB expensive. The fix is to **aggregate** before writing, for example count views in a stream processor and write one total per video every few seconds. `BatchWriteItem` alone does not help, since each item in a batch still consumes its own WCU.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Mid</strong> · On-demand or provisioned capacity?</summary>
+<summary><strong>Q15 · Senior</strong> · A celebrity's partition key gets far more traffic than any other and requests start throttling. What do you do?</summary>
 
-On-demand charges per request and suits unpredictable workloads. Provisioned requires you to set read and write capacity units, billed hourly, and is cheaper for predictable workloads but can leave capacity unused in quiet periods.
-
-</details>
-
-<details>
-<summary><strong>Q11 · Senior</strong> · When would you add DAX, and what are its caveats?</summary>
-
-Add DAX when you need microsecond reads for a read-heavy workload without introducing Redis or Memcached. It is a read-through and write-through cache with two separate caches. The **item cache** serves `GetItem` and `BatchGetItem`, and writes sent through DAX update it. The **query cache** stores `Query` and `Scan` result sets keyed by their parameters, and writes do not update it: those entries simply age out on their TTL. So after a cached `Query`, even a `PutItem` sent through DAX can leave that same query returning the old result until the entry expires. Other caveats: you must use the DAX client SDK, strongly consistent reads bypass DAX and go straight to DynamoDB, and writes made directly to DynamoDB leave both caches stale until TTL or eviction. For read-after-write on a query, issue a strongly consistent `Query` against DynamoDB or keep the query-cache TTL short.
+Each partition serves at most 3,000 RCUs and 1,000 WCUs. **Adaptive capacity** shifts throughput to a hot partition and can even isolate one hot item on its own partition, but it cannot lift a single key past that per-partition maximum. For hot **reads**, put a cache such as DAX in front. For hot **writes**, use **write sharding**: append a suffix such as `celeb_42#0` to `celeb_42#9` to spread one logical key over several partitions, and read all shards to reassemble. The cost is that every read of that key now fans out.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · You need to keep an Elasticsearch index in sync with a DynamoDB table. How?</summary>
+<summary><strong>Q16 · Mid</strong> · On-demand or provisioned capacity?</summary>
 
-Use **DynamoDB Streams**, which captures inserts, updates and deletes as stream records. A consumer such as a Lambda function applies each change to the search index. Streams give change data capture without dual writes from the application, though the search index is only eventually consistent with the table.
+On-demand charges per request and suits unpredictable or spiky workloads, with nothing to plan. Provisioned requires you to set read and write capacity units, billed hourly, and is cheaper for steady, predictable workloads but can leave capacity unused in quiet periods. At very high, steady volume, on-demand costs noticeably more for the same traffic.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Senior</strong> · When would you add DAX, and what are its caveats?</summary>
+
+Add DAX when you need microsecond reads for a read-heavy workload without introducing Redis or Memcached. It is a read-through and write-through cache with two separate caches. The **item cache** serves `GetItem` and `BatchGetItem`, and writes sent through DAX update it. The **query cache** stores `Query` and `Scan` result sets keyed by their parameters, and writes do not update it: those entries simply age out on their TTL. So after a cached `Query`, even a `PutItem` sent through DAX can leave that same query returning the old result until the entry expires. Other caveats: you must use the DAX client SDK, strongly consistent reads bypass DAX and go straight to DynamoDB, and writes made directly to DynamoDB leave both caches stale until TTL or eviction.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Staff</strong> · You need to keep an Elasticsearch index in sync with a DynamoDB table. How?</summary>
+
+Use **DynamoDB Streams**, which captures inserts, updates and deletes as stream records. Each change appears exactly once, in order per item, and records are kept for 24 hours. A consumer such as a Lambda function applies each change to the search index. Streams give change data capture without dual writes from the application, though the search index is only eventually consistent with the table, and a consumer that falls more than 24 hours behind loses changes.
 
 </details>
 
 ### 🎤 Design Judgment
 
 <details>
-<summary><strong>Q13 · Staff</strong> · When would you not choose DynamoDB?</summary>
+<summary><strong>Q19 · Staff</strong> · When would you not choose DynamoDB?</summary>
 
 Four cases: cost at very high write volumes, complex queries that need joins or ad hoc aggregations, heavy reliance on GSIs and LSIs (a relational database may fit better), and when the interviewer wants to avoid AWS vendor lock-in. In that case consider an open-source option such as Cassandra. Always ask the interviewer whether DynamoDB is allowed.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Mid</strong> · A teammate says <code>ProjectionExpression</code> lets you read just a few attributes cheaply. Is that right?</summary>
+<summary><strong>Q20 · Mid</strong> · A teammate says <code>ProjectionExpression</code> lets you read just a few attributes cheaply. Is that right?</summary>
 
 Only for network bandwidth. DynamoDB still reads the full item from storage, and you are charged RCUs based on the item's total size. Unlike SQL column selection, it does not reduce read cost. For large items, split the data so you do not read more than necessary.
 
 </details>
+
+### 🪤 Spot the Mistake
+
+Each claim below appears in popular DynamoDB explainers, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "DynamoDB is the leaderless Dynamo system from Amazon's 2007 paper."</summary>
+
+They are different systems. The 2007 Dynamo used a peer-to-peer hash ring with no single leader. DynamoDB gives each partition a replication group with one **leader** chosen by Multi-Paxos, and a central partition metadata service maps keys to storage nodes. It kept Dynamo's incremental scaling and predictable performance, not its leaderless design.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "DynamoDB is eventually consistent, so it cannot be used where you need strong consistency."</summary>
+
+Eventual consistency is only the default for reads. You can request strongly consistent reads per call on tables and LSIs, use conditional writes and transactions, and even choose multi-Region strong consistency for Global Tables. Only GSIs and streams are eventually consistent without an option.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "<code>BatchWriteItem</code> writes all its items atomically."</summary>
+
+A batch is a wrapper around separate writes. Some can succeed while others fail, and the failed ones come back as unprocessed items for you to retry. For all-or-nothing behaviour use `TransactWriteItems`.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "DynamoDB scales automatically, so a single hot key can never be throttled."</summary>
+
+Every partition is capped at 3,000 RCUs and 1,000 WCUs. Adaptive capacity can move a hot item onto a partition of its own, but one key still cannot exceed that cap. Design keys for even traffic, or shard hot keys.
+
+</details>
+
+<details>
+<summary><strong>M5</strong> · "Each partition has three replicas, so losing one never interrupts writes."</summary>
+
+Losing a follower doesn't, because the leader and the other follower still form a quorum. Losing the **leader** does, briefly: a new leader is elected and serves no writes or strongly consistent reads until the old leader's lease expires. No acknowledged write is lost.
+
+</details>
+
+### 📖 Sources
+
+- Mostafa Elhemali et al. (USENIX ATC 2022), [Amazon DynamoDB: A Scalable, Predictably Performant, and Fully Managed NoSQL Database Service](https://www.usenix.org/system/files/atc22-elhemali.pdf). The paper on DynamoDB's internals: Multi-Paxos replication groups, leader leases, and how it differs from the original Dynamo.
+- Amazon Web Services, [DynamoDB read consistency](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html) and [Global tables](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GlobalTables.html). Covers per-request strong reads, GSIs and streams being eventual only, MREC vs MRSC, and last-writer-wins.
+- Amazon Web Services, [Partition key design](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html) and [Burst and adaptive capacity](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/burst-adaptive-capacity.html). Covers RCU and WCU sizing, the 3,000 RCU and 1,000 WCU partition maximum, and hot-item isolation.
+- Amazon Web Services, [Transactions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html) and [Working with items](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithItems.html). Covers 100-action transactions, idempotency tokens, conditional writes, the 400 KB item limit, and non-atomic batches.
+- Amazon Web Services, [Global secondary indexes](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.html), [DAX consistency](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.consistency.html) and [Streams](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html). Covers asynchronous GSI updates and write throttling, the item and query caches, and 24-hour ordered stream records.
 
 ## 📚 Related Concepts
 

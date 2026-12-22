@@ -484,31 +484,61 @@ Unlike most systems where a dropped message is an acceptable tradeoff for throug
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 📐 Requirements and Scale
+### 🧱 Fundamentals
 
 <details>
-<summary><strong>Q1 · Mid</strong> · Estimate the load for an ad click aggregator and say what it implies for the design.</summary>
+<summary><strong>Q1 · Mid</strong> · A click happens at 12:00:58 and reaches Flink at 12:01:03. Which minute does it count in, and how does Flink know the 12:00 minute is finished?</summary>
 
-Size it at about **10K clicks/sec at peak and roughly 100M clicks/day**. The day average is about 1.2K/sec, so peak is close to 9x the average. That makes it a write-heavy firehose, so clicks cannot go straight into an OLTP database. They go to a durable stream first. The read side is small by comparison: advertisers refreshing dashboards.
+It counts in **12:00**, because the window is keyed by **event time**, the timestamp on the click, not by when Flink saw it. Flink can never be sure no more 12:00 clicks are coming, so it uses a **watermark**: a marker in the stream declaring that event time has reached t and no older events should still arrive. When the watermark passes 12:01:00, the 12:00 window fires and its row is written. How far the watermark trails the newest events is a choice: a short lag gives fresh results but more late events, a long lag the reverse. By default Flink drops events that arrive behind the watermark, so late data needs allowed lateness or a side output.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What does the click endpoint do, and when is it allowed to return the 302?</summary>
+<summary><strong>Q2 · Mid</strong> · Why is "set the count for ad 123 at 12:00 to 42" safe to repeat, while "add 42 to the count" is not?</summary>
+
+The first is **idempotent**: applying it once or five times leaves the same value, 42. The second changes the result each time it runs, so a retried or replayed write turns 42 into 84. Stream pipelines deliver **at least once**: after a crash Flink rewinds to its last checkpoint and re-emits results it may already have written. So the sink writes absolute values with an upsert keyed by `(ad_id, minute_bucket)`, and a replay rewrites the same row. An increment is safe only if it carries an ID the store can dedup on, which is how Uber's ad pipeline uses a record UUID per aggregate.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Why can an OLAP store return a week of per-minute click counts for one ad in well under a second?</summary>
+
+Two things together. The data is **pre-aggregated**: Flink has already reduced the raw clicks to one row per ad per minute, so a week is 10,080 rows for that ad (7 × 1,440). And the store is **columnar**: each column is stored separately, so the query reads only `ad_id`, `minute_bucket` and `click_count`, and columns of similar values compress well. A row store like Postgres reads whole rows, which is why aggregating raw clicks there is slow. The trade-off is that columnar stores make whole-row writes and updates more expensive, which is fine when the writer is one stream job emitting summary rows.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is a HyperLogLog, and why keep one per ad per minute instead of a set of user IDs?</summary>
+
+A **HyperLogLog** (HLL) is a probabilistic sketch that estimates how many distinct items it has seen, in fixed memory. Redis's version uses at most 12 KB with a standard error of 0.81%, whether it has seen a hundred users or a hundred million. A set of user IDs grows with every distinct user, which across millions of ads and a window per minute would blow up state. HLLs also **merge**: combining 60 minute sketches estimates the hour's unique users, which adding minute counts cannot do, because one user active in several minutes would be counted several times. The cost is an approximate count, fine for a dashboard.
+
+</details>
+
+### 📐 Requirements and Scale
+
+<details>
+<summary><strong>Q5 · Mid</strong> · Estimate the load for an ad click aggregator and say what it implies for the design.</summary>
+
+Size it at about **10K clicks/sec at peak and roughly 100M clicks/day**. The day average is about 1.2K/sec, so peak is close to 9x the average. Writing each click synchronously into an OLTP primary that also serves dashboard aggregations would make ingest and queries fight over one database. So clicks go to a durable stream first and are aggregated off the write path. The read side is small by comparison: advertisers refreshing dashboards.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · What does the click endpoint do, and when is it allowed to return the 302?</summary>
 
 It verifies the signed impression ID, drops duplicates, publishes the click to Kafka, then returns a **302 redirect** to the advertiser. The redirect is sent only after the event is durably written to Kafka. If Kafka is unavailable, the service writes to a local WAL and retries instead of acknowledging a click it has not persisted. A dropped click is lost revenue, so durability wins over a slightly faster redirect.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Why not just <code>INSERT</code> every click into Postgres and run <code>GROUP BY</code> for the dashboard?</summary>
+<summary><strong>Q7 · Mid</strong> · Why not just <code>INSERT</code> every click into Postgres and run <code>GROUP BY</code> for the dashboard?</summary>
 
-That is the right Stage 1 design for 0 to 100 clicks/sec. It breaks because every click is a durable WAL write and the aggregation queries scan the hot tail of the same table. Reads and writes fight over one disk, and the primary starts to lag at a few hundred writes/sec. The fix is a buffer in front (queue plus batch inserts), then a stream processor writing pre-aggregated rows into an **OLAP store**.
+That is the right Stage 1 design for 0 to 100 clicks/sec. It breaks as volume grows because every click is a synchronous durable write, and the aggregation queries scan the hot tail of the same table. Reads and writes fight over one primary. The fix is a buffer in front (queue plus batch inserts), then a stream processor writing pre-aggregated rows into an **OLAP store**.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Mid</strong> · Why issue a signed impression ID at render time instead of dedup by user ID?</summary>
+<summary><strong>Q8 · Mid</strong> · Why issue a signed impression ID at render time instead of dedup by user ID?</summary>
 
 Every render gets a fresh **impression ID**, signed with an HMAC secret and embedded in the click URL. It is the natural dedup key, so retries and replays are caught without relying on user identity. The HMAC check also rejects fabricated click URLs before they touch Redis or Kafka. A user ID alone would wrongly merge legitimate clicks on different impressions.
 
@@ -517,28 +547,28 @@ Every render gets a fresh **impression ID**, signed with an HMAC secret and embe
 ### 🔁 Correctness: Duplicates and Retries
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Can you build exactly-once click counting? What do you build instead?</summary>
+<summary><strong>Q9 · Senior</strong> · Can you build exactly-once click counting? What do you build instead?</summary>
 
-True exactly-once across a broker and a downstream store needs a two-phase commit between them, which adds latency and couples the two systems. Most production systems build **effectively-once**: at-least-once delivery plus idempotent processing. Kafka offsets are committed after processing, so a crash causes redelivery. The OLAP sink does an **upsert** keyed on `(ad_id, minute_bucket)`, so a replayed window overwrites instead of adding. Flink advances the offset only after the sink confirms.
+True exactly-once across a broker and a downstream store needs both to commit together, a two-phase commit, which ties output latency to the commit cycle and couples the systems. Most production designs build **effectively-once**: at-least-once delivery plus idempotent writes. Flink stores the Kafka offsets in its checkpoint, so after a crash it rewinds to the last checkpoint and re-emits any results written since. The OLAP sink does an **upsert** keyed on `(ad_id, minute_bucket)`, so a re-emitted window overwrites instead of adding. Flink can run the two-phase commit itself with a transactional Kafka sink, as Uber's ad pipeline does, at the price of results appearing only at each checkpoint.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Walk me through the three dedup layers and what each one protects against.</summary>
+<summary><strong>Q10 · Senior</strong> · Walk me through the three dedup layers and what each one protects against.</summary>
 
 First, **HMAC verification** at the edge rejects fabricated clicks. Second, Redis `SET NX` on the impression ID with a 24-hour TTL drops retries, reloads and CDN replays, because the first write wins. Third, the **idempotent upsert** in the OLAP sink absorbs anything that slips through, such as a Flink replay from a checkpoint. Each layer covers a different failure mode, so no single one has to be perfect.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Why is the Redis dedup window only 24 hours, and what do you give up?</summary>
+<summary><strong>Q11 · Senior</strong> · Why is the Redis dedup window only 24 hours, and what do you give up?</summary>
 
 Keeping every impression ID forever means unbounded storage. Keys are written only when a click arrives, so 24 hours is about 100M keys. At roughly 20 bytes of key data that is about **2 GB** raw (Redis per-key overhead makes it several times larger), which still fits on one shard or a small cluster. Network retries happen within seconds, so 24 hours covers nearly all of them. The cost is that a duplicate arriving more than 24 hours later could be double counted. Accept that as an explicit SLA: dedup is guaranteed within 24 hours.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Staff</strong> · In the sequence, Redis <code>SET NX</code> happens before the Kafka write. What goes wrong if the Kafka write then fails?</summary>
+<summary><strong>Q12 · Staff</strong> · In the sequence, Redis <code>SET NX</code> happens before the Kafka write. What goes wrong if the Kafka write then fails?</summary>
 
 The key is already set, so if the system relied on the client retrying, that retry would look like a duplicate and the click would be lost. Avoid this by having the click service itself write to a local WAL and retry the Kafka publish, so the retry does not go back through the dedup check. An alternative is to delete the key when the publish fails. A crash between the two steps can still strand the key, so some designs publish first and treat Redis only as a fast filter, with the exact dedup done downstream by impression ID. The rule is that the dedup marker must never outlive a failed durable write.
 
@@ -547,55 +577,70 @@ The key is already set, so if the system relied on the client retrying, that ret
 ### ⏱️ Streaming: Windows, Late Data and Hot Keys
 
 <details>
-<summary><strong>Q9 · Senior</strong> · A mobile user clicks offline and the event arrives 10 minutes late. What happens to it?</summary>
+<summary><strong>Q13 · Senior</strong> · A mobile user clicks offline and the event arrives 10 minutes late. What happens to it?</summary>
 
 Flink watermarks track event time and the window has an **allowed lateness** (for example 30 minutes). A late event inside that tolerance is assigned to its correct window and triggers an update to the OLAP sink. Events beyond it go to a **late-events side output topic** instead of being dropped. The nightly Spark job reads that topic with the S3 lake, so even very late clicks land in the right billing period. Streaming handles the common case cheaply and batch handles the tail correctly.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · Why tumbling 1-minute windows, and how do you count unique users per window?</summary>
+<summary><strong>Q14 · Senior</strong> · Why aggregate into tumbling 1-minute windows?</summary>
 
-Fixed buckets mean all state for a bucket flushes together when the window closes. State becomes O(window count), which is constant for a fixed retention, instead of O(events) per query. For unique users, each window keeps a **HyperLogLog** sketch, about 12 KB per window per ad regardless of distinct users. Sketches can be merged for hourly or daily granularity without reprocessing raw events. The cost is that unique counts are approximate.
+Fixed buckets mean all the state for one bucket flushes together when the window closes. State is O(window count), which is constant for a fixed retention, instead of the O(events) a sliding count over arbitrary ranges would need. One minute is small enough to feel live and to roll up into hours and days, and large enough not to flood the OLAP store with writes. Uber's ad pipeline chose one minute for the same reasons. Unique users ride along as one HyperLogLog sketch per window, merged for coarser granularities, so unique counts are approximate.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · A Super Bowl ad sends millions of clicks in a minute. What breaks and how do you fix it?</summary>
+<summary><strong>Q15 · Staff</strong> · A Super Bowl ad sends millions of clicks in a minute. What breaks and how do you fix it?</summary>
 
 Partitioning Kafka by `ad_id` pins all of them to one partition and one Flink task. That task runs at 100% CPU while the rest sit idle, and its stalled watermark delays every advertiser's dashboard. Fix it with **key salting** (`ad_id:<0..N>`, with N chosen per ad from recent traffic) and **two-stage aggregation**: partial counts per salted key, then a merge keyed by plain `ad_id`. On the OLAP side, shard by `advertiser_id`. The top advertisers also get dedicated Flink graphs and OLAP shards for tenant isolation.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Staff</strong> · Advertisers now want click-through rate. How do you join clicks to impressions in the stream?</summary>
+
+CTR is clicks over impressions, so each click must be matched to its impression, which may have been logged minutes earlier. This is a **stream-stream join with a time bound**: keep impressions in keyed state for a window such as 30 minutes and match each click on the impression ID, with Flink's interval join or a stateful join with a TTL. Run it as its own pipeline beside plain click counting. The hard parts are state that grows with the time bound, a click that arrives before its impression, and duplicates on retry. Google's Photon joins ad clicks with search queries this way across datacenters: no duplicates in the output at any time, exactly-once eventually, and average end-to-end latency under 10 seconds.
 
 </details>
 
 ### 💰 Billing, Fraud and Hyperscale
 
 <details>
-<summary><strong>Q12 · Senior</strong> · Why run two pipelines, one approximate and one exact?</summary>
+<summary><strong>Q17 · Senior</strong> · Why run two pipelines, one approximate and one exact?</summary>
 
 The streaming pipeline optimizes for freshness. It can have bugs, consumer lag, checkpoint replays or missed events, so its dashboard numbers are labelled **estimated**, where a 1-2% error is invisible. The nightly **Spark** job recomputes everything from the immutable S3 event lake and overwrites the OLAP rows, which makes them exact and auditable. Bill only from the batch output. Collapsing both into one pipeline leaves you unable to explain how billing is exact.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · How do you know the streaming tier is silently wrong before invoices go out?</summary>
+<summary><strong>Q18 · Staff</strong> · How do you know the streaming tier is silently wrong before invoices go out?</summary>
 
 Run a continuous diff of streaming counts against batch counts per `(ad_id, minute_bucket)`. If drift exceeds **0.01%**, alert on-call and pause billing exports. This is not redundant work. It is the audit trail that catches silent bugs, such as a bad deploy corrupting windows, before they compound into wrong invoices.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Senior</strong> · Where does click fraud detection belong?</summary>
+<summary><strong>Q19 · Senior</strong> · Where does click fraud detection belong?</summary>
 
 In a **separate Flink job** reading the same Kafka topic, emitting labels to a `fraud_labels` topic. Aggregation only needs state inside one window, while fraud needs cross-window state and ML scoring, so merging them couples two different concerns. The nightly Spark job joins raw events against the labels and excludes fraudulent clicks from billing. The trade-off is that fraud can briefly inflate the estimated dashboard number.
 
 </details>
 
 <details>
-<summary><strong>Q15 · Staff</strong> · At 1M+ clicks/sec, how do you handle a regional outage and tenant contention?</summary>
+<summary><strong>Q20 · Staff</strong> · At 1M+ clicks/sec, how do you handle a regional outage and tenant contention?</summary>
 
 Go **active-active** across regions, each with its own Kafka cluster, replicating raw events to a global S3 bucket for reconciliation. Impression IDs are globally unique, but per-region Redis cannot see another region's keys, so a duplicate that lands in two regions can reach the estimated tier. The nightly Spark job dedups by impression ID across the global lake, so billing stays exact. Use **tiered accuracy**: a fast estimated tier for dashboards and a nightly exact tier for billing, so heavy billing exports no longer contend with dashboards. Minute rollups compact into hourly, daily, weekly and monthly tables, and queries pick the coarsest table that satisfies the requested granularity.
 
 </details>
+
+### 📖 Sources
+
+- Uber Engineering, [Real-Time Exactly-Once Ad Event Processing with Apache Flink, Kafka, and Pinot](https://www.uber.com/en-US/blog/real-time-exactly-once-ad-event-processing/). One-minute tumbling windows keyed by ad and minute and why one minute, record UUIDs as idempotency keys, Pinot upserts, transactional Kafka sinks and their checkpoint-interval latency.
+- Apache Flink, [Windows](https://nightlies.apache.org/flink/flink-docs-stable/docs/dev/datastream/operators/windows/), [Timely Stream Processing](https://nightlies.apache.org/flink/flink-docs-stable/docs/concepts/time/) and [End-to-end exactly-once with Kafka](https://flink.apache.org/2018/02/28/an-overview-of-end-to-end-exactly-once-processing-in-apache-flink-with-apache-kafka-too/). Watermarks, allowed lateness and side outputs, and how checkpoints plus a two-phase-commit sink give exactly-once output.
+- Ananthanarayanan et al. (Google), [Photon: Fault-tolerant and Scalable Joining of Continuous Data Streams](https://research.google/pubs/photon-fault-tolerant-and-scalable-joining-of-continuous-data-streams/). Joining ad clicks to queries in real time for advertiser billing, with no duplicates in the output and exactly-once eventually.
+- Redis, [HyperLogLog](https://redis.io/docs/latest/develop/data-types/probabilistic/hyperloglogs/). Distinct counting in at most 12 KB with 0.81% standard error, and merging sketches with PFMERGE.
+- ClickHouse, [What is a columnar database?](https://clickhouse.com/docs/faq/general/columnar-database). Why column storage reads only the columns a query uses and makes whole-row operations more expensive.
 
 ---
 

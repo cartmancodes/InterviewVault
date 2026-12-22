@@ -660,109 +660,177 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: The Building Blocks
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is a WebSocket, and why does a chat app use one instead of REST calls?</summary>
+
+A **WebSocket** is a long-lived, two-way connection over a single TCP connection. It starts as an HTTP request carrying `Upgrade: websocket`. The server answers `101 Switching Protocols`, and from then on either side can send a frame at any time. Chat needs the server to push a message the moment it arrives. With REST the client would have to poll, opening extra requests and paying HTTP headers on every check, which is the problem the WebSocket standard was written to fix. The cost is state: a user's socket lives on one server, so only that server can push to them.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · TCP already acknowledges every packet. Why does the chat protocol need its own ack?</summary>
+
+A TCP ack only says the bytes reached the other machine's network stack. It says nothing about whether the app read the message and saved it. The app can crash, or the phone can lose signal, while the message still sits in a buffer. An **application-level ack** is sent by the client after it has stored the message, so it is end-to-end proof of delivery. That is why the server deletes the `Inbox` entry only on the ack. The follow-up: the ack itself can be lost, so the server may deliver again, and the client must drop duplicates by message ID.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What does Redis Pub/Sub guarantee, and what happens to a message published while nobody is subscribed?</summary>
+
+Redis Pub/Sub is **at-most-once**. Redis pushes each message to the subscribers connected at that moment and keeps no copy. If no one is subscribed to the channel, or a subscriber drops mid-delivery, the message is lost for good. That is what makes a channel so cheap: it is a list of subscriber connections, not a stored log. It is safe in this design only because the message was already written to `Message` and `Inbox`. If Redis itself had to keep the messages, Redis Streams persist them and support at-least-once delivery.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is a pre-signed URL, and why use one for media?</summary>
+
+A **pre-signed URL** is a link to one object in blob storage, signed with the server's credentials, that allows one operation (an upload or a download) until it expires. The client sends the media bytes straight to storage, so they never pass through a chat server, and the bucket never needs public access. For example, the client asks for an upload target, PUTs the photo to the URL, then sends the object's reference in `sendMessage`. The trade-off is that anyone holding the URL can use it, repeatedly, until it expires, so keep expiry short. On S3 the longest allowed is 7 days.
+
+</details>
+
 ### 🧭 Requirements and Basics
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the core requirements and non-functional goals of a chat app like WhatsApp?</summary>
+<summary><strong>Q5 · Mid</strong> · What are the core requirements and non-functional goals of a chat app like WhatsApp?</summary>
 
-Group chats up to 100 participants, sending and receiving messages, receiving messages sent while offline (up to 30 days), and media. Non-functional goals are delivery under 500ms to available users, guaranteed deliverability, billions of users at high throughput, keeping messages on central servers no longer than necessary, and resilience to component failures. The offline requirement is the one candidates often miss.
-
-</details>
-
-<details>
-<summary><strong>Q2 · Mid</strong> · Why WebSockets instead of REST, and why treat 1:1 chats as a special case of group chats?</summary>
-
-A chat app has frequent updates flowing both ways, so a persistent bi-directional connection fits better than request and response. A 1:1 chat is just a chat with 2 participants, so one group model covers both. The client acks each command it receives, so the server knows it truly arrived.
+Group chats up to 100 participants, sending and receiving messages, receiving messages sent while offline (up to 30 days), and media. Non-functional goals are delivery under 500ms to available users, guaranteed deliverability, billions of users at high throughput, keeping messages on central servers no longer than necessary, and resilience to component failures. The offline requirement is the one candidates often miss. Treat a 1:1 chat as a group of 2, so one model and one delivery path cover both.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · How do you model chats and look up both a chat's participants and a user's chats?</summary>
+<summary><strong>Q6 · Mid</strong> · How do you model chats and look up both a chat's participants and a user's chats?</summary>
 
-A `Chat` table keyed by chat id and a `ChatParticipant` table with `chatId` as partition key and `participantId` as sort key, so one query returns all participants. A global secondary index with `participantId` as partition key returns all chats for a user. DynamoDB fits well. Small chats can be created in one transaction, and near the limit of 100 the writes may need batching.
-
-</details>
-
-<details>
-<summary><strong>Q4 · Senior</strong> · Walk me through sending a message so it is not lost if the recipient is offline.</summary>
-
-The chat server finds the participants, writes the message to the `Message` table and an `Inbox` entry for each recipient, then returns success to the sender. It then tries to deliver over the recipient's WebSocket. When the client acks, the server deletes the inbox entry. If the user is offline, the entry waits, and on connect the server reads the inbox, loads the messages, delivers them and deletes entries on ack. TTLs clean up old data.
+A `Chat` table keyed by chat id, and a `ChatParticipant` table with `chatId` as partition key and `participantId` as sort key, so one query returns all participants. A **global secondary index** with `participantId` as partition key returns all chats for a user. A DynamoDB transaction holds at most 100 items, so a small chat can be created in one transaction, but a full 100-person chat plus its `Chat` row is 101 items and has to be split into batches.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Mid</strong> · Estimate the write throughput for messages.</summary>
+<summary><strong>Q7 · Senior</strong> · Walk me through sending a message so it is not lost if the recipient is offline.</summary>
 
-With 200M active users sending about 20 messages a day, that is 4B messages a day, or roughly 40K messages a second. Each 1:1 message writes once to `Messages` and once to `Inbox`, and with group chats that is roughly 100K writes a second, which DynamoDB can handle with `userId` as the partition key.
+The chat server finds the participants, writes the message to the `Message` table and an `Inbox` entry for each recipient, then returns success to the sender. It then tries to deliver over the recipient's WebSocket. When the client acks, the server deletes the inbox entry. If the user is offline, the entry waits. On connect the server reads the inbox, loads the messages, delivers them and deletes entries on ack. TTLs clean up old data, but DynamoDB deletes expired items only within a few days of expiry, so reads should skip anything already past its TTL.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · How should media be handled?</summary>
+<summary><strong>Q8 · Mid</strong> · Estimate the write throughput for messages.</summary>
 
-Not through the chat server and database, since databases handle large blobs poorly and it would eat chat server bandwidth. The best approach is that the client asks for an upload target, gets a **pre-signed URL**, uploads directly to blob storage with a 30 day TTL, and sends the attachment reference in the message. Recipients download using a pre-signed URL. Gaps are expiring media after all recipients download it, and encryption and security handling.
+With 200M active users sending about 20 messages a day, that is 4B messages a day, or roughly 40K messages a second. Each 1:1 message writes once to `Messages` and once to `Inbox`. With group chats that is roughly 100K writes a second, which DynamoDB can handle with `userId` as the partition key.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Compare the three ways to handle media: database, chat server to blob storage, and direct upload.</summary>
+
+- **In the database:** worst. Databases handle large blobs poorly, and the chat server spends its bandwidth on storage work.
+- **Chat server forwards to blob storage:** better, with a 30-day TTL on the object, but the chat server still relays every byte.
+- **Direct upload with a pre-signed URL:** best. The chat server only hands out the URL and the message carries the reference.
+
+This matches WhatsApp, which uploads media to a separate HTTP server and sends a link in the message. Gaps that remain are expiring media once every recipient has it, and encryption.
 
 </details>
 
 ### 🌐 Scaling Delivery
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Estimate the connections and servers, then explain why a load balancer alone does not work.</summary>
+<summary><strong>Q10 · Senior</strong> · Estimate the connections and servers, then explain why a load balancer alone does not work.</summary>
 
-With 1B users, about 200M may be connected at once. WhatsApp famously served 1 to 2M users per host, so you need hundreds of chat servers. A plain load balancer fails because the server that accepts a message may not hold the connections of the recipients, so it cannot deliver.
-
-</details>
-
-<details>
-<summary><strong>Q8 · Staff</strong> · Why not use a Kafka topic per user for routing?</summary>
-
-Kafka is not built for billions of topics. At roughly 50KB of overhead per topic, that is 50TB or more for 1B users. Grouping users into super topics ends up reinventing the alternatives with little benefit. Kafka also persists messages and offsets, which is overhead this routing layer does not need.
+With 1B users, about 200M may be connected at once. WhatsApp reached 1M connections on one server in 2011 and over 2M in 2012, so you need hundreds of chat servers. A plain load balancer fails because the server that accepts a message may not hold the recipients' connections, so it cannot deliver.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · Compare consistent hashing with a registry against Redis Pub/Sub for routing.</summary>
+<summary><strong>Q11 · Staff</strong> · Why not use a Kafka topic per user for routing?</summary>
 
-Consistent hashing assigns each user to a chat server by ID, tracked in ZooKeeper or etcd, and servers call the owner directly. It needs servers connected to each other, big and few, and careful rebalancing to avoid thundering herds and dropped messages. **Redis Pub/Sub** is lighter: a server subscribes to the channel for each connected user's ID, and senders publish to that channel. It adds single-digit milliseconds, and each chat server connects to the Redis cluster. Pub/Sub is the better default.
-
-</details>
-
-<details>
-<summary><strong>Q10 · Senior</strong> · Pub/Sub is at-most-once. Why is that acceptable?</summary>
-
-Because the message is written durably to `Message` and `Inbox` before publishing. If the publish fails, the recipient still gets it on reconnect through inbox sync, or by polling if still connected. Pub/Sub is the best-effort fast path, and storage guarantees eventual delivery.
+Kafka is not built for billions of topics. Every topic needs at least one partition, and every partition carries its own log files and cluster metadata. The page's rough figure is 50KB of overhead per topic, which is 50TB or more for 1B users. Grouping users into "super topics" ends up reinventing the alternatives with little benefit. Kafka also persists messages and offsets, which this routing layer does not need, because the `Inbox` is already the durable copy.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · Would you partition Pub/Sub channels by user or by chat?</summary>
+<summary><strong>Q12 · Staff</strong> · Compare consistent hashing with a registry against Redis Pub/Sub for routing.</summary>
 
-It depends on chats per user and chat size. With many chats per user, per-chat channels mean each server subscribes to hundreds per connected user. With big group chats, per-user channels mean publishing to many channels per message. WhatsApp is dominated by 1:1 chats and capped at 100 participants, so per-user is the choice. For large chats, adaptively publish to chat-level channels above a size threshold (for example about 25), and be careful with edge cases.
+Consistent hashing assigns each user to a chat server by ID, tracked in ZooKeeper or etcd, and servers call the owner directly. It needs every server connected to every other, so servers must be big and few, and rebalancing needs care to avoid thundering herds and dropped messages. **Redis Pub/Sub** is lighter: a server subscribes to the channel for each connected user's ID, and senders publish to that channel. It adds single-digit milliseconds, and each chat server connects to the Redis cluster. Pub/Sub is the better default.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Senior</strong> · Pub/Sub is at-most-once. Why is that acceptable?</summary>
+
+Because the message is written durably to `Message` and `Inbox` before it is published, and the sender gets success only after that write. If the publish is lost, the recipient still gets the message on reconnect through inbox sync, or by polling if still connected. Pub/Sub is the best-effort fast path, and storage guarantees eventual delivery.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · Would you partition Pub/Sub channels by user or by chat?</summary>
+
+It depends on chats per user and chat size. With many chats per user, per-chat channels mean each server subscribes to hundreds of channels per connected user. With big group chats, per-user channels mean publishing to many channels per message. WhatsApp is dominated by 1:1 chats and capped at 100 participants, so per-user is the choice. For large chats, publish to chat-level channels above a size threshold (for example about 25), and publish to both for a short time when a chat crosses it.
 
 </details>
 
 ### 🔌 Failure Handling and Features
 
 <details>
-<summary><strong>Q12 · Senior</strong> · A WebSocket is silently dead. How do you detect it quickly?</summary>
+<summary><strong>Q15 · Senior</strong> · A WebSocket is silently dead. How do you detect it quickly?</summary>
 
-TCP keepalives take minutes. Two mechanisms help. First, wait for the client's ack and retry within 500 to 2000ms, closing the socket after a few failures so the client reconnects and syncs from the inbox. Second, send heartbeat pings every 10 to 30 seconds and expect a pong within about 5 seconds, which bounds detection. Heartbeats cost overhead, about 20M ping and pong exchanges a second at 200M users and a 10 second interval.
+Do not rely on TCP keepalive: on Linux it waits 2 hours of idle time by default before its first probe. Two mechanisms help:
+
+- **Ack timeout:** wait for the client's ack, retry within 500 to 2000ms, and close the socket after a few failures so the client reconnects and syncs from the inbox.
+- **Heartbeats:** send a ping every 10 to 30 seconds and expect a pong within about 5 seconds. WebSockets have ping and pong control frames for this.
+
+Heartbeats bound detection time but cost overhead, about 20M ping and pong exchanges a second at 200M users and a 10 second interval.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · How do connected clients quickly learn about messages Pub/Sub dropped?</summary>
+<summary><strong>Q16 · Staff</strong> · How do connected clients quickly learn about messages Pub/Sub dropped?</summary>
 
 Periodic polling every 30 to 60 seconds works but loads the server, about 7M sync queries a second at 200M users every 30 seconds. Per-chat sequence numbers reveal gaps only when a later message arrives. The better combination is a global sequence per user, included in each heartbeat. The client sees it is behind and syncs. Production systems combine heartbeats, sequence numbers and polling as a final backstop.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · How do you handle multiple devices, message ordering, and last seen?</summary>
+<summary><strong>Q17 · Senior</strong> · A user has a phone, a tablet and a laptop. What changes?</summary>
 
-Multiple devices: add a `Clients` table, make the inbox per client and send to every client, with a limit like 3 per account. Pub/Sub stays per user. Ordering: do not guarantee exact order. Chat servers sync over NTP and stamp each message on receipt, and clients sort by that timestamp, so a message may occasionally pop in above another. Last seen: do not write on every heartbeat. Store only the last disconnect time and ask the target's server if the user is online now, then merge, with ONLINE winning.
+The per-user `Inbox` no longer works, because the phone may have a message the laptop has not. Add a `Clients` table, make the inbox **per client**, and write one entry per client when a message is sent. An ack clears only that client's entry. Pub/Sub stays per user, since every server holding one of the user's sockets subscribes to the same channel. Cap clients per account (for example 3) and deactivate dead clients, because every message is multiplied by the client count.
 
 </details>
+
+<details>
+<summary><strong>Q18 · Senior</strong> · How do you order messages in a chat without heavy machinery?</summary>
+
+Do not guarantee exact send order. That would need buffering for late messages and a re-ordering step, which adds delay users do not want. Chat servers sync their clocks over NTP and stamp each message when it arrives. Every client sorts by that server timestamp, so all clients show the same order. The trade-off is that a message can occasionally pop in above one that was sent later, which users accept.
+
+</details>
+
+<details>
+<summary><strong>Q19 · Staff</strong> · How would you build "last seen" without millions of writes a second?</summary>
+
+Do not write a durable timestamp on every heartbeat: at 200M connected users that is millions of writes a second for data that is stale at once. If you track presence with a TTL key, refresh it only in an in-memory store. Write "last seen" only on **disconnect**, to a `LastSeen` table, with a conditional write so an older timestamp never overwrites a newer one. To answer a request, read that table and, in parallel, ask the target's chat server through Pub/Sub whether the user is connected now. The client merges both replies, and ONLINE wins. The risk is a chat server that crashes before recording disconnects, which you can cover by also writing on connect.
+
+</details>
+
+<details>
+<summary><strong>Q20 · Senior</strong> · The sender's app never got SUCCESS and resends. How do you avoid a duplicate message?</summary>
+
+Make the send **idempotent**. The client creates the message ID before the first attempt and reuses it on every retry. The server writes the message with a conditional put that succeeds only if no item with that ID exists, so a retry after a lost response finds the item and just returns SUCCESS again. Recipients also drop any message ID they already hold, which covers redelivery after a lost ack. Without this, a flaky network turns at-least-once delivery into visible duplicates.
+
+</details>
+
+<details>
+<summary><strong>Q21 · Staff</strong> · How would you add "delivered" and "read" receipts?</summary>
+
+Treat each receipt as a small message flowing back to the sender over the same path. "Sent" is the server's SUCCESS after the durable write. "Delivered" fires when a recipient device acks, which the server already receives to clear the inbox. "Read" is sent by the recipient's client when the chat is opened. Route receipts through the sender's Pub/Sub channel and store them like messages so an offline sender still gets them. To keep volume down, one receipt can cover every message up to a given ID, and in a group the sender sees "delivered" only once every member has acked.
+
+</details>
+
+### 📖 Sources
+
+- IETF, [RFC 6455: The WebSocket Protocol](https://www.rfc-editor.org/rfc/rfc6455). Why WebSockets replace HTTP polling, the `Upgrade` handshake and `101 Switching Protocols`, and ping and pong frames.
+- Redis, [Redis Pub/Sub](https://redis.io/docs/latest/develop/pubsub/). States that Pub/Sub delivery is at-most-once and that Streams persist messages for at-least-once delivery.
+- High Scalability, [The WhatsApp Architecture Facebook Bought For $19 Billion](https://highscalability.com/the-whatsapp-architecture-facebook-bought-for-19-billion/). WhatsApp's Erlang servers reaching 1M connections per server in 2011 and over 2M in 2012, and media sent as a link to an HTTP upload.
+- AWS, [Presigned URLs in S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html), [TransactWriteItems](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html), [DynamoDB TTL](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/howitworks-ttl.html) and [condition expressions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Expressions.ConditionExpressions.html). The 7-day URL limit and reuse until expiry, the 100-item transaction limit, TTL deletion within a few days, and conditional puts.
+- Linux kernel, [IP sysctl](https://www.kernel.org/doc/html/latest/networking/ip-sysctl.html). The 2-hour default for `tcp_keepalive_time`, which is why chat apps send their own heartbeats.
 
 ## 📚 Related Concepts
 

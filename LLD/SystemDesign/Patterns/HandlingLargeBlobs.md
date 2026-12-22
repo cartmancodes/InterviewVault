@@ -314,77 +314,121 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧱 Why Bypass the Server
+### 🧱 Fundamentals: Storage, Signatures and Chunks
 
 <details>
-<summary><strong>Q1 · Mid</strong> · Users upload 2 GB videos through your API servers and the servers keep falling over. What do you change?</summary>
+<summary><strong>Q1 · Mid</strong> · What is blob storage, and why not keep large files in your database?</summary>
+
+Blob (object) storage such as S3, GCS or Azure Blob keeps each file as an **object under a key** in a bucket, read and written over HTTP. It is built for large bytes: capacity grows without planning, S3 is designed for 11 nines of durability, and it costs far less per gigabyte than database storage. Large binary values inside a database bloat backups and replication and slow queries down. So the database keeps the **metadata and the object's key**, and the bytes live in the bucket. For example, a `videos` row holds the title, owner and `storage_key`, and the 2 GB file sits in S3. A rough rule: over about 10 MB and never queried with SQL means blob storage.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Users upload 2 GB videos through your API servers and the servers keep falling over. What do you change?</summary>
 
 Stop proxying the bytes. The app server only checks the user and quota, then returns a **presigned URL** that lets the client upload straight to blob storage (S3, GCS, Azure). Application servers were acting as dumb pipes, adding latency and cost with no value. Downloads work the same way, served from a **CDN** with signed URLs. The server's role becomes access control, and it never touches the bytes.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What is a presigned URL, and how can a server create one without calling the storage service?</summary>
+<summary><strong>Q3 · Mid</strong> · What is a presigned URL, and how can a server create one without calling the storage service?</summary>
 
-It is a URL that grants time-limited permission to upload or download one specific object, typically for 15 minutes to 1 hour. The server computes a signature over the request details (method, path, expiry) using its secret key, in memory, with no network call. When the client uses the URL, the storage service recomputes the signature with its copy of the credentials. If it matches and the URL has not expired, the request proceeds.
-
-</details>
-
-<details>
-<summary><strong>Q3 · Senior</strong> · Anyone holding a presigned upload URL can use it. How do you stop it from being abused?</summary>
-
-Bake restrictions into the signature: a size limit and a `content-type` that allows only the expected type. On S3 the min/max `content-length-range` is a condition of a presigned **POST policy**; a presigned PUT can only pin exact signed headers, so use POST when you need a size range. A URL signed for a 5 MB image is then rejected for a 500 MB video. Keep the expiry short. Generate the storage key on the server and never accept client-chosen keys, which risk overwrites. Without a size limit, someone could upload terabytes on a URL meant for a small image and blow up your storage bill.
+It is a URL that grants time-limited permission to upload or download one specific object, typically for 15 minutes to 1 hour. The server computes a signature over the request details (method, path, expiry) using its secret key, in memory, with no network call. When the client uses the URL, the storage service recomputes the signature with its copy of the credentials. If it matches and the URL has not expired, the request proceeds. On S3 a URL can last at most 7 days, and one signed with temporary credentials stops working when those credentials expire, whatever expiry you asked for.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · How do CDN signed URLs differ from S3 presigned URLs, and when would you serve through a CDN?</summary>
+<summary><strong>Q4 · Mid</strong> · A 25 GB upload fails at 99%. How do you avoid starting over?</summary>
 
-The difference is **who validates the signature**. Storage validates an S3 presigned URL using your cloud credentials. A CDN edge validates its signed URL or cookie with a public key, while you hold the private key, so it never calls back to your servers. Direct storage access is simpler and cheaper for infrequent downloads. A CDN costs more but is much faster for popular files, such as a Sydney user pulling from a Virginia bucket at about 200 ms per request against single-digit milliseconds from an edge cache.
+Use **chunked uploads**: S3 multipart (parts of at least 5 MiB except the last, each with its own presigned URL), GCS resumable uploads, or Azure block blobs. The storage service tracks which parts arrived. After a drop, the client asks which parts exist (`ListParts` in S3) and resumes from the first missing one. The client must keep the session identifier, such as the S3 upload ID. Completed parts also give a free progress bar.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · Walk through what happens when a user uploads a profile photo with a presigned URL.</summary>
+
+1. The client asks your API for permission to upload.
+2. The server checks the user and their quota, creates a row with status `pending` and a **server-chosen storage key**, and returns a presigned URL for that key.
+3. The client sends the bytes straight to storage with a `PUT` to that URL.
+4. Storage saves the object and publishes an **event notification** that carries the key.
+5. A handler finds the row by key and marks it `completed`.
+6. Readers fetch the photo through a CDN with a signed URL.
+
+Your server touched only small requests, never the photo itself.
+
+</details>
+
+### 🔐 Why Bypass the Server
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Anyone holding a presigned upload URL can use it. How do you stop it from being abused?</summary>
+
+Bake restrictions into the signature: a size limit (on S3 that needs a presigned POST policy, not a PUT) and a `content-type` that allows only the expected type. A URL signed for a 5 MB image is then rejected for a 500 MB video. Keep the expiry short. Generate the storage key on the server and never accept client-chosen keys, which risk overwrites. Without a size limit, someone could upload terabytes on a URL meant for a small image and blow up your storage bill.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · How do CDN signed URLs differ from S3 presigned URLs, and when would you serve through a CDN?</summary>
+
+The difference is **who validates the signature**. Storage validates an S3 presigned URL using your cloud credentials. CloudFront validates its signed URLs and cookies at the edge with a public key, while you keep the private key, so it never calls back to your servers. Direct storage access is simpler and cheaper for infrequent downloads. A CDN costs more but is much faster for popular files, such as a Sydney user pulling from a Virginia bucket at about 200 ms per request against single-digit milliseconds from an edge cache.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · You serve a private video as HLS, which is hundreds of small segment files. Signed URLs or signed cookies?</summary>
+
+**Signed cookies.** One cookie, set after you check the user's access, covers every file under a path, so the player can fetch the playlist and all its segments without you signing each URL. Signed URLs fit a **single file**, such as one installer download, or a client that cannot store cookies. CloudFront recommends exactly this split. If a request carries both, the signed URL wins.
 
 </details>
 
 ### 📦 Large Files and Resumability
 
 <details>
-<summary><strong>Q5 · Mid</strong> · A 25 GB upload fails at 99%. How do you avoid starting over?</summary>
+<summary><strong>Q9 · Mid</strong> · What happens at the end of a multipart upload, and what operational problem do unfinished uploads cause?</summary>
 
-Use **chunked uploads**: S3 multipart (parts of 5 MB or more, each with its own presigned URL), GCS resumable uploads, or Azure block blobs. The storage service tracks which parts arrived. After a drop, the client asks which parts exist (`ListParts` in S3) and resumes from the first missing one. The client must keep the session identifier, such as the S3 upload ID. Completed parts also give a free progress bar.
-
-</details>
-
-<details>
-<summary><strong>Q6 · Mid</strong> · What happens at the end of a multipart upload, and what operational problem do unfinished uploads cause?</summary>
-
-The client calls a **completion endpoint** with the part numbers and checksums, and the storage service stitches the parts into one object. Until that succeeds, parts are stored and billed but no file is readable. Abandoned uploads keep costing money, so set **lifecycle rules** to delete incomplete uploads after 24 to 48 hours (1 to 2 days).
+The client calls a **completion endpoint** with each part number and the ETag (and checksum) S3 returned for it, and the storage service stitches the parts into one object. Until that succeeds, parts are stored and billed but no file is readable. Abandoned uploads keep costing money, so set a **lifecycle rule** (`AbortIncompleteMultipartUpload` on S3) to delete incomplete uploads after a day or two.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Downloads of 5 GB files are slow and restart when the connection breaks. How do you improve it?</summary>
+<summary><strong>Q10 · Senior</strong> · Downloads of 5 GB files are slow and restart when the connection breaks. How do you improve it?</summary>
 
 A CDN fixes geography but not a long single transfer. Use **range requests**, where the client fetches byte ranges such as `bytes=0-10485759`, tracks completed ranges, and requests only the missing ones after reconnecting. Browsers and download managers do this if storage and CDN support ranges, and they do. Make sure signed URLs do not restrict the HTTP verbs or headers needed. Parallel chunk downloads can raise speed 3 to 4x against per-connection throttling, but the complexity is rarely worth it.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · A user uploads a single 200 GB file to S3. How do you choose the part size?</summary>
+
+Start from the limits: parts are **5 MiB to 5 GiB** (the last part can be smaller) and an upload can have at most **10,000 parts**. So the part size must be at least 200 GB divided by 10,000, about 20 MB, or the upload runs out of part numbers. Above that floor it is a trade-off. Larger parts mean fewer requests and less overhead. Smaller parts mean less to resend when a part fails, and more pieces to upload in parallel. Pick a size comfortably above the floor and upload several parts at once, so the transfer is fast and a failed part is cheap to redo.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · How do you know the bytes that landed in S3 are the bytes the client sent?</summary>
+
+Use **checksums**. The client computes a checksum of each part or of the whole file (CRC64NVME by default in AWS SDKs, or CRC32C, SHA-256 and others) and sends it with the upload. S3 computes its own checksum and **rejects the upload before storing it** if they differ. The AWS SDKs do this automatically. Store the checksum in your metadata row as well, so later reads or a reconciliation job can verify the object.
 
 </details>
 
 ### 🔄 Keeping State in Sync
 
 <details>
-<summary><strong>Q8 · Senior</strong> · The client uploads straight to S3. How does your database learn the file is really there?</summary>
+<summary><strong>Q13 · Senior</strong> · The client uploads straight to S3. How does your database learn the file is really there?</summary>
 
-Do not trust the client's "upload complete" call. It can be lost, sent early, or faked. When you issue the presigned URL, insert a row with status `pending` and the server-generated `storage_key`. S3 then publishes an **event notification** (to SNS or SQS) that includes the object key, so you find the exact row and mark it `completed`. The storage service confirms what exists, and the client is out of the trust path.
+Do not trust the client's "upload complete" call. It can be lost, sent early, or faked. When you issue the presigned URL, insert a row with status `pending` and the server-generated `storage_key`. S3 then publishes an **event notification** (to SNS, SQS or Lambda) that includes the object key, so you find the exact row and mark it `completed`. Notifications are delivered at least once and usually within seconds, so make the update idempotent: setting `completed` twice must be harmless. The storage service confirms what exists, and the client is out of the trust path.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · Storage events can be delayed or lost. How do you keep metadata and storage consistent?</summary>
+<summary><strong>Q14 · Staff</strong> · Storage events can be delayed or lost. How do you keep metadata and storage consistent?</summary>
 
 Treat events as the primary path and add **reconciliation** as a safety net. A periodic job finds rows stuck in `pending` and checks storage: if the object exists it moves to `completed`, and if the upload is orphaned or expired it moves to `failed`. The `status` column is a small state machine that both the event handler and the reconciliation job can advance. The cost is a short delay in status updates, which is cheaper than proxying gigabytes.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · Why keep file metadata in your database and not in object tags, and how do you tie the two together?</summary>
+<summary><strong>Q15 · Senior</strong> · Why keep file metadata in your database and not in object tags, and how do you tie the two together?</summary>
 
 Object tags are limited (S3 allows up to 10 tags per object, with values up to 256 characters) and cannot answer queries like "all PDFs uploaded by user X last week". Keep rich metadata in the database and link it with the **storage key**, built on the server from a pattern such as `uploads/{user_id}/{timestamp}/{uuid}`. Storage events carry that key, so each event maps to one row. Create the row with `pending` when you hand out the URL, before the file exists.
 
@@ -393,18 +437,65 @@ Object tags are limited (S3 allows up to 10 tags per object, with values up to 2
 ### 🛡️ Judgment Calls
 
 <details>
-<summary><strong>Q11 · Staff</strong> · How do you stop a user from uploading malware and sharing the link immediately?</summary>
+<summary><strong>Q16 · Staff</strong> · How do you stop a user from uploading malware and sharing the link immediately?</summary>
 
 Never let uploads be reachable straight away. Send them to a **quarantine bucket**, run virus scans, content analysis, file-type checks and size checks, and only then move the file to the public bucket and set the database status to available. This is sturdier than detecting abuse in real time. Even if someone bypasses rate limits, they cannot use the file until it is approved, and the delay makes automated attacks harder to tune.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · When would you not use presigned direct uploads, and what do you do instead?</summary>
+<summary><strong>Q17 · Staff</strong> · When would you not use presigned direct uploads, and what do you do instead?</summary>
 
 Skip the pattern for files under about 10 MB, where the extra round trip is not worth it. Proxy through your servers, ideally in chunks, when you must validate before accepting (for example CSV headers), when compliance requires scanning or inspection before storage (credit card numbers, HIPAA), or when the UX needs an instant result from the file, such as face detection while a profile photo uploads. Each case needs the server to see the bytes as they flow.
 
 </details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is common in tutorials and interview answers, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "S3 is eventually consistent, so a read right after an upload might not find the file."</summary>
+
+This is outdated. Since December 2020, S3 gives **strong read-after-write consistency** for PUTs and DELETEs in every Region, for new objects and overwrites alike. Once the upload returns success, a GET or LIST sees it. Any lag you see now comes from your own system, such as a metadata row still waiting for its event notification.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "Put <code>content-length-range</code> on the presigned PUT URL to cap the file size."</summary>
+
+On S3, `content-length-range` is a condition in a presigned **POST** policy. A presigned PUT can only pin headers you sign, such as an exact `Content-Length`. Use a presigned POST when you need a size range, or sign the exact size the client declared. Google Cloud Storage is different: it has an `x-goog-content-length-range` header for PUT requests.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "S3 event notifications arrive exactly once and in order."</summary>
+
+They are delivered **at least once**, usually in seconds but sometimes a minute or more later, and not necessarily in order. The event carries a `sequencer` value you can compare to order events for the same key. Make the handler idempotent, and keep a reconciliation job for events that arrive late.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "A presigned URL is single-use, so a leaked one does little harm."</summary>
+
+A presigned URL works for **anyone who holds it, as many times as they like, until it expires**. Most key-based schemes cannot limit the number of uses. Keep expiry short, scope each URL to one server-chosen key and one operation, and add size conditions so a leaked upload URL cannot be used to fill your bucket.
+
+</details>
+
+<details>
+<summary><strong>M5</strong> · "Give each user their own folder, like <code>uploads/user123/</code>, and each user gets separate S3 throughput."</summary>
+
+S3 does not treat `/` as special. A prefix is just the leading characters of the key, and S3 grants at least 3,500 writes or 11,000 reads per second per **partitioned** prefix, splitting busy prefixes gradually as traffic grows. Until it does, clients see `503 Slow Down` and must retry. Folder-like paths do not raise the limit on their own. Spreading keys across many prefixes, for example with a hash character at the start, does.
+
+</details>
+
+### 📖 Sources
+
+- Amazon S3 User Guide, [Presigned URLs](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html), [Multipart upload](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html) and [its limits](https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html), [Checking object integrity](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html) and [Optimizing performance](https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance.html). Cover the 7-day expiry cap, part sizes and the 10,000-part limit, ETags on completion, abort lifecycle rules, upload checksums and per-prefix request rates.
+- Amazon S3 User Guide, [Event notifications](https://docs.aws.amazon.com/AmazonS3/latest/userguide/EventNotifications.html) and [their message structure](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-content-structure.html), plus the AWS News Blog post [Amazon S3 Update: Strong Read-After-Write Consistency](https://aws.amazon.com/blogs/aws/amazon-s3-update-strong-read-after-write-consistency/). Cover at-least-once delivery, timing, the `sequencer` field and the 2020 consistency change.
+- Amazon Web Services, [CloudFront: Decide to use signed URLs or signed cookies](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-choosing-signed-urls-cookies.html) and [Boto3 generate_presigned_post](https://boto3.amazonaws.com/v1/documentation/api/latest/reference/services/s3/client/generate_presigned_post.html). Explain when signed cookies beat signed URLs (HLS video is the example) and show `content-length-range` as an S3 POST policy condition.
+- Google Cloud, [XML API headers](https://cloud.google.com/storage/docs/xml-api/reference-headers). Documents the `x-goog-content-length-range` header that lets a Cloud Storage PUT enforce a size range.
+- Microsoft Azure Architecture Center, [Valet Key pattern](https://learn.microsoft.com/en-us/azure/architecture/patterns/valet-key). The general pattern behind presigned URLs, including short validity periods and the fact that most keys cannot limit size or number of uses.
 
 ## 📚 Related Concepts
 

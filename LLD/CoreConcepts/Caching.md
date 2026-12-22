@@ -1585,126 +1585,170 @@ graph LR
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧱 Where and How to Cache
+### 🧱 Fundamentals
 
 <details>
-<summary><strong>Q1 · Mid</strong> · Where can you put a cache, and which one is the default answer in an interview?</summary>
+<summary><strong>Q1 · Mid</strong> · What is a cache, and what problem does it solve?</summary>
+
+A cache is a small, fast copy of data whose real home is a slower store, usually a database. It exists because most traffic asks for the same small set of data again and again, so keeping that set in memory saves a slow trip for most requests. For example, a user profile is read on every page load but edited rarely, so serving it from Redis at about 1ms instead of querying the database each time cuts latency and takes load off the database. Because the cache is only a copy, its entries can be evicted and rebuilt at any time. The price is that the copy can go stale.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What are a cache hit, a cache miss and the hit rate, and why does the hit rate matter so much?</summary>
+
+A **hit** means the value was in the cache and is returned straight away. A **miss** means it was not, so the app pays the cache round trip plus the database query. The **hit rate** is hits ÷ (hits + misses), which Redis reports as `keyspace_hits` and `keyspace_misses`. It decides how much load the database still sees: at a 90% hit rate the database serves 1 read in 10, and at 99% only 1 in 100. That is also why losing the cache is dangerous, because the database suddenly takes every read.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Where can you put a cache, and which one is the default answer in an interview?</summary>
 
 Four places: **external** (Redis or Memcached), **CDN**, **client-side** and **in-process**. Default to an **external Redis cache**. It is shared by every app server, scales on its own and supports eviction policies. The costs are about 1ms of network latency and one more system to run, which must be redundant so it is not a single point of failure. Use a CDN for static media close to users (20-40ms from the edge against 250-300ms from the origin). Use in-process only for small, extremely hot values.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · The interviewer asks "should we add a cache here?" How do you decide?</summary>
+<summary><strong>Q4 · Mid</strong> · Walk me through <strong>cache-aside</strong> for reads and writes.</summary>
+
+On a **read**, the app checks the cache. On a hit it returns the value (about 1ms including the network hop). On a miss it queries the database (a few ms for a simple indexed read, tens of ms or more for an expensive query), stores the result with a TTL and returns it. On a **write**, the app updates the database, then deletes the cache key, so the next read fetches fresh data. It is the default because it is simple, caches only what is requested, and survives a cache node failure with only extra latency. The trade-offs are extra latency on a miss, possible stale data, and a thundering herd on popular keys.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What is the difference between expiry (TTL) and eviction?</summary>
+
+**Expiry** removes an entry once its TTL passes, whether or not memory is tight. It exists to bound staleness, for example a 300-second TTL means a value is never more than 5 minutes old. **Eviction** removes entries only when the cache hits its memory limit, to make room, and the policy (LRU, LFU and so on) picks the victim. You normally use both. In Redis you set `maxmemory` and `maxmemory-policy`. The default policy is `noeviction`, which rejects new writes when memory is full instead of evicting, so a cache must set something like `allkeys-lru`.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · On a write, why do most designs delete the cache key instead of writing the new value into the cache?</summary>
+
+Deleting is **idempotent** and safe to repeat, while a set can race. If two writers update the database in one order but their cache sets arrive in the other order, the cache ends up holding the older value until its TTL runs out. After a delete, the next read refills the key from the database, which holds the latest value. Facebook's memcache paper gives exactly this reason for deleting instead of updating. The cost is one guaranteed miss after each write, which matters for keys that are written very often.
+
+</details>
+
+### 🏗️ Where and How to Cache
+
+<details>
+<summary><strong>Q7 · Mid</strong> · The interviewer asks "should we add a cache here?" How do you decide?</summary>
 
 Find the bottleneck first, then justify the cache with numbers. Good triggers are a read-heavy path (10M+ reads a day), expensive queries (200ms+), database CPU above 80%, or a latency target under 10ms. With low traffic and simple, indexed queries, a cache only adds invalidation problems. Saying "the database is the bottleneck, so..." beats opening with "we'll add Redis".
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Walk me through <strong>cache-aside</strong> for reads and writes.</summary>
+<summary><strong>Q8 · Senior</strong> · Why is cache-aside the default over <strong>read-through</strong>?</summary>
 
-On a **read**, the app checks the cache. On a hit it returns the value (about 1ms including the network hop). On a miss it queries the database (a few ms for a simple indexed read, tens of ms or more for an expensive query), stores the result with a TTL and returns it. On a **write**, the app updates the database, then deletes the cache key, so the next read fetches fresh data. It is the default because it is simple and caches only what is requested. The trade-offs are extra latency on a miss, possible stale data, and a thundering herd on popular keys.
-
-</details>
-
-<details>
-<summary><strong>Q4 · Senior</strong> · Why is cache-aside the default over <strong>read-through</strong>?</summary>
-
-Both give the same read behavior. The difference is who talks to the database. In cache-aside the **application** does it and the cache is a plain store. In read-through the cache is a smart layer that fetches from the database itself, so the app only knows the cache. Read-through centralizes the logic but needs a specialized cache service and gives the app less control. That is why it shows up mostly in CDNs, and why you name cache-aside for application-level data.
+Both give the same read behavior. The difference is who talks to the database. In cache-aside the **application** does it and the cache is a plain store. In read-through the cache is a smart layer that loads from the database itself, so the app only knows the cache. Read-through centralizes the logic but needs a cache that can call your data source and gives the app less control. It shows up in CDNs and in cache libraries built around a loader function, such as Guava's `LoadingCache`. For a shared Redis or Memcached tier you name cache-aside, because those servers cannot query your database.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · When would you choose <strong>write-through</strong> over cache-aside, and what does it cost?</summary>
+<summary><strong>Q9 · Senior</strong> · When would you choose <strong>write-through</strong> over cache-aside, and what does it cost?</summary>
 
-Choose it when reads must always return fresh data and you can tolerate slower writes. The cache layer writes to the cache and the database synchronously before acknowledging, so a read after a successful write normally sees the new value. The costs are slower writes (they wait for the database), a cache polluted with data nobody reads, and specialized infrastructure. It still has dual-write consistency issues, because two stores are updated and one write can fail. Cache-aside instead deletes the key and lets the next read refill it.
+Choose it when reads must see fresh data right after a write and you can tolerate slower writes. Every write updates the database and the cache before it is acknowledged, so a read after a successful write normally sees the new value. The costs are slower writes, a cache filled with data nobody reads, and data missing from any new or replaced cache node until it is written again. It still has dual-write consistency issues, because two stores are updated and one write can fail. In practice you combine it with lazy loading for misses and a TTL to clear unread data.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · What is <strong>write-behind</strong>, and where would you refuse to use it?</summary>
+<summary><strong>Q10 · Senior</strong> · What is <strong>write-behind</strong>, and where would you refuse to use it?</summary>
 
 The cache acknowledges the write immediately and flushes to the database in the background, often in batches. That gives very fast writes and less database write load. The risk is **data loss** if the cache crashes before the flush, plus eventual consistency and awkward error handling. Use it for analytics, metrics and log pipelines. Refuse it for critical data such as payments or orders, where an acknowledged write must not disappear.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · How do <code>Cache-Control: max-age</code>, <code>ETag</code> and a <code>304 Not Modified</code> response work together?</summary>
+
+`max-age` says how many seconds a response stays **fresh**. Inside that window the browser or CDN reuses it without contacting the server. Once it is stale, the client **revalidates**: it sends the stored `ETag` in an `If-None-Match` header. If the resource is unchanged the server answers `304 Not Modified` with no body, and the cached copy is fresh again. Otherwise it sends `200 OK` with the new content. Revalidation still costs a round trip, but it saves resending the body.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · You cache CSS and JavaScript for a year, then ship a fix. How do users get the new file?</summary>
+
+Change the URL, not the cache. Put a content hash or version in the file name (`app.3f9a1c.js`) and serve it with `Cache-Control: max-age=31536000, immutable`. The HTML that references it is served with a short lifetime or `no-cache`, so a deploy updates the HTML, which points at the new URL, and the old file simply stops being requested. This is **cache busting**. Purging a CDN cannot reach the copies already sitting in users' browsers, which is why changing the URL is the standard answer.
 
 </details>
 
 ### ♻️ Eviction, TTL and Freshness
 
 <details>
-<summary><strong>Q7 · Mid</strong> · Compare LRU, LFU, FIFO and TTL. Which is the usual default?</summary>
+<summary><strong>Q13 · Mid</strong> · Compare LRU, LFU and FIFO eviction. Which is the usual default?</summary>
 
-**LRU** evicts the entry not accessed for the longest time and is the default (a linked list plus a hash map gives O(1) access and eviction). **LFU** evicts the lowest access count, which suits trending content, but new items start with low frequency and get evicted easily. **FIFO** evicts the oldest insert and ignores usage, so it is rarely used. **TTL** is not an eviction order but an expiry for freshness. In practice you combine **TTL + LRU**: expire old data, and evict the least recent when memory is full. Note that Redis itself ships with `noeviction` (writes fail when memory is full), so for a cache you set `maxmemory-policy allkeys-lru` explicitly.
+**LRU** evicts the entry not accessed for the longest time and is the default (a linked list plus a hash map gives O(1) access and eviction). **LFU** evicts the lowest access count, which suits content with lasting popularity, but new items start with a low count and get evicted easily, so Redis's LFU decays counts over time. **FIFO** evicts the oldest insert and ignores usage, so it is rarely used. In practice you combine **TTL + LRU**. Redis recommends `allkeys-lru` as a good default when a subset of keys gets most of the traffic. Its LRU is approximate: it samples a few keys (5 by default) and evicts the oldest of them, which saves memory and behaves almost like true LRU.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · Pick an eviction policy and TTL for user profiles, the trending feed and session data. Justify them.</summary>
+<summary><strong>Q14 · Senior</strong> · Pick an eviction policy and TTL for user profiles, the trending feed and session data. Justify them.</summary>
 
 Use LRU everywhere and vary the TTL by how fast the data changes and how wrong it may be. **User profiles**: about 10 minutes, since they are read on every page load but edited rarely, and you also delete the key on update. **Trending feed**: about 1 minute, because it is an expensive aggregation that only needs minute-level freshness. **Session data**: about 30 minutes. Static content can sit for around a day. A longer TTL raises the hit rate but widens the staleness window, and that is the trade-off to state.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · A user changes their profile photo but still sees the old one. Why, and how do you fix it?</summary>
+<summary><strong>Q15 · Senior</strong> · A user changes their profile photo but still sees the old one. Why, and how do you fix it?</summary>
 
-The database was updated but the cache still holds the old value until it is invalidated or expires. Fixes, in order of preference: **invalidate on write** (delete the key so the next read refetches), a **short TTL** that caps staleness (for example 60 seconds), or **accepting eventual consistency** for data like feeds and metrics. The choice is freshness against complexity and load. Invalidation is the most common because it is cheap and precise.
-
-</details>
-
-<details>
-<summary><strong>Q10 · Staff</strong> · Even with "update the DB, then delete the cache key", stale data can survive. How, and what do you do about it?</summary>
-
-There is a race. A reader misses, reads the old value from the database, then the writer updates the database and deletes the key, and finally the reader writes its old value into the cache. The stale entry now stays until the TTL runs out. Mitigations: keep a **TTL** as a backstop, use **lease tokens** so a fill that raced with an invalidation is rejected, or invalidate from the database's change log (Facebook's McSqueal reads the MySQL binlog). You still end up with bounded staleness, not strict consistency, so say that data needing strict freshness should not rely on a cache.
+The database was updated but the cache still holds the old value until it is invalidated or expires. Fixes, in order of preference: **invalidate on write** (delete the key so the next read refetches), a **short TTL** that caps staleness (for example 60 seconds), or **accepting eventual consistency** for data like feeds and metrics. The choice is freshness against complexity and load. Invalidation is the most common because it is cheap and precise. If the photo is a file on a CDN, also give the new photo a new URL, since deleting the Redis key does nothing to the CDN or browser copy.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Mid</strong> · How do you design cache keys, and how do you handle a schema change?</summary>
+<summary><strong>Q16 · Staff</strong> · Even with "update the DB, then delete the cache key", stale data can survive. How, and what do you do about it?</summary>
 
-Use namespaced, readable keys such as `v2:user:123:profile`, so there are no collisions (`123` alone is ambiguous) and metrics can be grouped by entity type. Put a **version prefix** in the key. When the cached data's schema changes, bump the version. Old keys become unreachable and LRU evicts them, so you need no explicit invalidation sweep. The trade-off is a cold cache for that data right after the bump.
+There is a race. A reader misses, reads the old value from the database, then the writer updates the database and deletes the key, and finally the reader writes its old value into the cache. The stale entry now stays until the TTL runs out. Mitigations: keep a **TTL** as a backstop, use **leases** so a fill whose token was invalidated by a delete is rejected, or drive invalidation from the database's commits (Facebook's mcsqueal daemons read the statements each database commits and broadcast the deletes). You still end up with bounded staleness, not strict consistency, so say that data needing strict freshness should not rely on a cache.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Mid</strong> · How do you design cache keys, and how do you handle a schema change?</summary>
+
+Use namespaced, readable keys such as `v2:user:123:profile`, so there are no collisions (`123` alone is ambiguous) and metrics can be grouped by entity type. Put a **version prefix** in the key. When the cached data's schema changes, bump the version. Old keys become unreachable and LRU evicts them, so you need no explicit invalidation sweep. The trade-off is a cold cache for that data right after the bump, so bump during low traffic or warm the new keys first.
 
 </details>
 
 ### ⚡ Failure and Scale Scenarios
 
 <details>
-<summary><strong>Q12 · Senior</strong> · A hugely popular key expires and 1,000 requests hit the database at once. What is this, and how do you stop it?</summary>
+<summary><strong>Q18 · Senior</strong> · A hugely popular key expires and 1,000 requests hit the database at once. What is this, and how do you stop it?</summary>
 
 It is a **cache stampede** (thundering herd). Options: **request coalescing** (single flight), where one request rebuilds the value and the rest wait for it; **cache warming**, refreshing popular keys before they expire; **probabilistic early expiration**, where requests randomly refresh the entry as the TTL nears its end; or a **long TTL with invalidation on writes**, so expiry is not the trigger, and coalesce the refill, because an invalidation also produces a miss that can start a stampede. Coalescing is the usual first answer. The trade-off is that waiting requests see added latency while the rebuild runs.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · How does Facebook's <strong>lease token</strong> differ from an in-process single-flight lock?</summary>
+<summary><strong>Q19 · Staff</strong> · How does Facebook's <strong>lease</strong> differ from an in-process single-flight lock?</summary>
 
-With a lease, the **cache itself** hands one client a lease token on a miss, meaning "you may fetch from the database". Other clients that miss the same key are told to wait and retry, then read the cached value. Because the cache coordinates, it works across all app servers. An in-process single-flight (Go's `singleflight`, Guava's `LoadingCache`) only collapses duplicates inside one process. With 50 app servers you can still send 50 database queries for one key. The lease costs extra cache logic and a wait path for clients.
-
-</details>
-
-<details>
-<summary><strong>Q14 · Senior</strong> · After a deploy, a whole batch of keys expires in the same second and the database spikes. What went wrong?</summary>
-
-Every key got the same TTL, so they all expire together, a **cache avalanche**. Add **TTL jitter**: a random extra 10-20% on top of the base TTL, so a 600s TTL becomes anything from 600s to 720s and misses spread out over time. It differs from a stampede, which is one hot key expiring, while an avalanche is many keys expiring together. Jitter costs a little extra staleness on some keys, which is almost always fine.
+With a lease, the **cache server itself** hands one client a 64-bit token on a miss, meaning "you may fill this key". By default it issues at most one token per key every 10 seconds, and other clients that miss in that window are told to wait briefly and retry, by which time the value is usually cached. Because the cache coordinates, it works across all app servers. An in-process single flight (Go's `singleflight`, Guava's `LoadingCache`) only collapses duplicates inside one process, so 50 app servers can still send 50 queries for one key. Facebook reports that leases cut the peak database query rate for stampede-prone keys from 17K/s to 1.3K/s. The cost is extra cache logic and a wait path in clients.
 
 </details>
 
 <details>
-<summary><strong>Q15 · Senior</strong> · An attacker keeps requesting user IDs that do not exist. Every request misses the cache and hits the database. What do you do?</summary>
+<summary><strong>Q20 · Senior</strong> · After a deploy, a whole batch of keys expires in the same second and the database spikes. What went wrong?</summary>
+
+Every key got the same TTL, so they all expire together, a **cache avalanche**. Add **TTL jitter**: a random extra amount on top of the base TTL, for example up to 10%, so a 600s TTL becomes anything from 600s to 660s and misses spread out over time. It differs from a stampede, which is one hot key expiring, while an avalanche is many keys expiring together. Jitter costs a little extra staleness on some keys, which is almost always fine.
+
+</details>
+
+<details>
+<summary><strong>Q21 · Senior</strong> · An attacker keeps requesting user IDs that do not exist. Every request misses the cache and hits the database. What do you do?</summary>
 
 This is **cache penetration**. **Negative caching** stores a sentinel for "not found" with a short TTL (for example 60 seconds), so repeated bad IDs are answered from the cache. It does not help if the attacker uses a fresh random ID every time, and it fills the cache with junk. For that, put a **Bloom filter** of all existing IDs in front, which cheaply answers "definitely does not exist" without a database query. A false-positive rate around 1% is acceptable, because a false positive only means one normal lookup. The cost is keeping the filter updated on every insert, and you still rate-limit per client.
 
 </details>
 
 <details>
-<summary><strong>Q16 · Staff</strong> · One celebrity's profile key gets 1M requests/second and overloads a single Redis shard. How do you fix it?</summary>
+<summary><strong>Q22 · Staff</strong> · One celebrity's profile key gets 1M requests/second and overloads a single Redis shard. How do you fix it?</summary>
 
 A **hot key** lives on one node, so adding nodes does not help. Options: **replicate the hot key** under several names (`user:x:1`, `user:x:2`, ...) and spread reads across them; add a small **in-process cache** on every app server so most reads never reach Redis; **rate-limit** abusive traffic; or push hot static content to a **CDN**. The cost is consistency. Every replica or local copy must be invalidated or expire quickly, so you accept a short staleness window for that key.
 
 </details>
 
 <details>
-<summary><strong>Q17 · Staff</strong> · Redis restarts and the cache comes back empty during peak traffic. How do you avoid a meltdown?</summary>
+<summary><strong>Q23 · Staff</strong> · Redis restarts and the cache comes back empty during peak traffic. How do you avoid a meltdown?</summary>
 
 An empty cache means a 100% miss rate, and the database takes the full load. Options: **proactive warming**, a background job that preloads the hottest keys (for example the top 10,000 users from analytics) with a small sleep so it does not overwhelm the database; **snapshot restore** from an RDB snapshot, which is fast but serves data as old as the snapshot and only works if the cached format still matches the new code; or **lazy warming**, which is slowest because the first users pay database latency. Pair any of them with request coalescing and a circuit breaker. Warm before shifting traffic, not after.
 
@@ -1713,25 +1757,65 @@ An empty cache means a 100% miss rate, and the database takes the full load. Opt
 ### 📐 Estimation and Design
 
 <details>
-<summary><strong>Q18 · Mid</strong> · 10M daily active users each make 20 requests a day. Estimate the database load and what a cache changes.</summary>
+<summary><strong>Q24 · Mid</strong> · 10M daily active users each make 20 requests a day. Estimate the database load and what a cache changes.</summary>
 
 That is 200M reads a day, roughly 2,300 reads per second on average (200M ÷ 86,400), and peak will be higher. A simple indexed read costs roughly 1-5ms, and the reads worth caching (joins, aggregations, assembled profile pages) often cost tens of milliseconds under load. A cache hit costs about 0.5-1ms including the network. With a target hit rate of 90% or more, the database sees about a tenth of the reads, roughly 230 per second on average. Say that the average hides peaks, so you size for peak. Then name what to cache, such as profiles that are read constantly but edited rarely.
 
 </details>
 
 <details>
-<summary><strong>Q19 · Staff</strong> · Your Redis cluster goes down entirely. What happens, and how should the design have prepared for it?</summary>
+<summary><strong>Q25 · Staff</strong> · Your cache tier goes down. What happens, and how should the design have prepared for it?</summary>
 
-Reads fall through to the database. If the hit rate was around 90%, the database suddenly takes about 10x its normal read load, which can topple it. Preparation: run Redis **redundantly** (it is a single point of failure otherwise), keep an **in-process L1 cache** for the hottest keys (Netflix's L1 absorbs 90%+ of reads), use **circuit breakers** and request coalescing so the fallback does not stampede, and be ready to shed load. The trade-off is more layers to keep consistent.
+Reads fall through to the database. If the hit rate was around 90%, the database suddenly takes about 10x its normal read load, which can topple it. Preparation: run the cache **redundantly** (it is a single point of failure otherwise), keep an **in-process L1 cache** for the hottest keys, use **circuit breakers** and request coalescing so the fallback does not stampede, and be ready to shed load. For a few failed nodes, Facebook sends misses to a small **Gutter** pool (about 1% of its memcached servers) with short-lived entries, instead of rehashing keys onto the survivors, which could overload them with hot keys. The trade-off is more layers to keep consistent.
 
 </details>
 
 <details>
-<summary><strong>Q20 · Staff</strong> · Design a two-tier (L1 + L2) cache. What are the trade-offs?</summary>
+<summary><strong>Q26 · Staff</strong> · Design a two-tier (L1 + L2) cache. What are the trade-offs?</summary>
 
-L1 is an in-process cache in each app server: small (for example 10K entries), about 0.01ms, with a short TTL (for example 30 seconds). L2 is a shared Redis cluster with millions of entries at about 1ms and a longer TTL (10 minutes). A miss in both goes to the database (a few ms for a simple indexed read, tens of ms or more for an expensive query). On an L2 hit, populate L1. Together they serve about 99% of reads, so the database sees under 1%. The cost is consistency: each server has its own L1, so an invalidation that only deletes the Redis key can leave stale values in L1 for up to its TTL. Keep L1 TTLs short for that reason.
+L1 is an in-process cache in each app server: small (for example 10K entries), about 0.01ms, with a short TTL (for example 30 seconds). L2 is a shared Redis cluster with millions of entries at about 1ms and a longer TTL (10 minutes). A miss in both goes to the database (a few ms for a simple indexed read, tens of ms or more for an expensive query). On an L2 hit, populate L1. Together they serve about 99% of reads, so the database sees under 1%. The cost is consistency: each server has its own L1, so an invalidation that only deletes the Redis key can leave stale values in L1 for up to its TTL. Keep L1 TTLs short for that reason, or broadcast invalidations to every server.
 
 </details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is common in caching explainers, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "Redis evicts keys with LRU by default."</summary>
+
+The default `maxmemory-policy` is `noeviction`. When memory is full, Redis returns an error for commands that add data and keeps serving reads. To use Redis as a cache you set a policy such as `allkeys-lru` (or `allkeys-lfu`) explicitly, along with `maxmemory`.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "Redis LRU always evicts the single least recently used key."</summary>
+
+Redis approximates LRU. It samples a few keys (`maxmemory-samples`, 5 by default), keeps a pool of good candidates, and evicts the oldest it has seen. True LRU would need more memory per key. Redis's own tests show the approximation is close to true LRU, and raising the sample count to 10 brings it closer at some CPU cost.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "<code>Cache-Control: no-cache</code> stops the browser from caching the response."</summary>
+
+`no-cache` lets the response be stored but forbids reusing it without revalidating with the server first. The directive that prevents storing is `no-store`. For data that changes often, `no-cache` with an `ETag` is usually better, because unchanged content comes back as a cheap `304`.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "Write-through keeps the cache and the database perfectly in sync."</summary>
+
+It writes both stores on every write, but they are still two separate writes. If one succeeds and the other fails, they disagree. A new or replaced cache node also starts empty and misses data until it is written again. That is why write-through is usually paired with lazy loading on a miss and a TTL.
+
+</details>
+
+### 📖 Sources
+
+- Redis, [Key eviction](https://redis.io/docs/latest/develop/reference/eviction/). Covers `maxmemory`, every eviction policy, `allkeys-lru` as the usual choice, hit rate from `INFO`, and the sampled LRU and LFU approximations.
+- Redis, [redis.conf (self-documented example)](https://raw.githubusercontent.com/redis/redis/unstable/redis.conf). Shows that the default `maxmemory-policy` is `noeviction`.
+- AWS, [Caching strategies (Amazon ElastiCache)](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html). Covers lazy loading (cache-aside), write-through, their failure modes and adding a TTL.
+- Nishtala et al., [Scaling Memcache at Facebook (NSDI 2013)](https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf). Covers the look-aside cache, delete over update, leases for stale sets and thundering herds, mcsqueal invalidation and the Gutter pool.
+- MDN, [HTTP caching](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Caching). Covers freshness, `max-age`, `ETag` revalidation and `304`, `no-cache` vs `no-store`, and cache busting.
 
 ---
 

@@ -343,7 +343,7 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧱 Why and How
+### 🧱 Fundamentals: Accept, Queue, Work, Notify
 
 <details>
 <summary><strong>Q1 · Mid</strong> · A "Generate Report" button takes about 45 seconds. How do you design it?</summary>
@@ -353,91 +353,178 @@ Split acceptance from processing. The web server validates the request, creates 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What do you gain and what do you pay for with async workers?</summary>
+<summary><strong>Q2 · Mid</strong> · What does the queue between the web servers and the workers actually do?</summary>
 
-You gain fast responses, **independent scaling** (small cheap web servers, GPU or compute-optimized workers), fault isolation (a crashed worker does not take down the API), and better resource use. You pay in complexity: queues, workers and job-status tracking to run, eventual consistency (the work is not done when the API returns), and monitoring of queue depth, worker health and failure rates. You also get new failure modes such as full queues and poison messages.
-
-</details>
-
-<details>
-<summary><strong>Q3 · Senior</strong> · The interviewer says "we process 1 million images a day, each takes 10 seconds". What do you conclude?</summary>
-
-One million a day is about 12 images per second. At 10 seconds each, that is about 120 seconds of processing for every second of wall clock. The web tier would be saturated and unable to serve users. So offload to an **async worker pool** on compute-optimized hardware that scales independently of the web servers. Doing this math out loud is the signal the pattern is needed.
+It is a durable **buffer**. Producers add jobs at whatever rate requests arrive, and workers take them at the rate they can process. A burst makes the queue longer instead of overloading the workers. Several workers read from the same queue as **competing consumers**: each job goes to one worker, so adding workers adds throughput. Because the queue holds the job until a worker confirms it, a crashed worker does not lose it. For example, a spike of 1,000 report requests waits in the queue while 20 workers drain it at their own pace.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Mid</strong> · Why put only the job ID on the queue and keep the job details in a database?</summary>
+<summary><strong>Q3 · Mid</strong> · Why put only the job ID on the queue and keep the job details in a database?</summary>
 
-The queue stays small and cheap. SQS has a 1 MB message limit, so you usually pass IDs anyway. The database becomes the source of truth for status, so the client can poll it and workers can update it. If the queue goes down, web servers can still accept requests and jobs wait in the database as `pending`.
+The queue stays small and cheap, and SQS caps a message at 1 MiB, so large inputs belong in a database or S3 anyway. The database becomes the **source of truth** for status, so the client can poll it and workers can update it. If the queue goes down, web servers can still accept requests and jobs wait in the database as `pending`.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What does the submit endpoint return, and how does the user find out the job finished?</summary>
+
+Return **HTTP 202 Accepted** with the job ID and a status URL, often in a `Location` header, plus `Retry-After` to tell the client how often to poll. The status endpoint reads the job table and reports `pending`, `processing`, `completed` or `failed`, with progress if you can estimate it. On completion it points to the result, such as the PDF's URL. To avoid polling, notify by email, push notification or a WebSocket update. The cost is extra database load and API surface for status tracking.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · Most job queues deliver "at least once". What does that mean for the code a worker runs?</summary>
+
+The same job can be delivered more than once, so the work must be **idempotent**. Suppose a worker sends the report email and then crashes before it tells the queue the job is done. The queue cannot tell this from a crash before the email, so it hands the job to another worker, which sends the email again. The fix is to record what each job has done and check before every side effect, for example by marking `email_sent` on the job row. This is cheaper than trying to make delivery exactly-once.
+
+</details>
+
+### ⚖️ Why and How
+
+<details>
+<summary><strong>Q6 · Mid</strong> · What do you gain and what do you pay for with async workers?</summary>
+
+You gain fast responses, **independent scaling** (small cheap web servers, GPU or compute-optimized workers), fault isolation (a crashed worker does not take down the API), and better resource use. You pay in complexity: queues, workers and job-status tracking to run, eventual consistency (the work is not done when the API returns), and monitoring of queue depth, worker health and failure rates. You also get new failure modes such as backlogs and poison messages.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · The interviewer says "we process 1 million images a day, each takes 10 seconds". What do you conclude?</summary>
+
+One million a day is about 12 images per second. At 10 seconds each, that is about 120 seconds of processing for every second of wall clock, so you need roughly 120 busy workers at the average rate and more at peak. The web tier would be saturated and unable to serve users. So offload to an **async worker pool** on compute-optimized hardware that scales independently of the web servers. Doing this math out loud is the signal the pattern is needed.
 
 </details>
 
 ### ⚙️ Queues and Workers
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Redis with BullMQ, SQS, RabbitMQ or Kafka: which queue do you pick and why?</summary>
+<summary><strong>Q8 · Senior</strong> · Redis with BullMQ, SQS, RabbitMQ or Kafka: which queue do you pick and why?</summary>
 
-In an interview, name one you know well and move on. Kafka is a safe default, and its log gives replay, fan-out and long retention, but it is not a classic work queue: worker parallelism is capped by the partition count and a slow job holds up the jobs behind it in its partition. **Redis with BullMQ** is simple and has retries, delays and priorities, but it is memory-first, so a hard crash can lose jobs. **SQS** is fully managed but charges per message and caps messages at 1 MB. **RabbitMQ** has rich routing but you must run clusters yourself. The key requirement is a durable queue that handles concurrent workers without duplicating work.
+In an interview, name one you know well and move on. Kafka is a safe default, and its log gives replay, fan-out and long retention, but it is not a classic work queue: worker parallelism is capped by the partition count and a slow job holds up the jobs behind it in its partition, unless you use share groups (production-ready since Kafka 4.2), which lift both limits and give up ordering. **Redis with BullMQ** is simple and has retries, delays and priorities, but it is memory-first, so a hard crash can lose jobs. **SQS** is fully managed, with visibility timeouts and dead letter queues built in, but charges per request and caps messages at 1 MiB. **RabbitMQ** has rich routing but you must run clusters yourself. The key requirement is a durable queue that hands each job to one worker at a time.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Servers, serverless functions, or containers for the workers?</summary>
+<summary><strong>Q9 · Senior</strong> · Servers, serverless functions, or containers for the workers?</summary>
 
-**Plain servers** (10 to 20 worker processes per machine) are simplest and easy to debug, and long jobs are fine, but you pay for idle capacity. **Serverless** scales automatically and suits spiky load, but jobs are limited to 15 to 60 minutes, cold starts add latency, and local storage is minimal. **Containers** on Kubernetes or ECS sit in the middle: long jobs and automatic scaling, with more setup. Default to regular servers unless the interviewer pushes toward serverless.
+**Plain servers** (10 to 20 worker processes per machine) are simplest and easy to debug, and long jobs are fine, but you pay for idle capacity. **Serverless** scales automatically and suits spiky load, but every run has a hard time limit (AWS Lambda's maximum is 30 minutes), cold starts add latency, and local storage is minimal. **Containers** on Kubernetes or ECS sit in the middle: long jobs and automatic scaling, with more setup. Default to regular servers unless the interviewer pushes toward serverless, and never put a job that can outrun the limit on serverless.
 
 </details>
 
 ### 💥 Failure Scenarios
 
 <details>
-<summary><strong>Q7 · Senior</strong> · A worker crashes in the middle of a job. How does the system recover, and how long does it take?</summary>
+<summary><strong>Q10 · Senior</strong> · A worker crashes in the middle of a job. How does the system recover, and how long does it take?</summary>
 
-Another worker retries the job. The queue detects the crash through a **heartbeat** or lease: an SQS visibility timeout, a RabbitMQ heartbeat interval, or a Kafka session timeout. If the interval is too long, crashes delay jobs. If it is too short, you can mark jobs failed while they still run, for example during a garbage collection pause. Pick the longest interval users can tolerate, and 10 to 30 seconds is a reasonable start.
-
-</details>
-
-<details>
-<summary><strong>Q8 · Senior</strong> · One bad job crashes every worker that touches it. What do you do?</summary>
-
-That is a **poison message**. Without a limit it retries forever, wastes cycles and can take down the fleet. After a set number of failures, usually 3 to 5, move it to a **dead letter queue** (an SQS redrive policy or a RabbitMQ dead letter exchange). Healthy work continues. Humans investigate the DLQ, fix the bug or the data, and re-enqueue. Alert on DLQ growth, because a growing DLQ signals a bug.
+Another worker retries the job once the queue decides the first one is gone. In SQS this is the **visibility timeout** (30 seconds by default): a received message is hidden, and if the worker does not delete it in time it reappears. A long job keeps its lease with a **heartbeat** that extends the timeout (`ChangeMessageVisibility`), up to SQS's 12-hour limit. RabbitMQ redelivers unacknowledged messages when the consumer's connection drops, and a Kafka consumer loses its partitions if it misses heartbeats or stops calling `poll()`. A short lease mis-detects slow jobs, for example during a garbage collection pause, and a long lease delays recovery, so 10 to 30 seconds with a heartbeat is a reasonable start.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · A user clicks "Generate Report" three times. How do you avoid three jobs and three emails?</summary>
+<summary><strong>Q11 · Senior</strong> · One bad job crashes every worker that touches it. What do you do?</summary>
 
-Use an **idempotency key** that identifies the operation. For user actions, combine user ID, action and a time bucket. For system jobs, derive it from the input. On submit, look up the key. If a job exists, return its ID, and otherwise create the job and store the key. Also make the work itself idempotent, so a retried job checks whether the email was sent or the file processed before acting. Otherwise side effects such as double emails or charges still happen on retry.
+That is a **poison message**. Without a limit it retries forever, wastes cycles and can take down the fleet. After a set number of failures, usually 3 to 5, move it to a **dead letter queue**: in SQS a redrive policy with `maxReceiveCount`, in RabbitMQ a dead letter exchange. Healthy work continues. Humans investigate the DLQ, fix the bug or the data, and re-enqueue. Alert on DLQ growth, because a growing DLQ signals a bug.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · A user clicks "Generate Report" three times. How do you avoid three jobs and three emails?</summary>
+
+Use an **idempotency key** that identifies the operation. For user actions, the client can send a key per click (an `Idempotency-Key` header), or the server can combine user ID, action and a time bucket. For system jobs, derive it from the input. On submit, look up the key. If a job exists, return its ID, and otherwise create the job and store the key under a unique constraint so two concurrent submits cannot both win. Also make the work itself idempotent, so a retried job checks whether the email was sent before sending it again.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · The web server commits the job row, then the push to the queue fails. What happens, and how do you fix it?</summary>
+
+The job is stuck in `pending` forever, because no message will ever reach a worker. This is the **dual-write problem**: the database and the queue cannot be updated in one transaction. Two common fixes:
+
+- A **sweeper** re-enqueues jobs that have sat in `pending` longer than a threshold. Workers must tolerate the occasional duplicate this creates.
+- A **transactional outbox**: write the job row and an outbox row in one transaction, and a relay publishes outbox rows to the queue.
+
+Either way, delivery becomes at-least-once, which is why the worker must be idempotent.
 
 </details>
 
 ### 📈 Scale and Workflows
 
 <details>
-<summary><strong>Q10 · Senior</strong> · Black Friday brings 10x the jobs and the queue grows to millions. What do you do?</summary>
+<summary><strong>Q14 · Senior</strong> · Black Friday brings 10x the jobs and the queue grows to millions. What do you do?</summary>
 
-Apply **backpressure** and scale. Set a queue-depth limit and reject new jobs with a fast "system busy" response, rather than accepting work you cannot finish. **Autoscale workers on queue depth**, not CPU, because by the time CPU is high the queue is already backed up. Scale back down as it drains. Unbounded queues mean memory growth and wait times of hours.
+Apply **backpressure** and scale. Set a queue-depth limit and reject new jobs with a fast "system busy" response, rather than accepting work you cannot finish. **Autoscale workers on queue depth**, not CPU, because by the time CPU is high the queue is already backed up. Also watch the **age of the oldest message**: depth says how much work is waiting, age says how late it already is. Make sure downstream databases and APIs can absorb the extra workers, or scaling only moves the bottleneck. Rejecting work is not always right: an order system usually accepts every order and prioritizes behind the scenes.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · Reports take 5 seconds or 5 hours and share one queue. What breaks and how do you fix it?</summary>
+<summary><strong>Q15 · Staff</strong> · Reports take 5 seconds or 5 hours and share one queue. What breaks and how do you fix it?</summary>
 
 Long jobs cause **head-of-line blocking**: a quick report waits hours behind a year-end export, worker utilization is uneven, and autoscaling is hard because durations are unpredictable. Separate queues by expected duration: a fast queue with many small workers and a slow queue with fewer, larger ones. If duration is unknown, start in the fast queue and move jobs that exceed a time limit. Another option is to split big jobs into smaller chunks, like batching followers in feed fan-out.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · A report needs three steps: fetch data, generate the PDF, then email it. How do you coordinate them?</summary>
+<summary><strong>Q16 · Staff</strong> · Workers were down for an hour while jobs kept arriving. How long does recovery take, and what do you do about it?</summary>
+
+Longer than the outage. New jobs keep arriving while you work off the old ones, so even at **double** capacity it takes about another hour to catch up. A short stall can turn into a long one. Ways to recover faster:
+
+- Scale workers out hard, if downstream databases and APIs can take the load.
+- **Sideline old jobs** to a backlog queue and serve fresh ones first, since users care most about the job they just submitted.
+- **Drop** jobs whose result is no longer useful, for example updates a later full sync will redo anyway.
+- Move one noisy tenant's excess to a **spillover queue** so it does not delay everyone else.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Senior</strong> · A user cancels a report that is already running. How do you support that?</summary>
+
+Expose cancel on the job resource, for example `DELETE` on the status URL. It sets a `cancel_requested` flag on the job row. A job still in the queue is skipped when a worker picks it up. A running worker checks the flag between steps and stops, then the job moves to `canceled`. If the job already had side effects, decide whether to roll them back or run a compensating action. A worker cannot be stopped mid-instruction, so cancel is cooperative and takes effect at the next check.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Staff</strong> · A report needs three steps: fetch data, generate the PDF, then email it. How do you coordinate them?</summary>
 
 For a simple chain, each worker enqueues the next step before marking itself complete, and each job carries full context (workflow ID, step, previous steps, data location) so steps retry independently. For branching or parallel flows, use an orchestrator such as AWS Step Functions, Temporal or Airflow. They give per-step retries and visibility into where a workflow is stuck. The trade-off is added complexity, so only use one when dependencies are truly complex. The Multi-Step Processes pattern covers this in depth.
 
 </details>
 
-<details>
-<summary><strong>Q13 · Mid</strong> · How does the user find out the job finished, and what do you expose for status?</summary>
+### 🪤 Spot the Mistake
 
-Return the job ID at once and keep a status endpoint backed by the job table (`pending`, `processing`, `completed`, `failed`), which the client can poll for progress or queue position. For completion, notify by email, push notification or a WebSocket update. The cost is extra database load and API surface for status tracking, which is part of why this pattern adds complexity.
+Each claim below is commonly repeated about background jobs, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "The visibility timeout guarantees that only one worker ever processes a message."</summary>
+
+It only makes that likely. SQS standard queues deliver **at least once**, and AWS's own docs say a message can still be delivered more than once inside the visibility timeout. A worker that runs past the timeout also lets a second worker start the same job. Design every job to be safe to run twice.
 
 </details>
+
+<details>
+<summary><strong>M2</strong> · "Queues make a system more available, so a backlog is harmless. The work just finishes a bit later."</summary>
+
+A backlog can become an outage of its own. Amazon's Builders' Library points out that after an hour-long stall, even double capacity needs another hour to catch up. By then many results are too late to be useful. Watch the age of the oldest message, and plan how to drain or shed a backlog before you need to.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "Serverless workers can't run anything longer than 15 minutes."</summary>
+
+This is outdated. AWS Lambda's maximum timeout is now 1,800 seconds (30 minutes), and longer for some Lambda Managed Instances invocations. The point still holds that serverless has a hard cap, so jobs that can run for hours belong on containers or servers, or split into steps under an orchestrator.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "An SQS message can only hold 256 KB, so you can never put job data in it."</summary>
+
+This is outdated. SQS raised the maximum message size from 256 KiB to 1 MiB in August 2025. Sending only the job ID is still good practice, because the database stays the source of truth for status and large inputs such as videos belong in S3.
+
+</details>
+
+### 📖 Sources
+
+- Microsoft Azure Architecture Center, [Asynchronous Request-Reply pattern](https://learn.microsoft.com/en-us/azure/architecture/patterns/async-request-reply). The 202 Accepted response, status endpoint, `Location` and `Retry-After` headers, cancellation and idempotency keys.
+- AWS, [Amazon SQS visibility timeout](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html). The 30-second default, heartbeat extension, the 12-hour limit and at-least-once delivery.
+- AWS, [Using dead-letter queues in Amazon SQS](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html). Redrive policies and `maxReceiveCount`.
+- AWS Builders' Library, [Avoiding insurmountable queue backlogs](https://aws.amazon.com/builders-library/avoiding-insurmountable-queue-backlogs/). Why backlogs turn into long recoveries, measuring message age, fresh-first processing and spillover queues.
+- AWS, [SQS message quotas](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html), [the 1 MiB announcement](https://aws.amazon.com/about-aws/whats-new/2025/08/amazon-sqs-max-payload-size-1mib/) and [Lambda function timeout](https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html). Current message size and serverless run-time limits.

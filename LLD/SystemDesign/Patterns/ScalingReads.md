@@ -410,7 +410,7 @@ In interviews, demonstrate that you understand both the performance benefits and
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧱 The Scaling Ladder
+### 🧱 Fundamentals: Index, Replicate, Cache
 
 <details>
 <summary><strong>Q1 · Mid</strong> · Reads are overwhelming your database. In what order do you attack the problem?</summary>
@@ -422,14 +422,14 @@ Start inside the database: add **indexes** for the columns you filter, join and 
 <details>
 <summary><strong>Q2 · Mid</strong> · Lookups by email took milliseconds at 10,000 users and now take 30 seconds at 10 million. What is wrong and what is the fix?</summary>
 
-Without an index, each lookup is a **full table scan**. At 200 bytes per row, 10 million rows is about 2 GB read to find one user, multiplied by every concurrent login. Add an index on `email`, which turns the scan into a few index lookups, roughly `O(log n)`. For compound filters, column order matters: an index on `(status, created_at)` helps queries on `status` and on both, but not on `created_at` alone. Index confidently, since under-indexing hurts more than over-indexing.
+Without an index, each lookup is a **full table scan**. At 200 bytes per row, 10 million rows is about 2 GB read to find one user, multiplied by every concurrent login. Add an index on `email`, which turns the scan into a few index lookups, roughly `O(log n)`. Each extra index costs some write time and storage, but under-indexing hurts read-heavy apps far more often than over-indexing.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · When does denormalization pay off, and when does it not?</summary>
+<summary><strong>Q3 · Mid</strong> · What is a cache-aside (look-aside) cache, and why does it take so much load off the database?</summary>
 
-It pays off in **read-heavy** systems. An `order_summary` table that duplicates user and product names replaces a multi-table join with a single-table read. The cost is that writes get more complex: renaming a user means updating many rows. So check the read/write ratio first. If writes are frequent, the complexity may not be worth it. **Materialized views** go further by precomputing expensive aggregates, such as average product ratings, in a background job.
+The application checks the cache first. On a **hit** it returns the cached value. On a **miss** it reads the database, writes the result into the cache with a TTL, and returns it. Only data someone actually asks for gets cached. It works because access is **skewed**: a small set of popular items gets most of the reads, so a modest cache absorbs most of the traffic. For example, a celebrity's profile is read constantly and stays cached, while an inactive user's profile is cached only when someone visits and then expires.
 
 </details>
 
@@ -441,37 +441,74 @@ Both spread read load, but caches usually perform better for read-heavy loads be
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Will sharding fix a read scaling problem?</summary>
+<summary><strong>Q5 · Mid</strong> · What does a CDN do for reads, and what should never go on one?</summary>
+
+A CDN is a **shared cache** at edge locations near users. A user in Tokyo gets a popular product page from a Tokyo edge instead of crossing the world to your origin, and requests the edge answers never reach your servers. Your `Cache-Control` headers decide what it may store and for how long. Cache content many users request: images, public posts, product catalogs. Never put personalized data, such as account settings or private messages, in a shared cache. Mark it `Cache-Control: private` so only the user's browser may keep it, or another user could be served it.
+
+</details>
+
+### 🗄️ Inside and Across Databases
+
+<details>
+<summary><strong>Q6 · Senior</strong> · When does denormalization pay off, and when does it not?</summary>
+
+It pays off in **read-heavy** systems. An `order_summary` table that duplicates user and product names replaces a multi-table join with a single-table read. The cost is that writes get more complex: renaming a user means updating many rows. So check the read/write ratio first. If writes are frequent, the complexity may not be worth it. **Materialized views** go further by precomputing expensive aggregates, such as average product ratings, and must be refreshed, so they are stale between refreshes.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Users filter by <code>status</code> and by <code>status</code> plus <code>created_at</code>. Which composite index do you create, and does column order matter?</summary>
+
+Create `(status, created_at)`. Column order matters because a B-tree sorts by the first column, then the second within it. The index fully serves queries on `status` alone and on both columns, and it also returns rows already sorted by `created_at` within a status. A query on `created_at` alone cannot use the leading column to narrow the scan. Since PostgreSQL 18, the planner can sometimes **skip scan** it when `status` has few distinct values, but if that query is hot, give it its own index.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Will sharding fix a read scaling problem?</summary>
 
 Sometimes, but it is mainly a write-scaling technique and adds significant operational complexity. For reads it helps in two ways: smaller datasets make queries faster, and load spreads across databases. **Functional sharding** splits by domain (users in one database, products in another). **Geographic sharding** keeps US data in US databases and EU data in EU databases for faster nearby reads. Replicas copy the whole dataset, so if the dataset itself is too big for fast queries, sharding is what shrinks it. Otherwise caching is usually more effective and easier.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · A user edits their profile, refreshes, and sees the old version. Reads go to asynchronous read replicas. What is happening, and how do you fix it?</summary>
+
+This is **replication lag**: the write landed on the primary, and the read hit a replica that has not applied it yet. The usual fix is **read-your-own-writes** routing: send that user's reads of the data they just changed to the primary for a short window after the write, or remember the write's position and only read from a replica that has caught up to it. **Synchronous replication** also removes the gap, but every write then waits for the replicas, so it adds write latency. Other users can usually tolerate a few seconds of lag.
 
 </details>
 
 ### 🧊 Caching Decisions
 
 <details>
-<summary><strong>Q6 · Mid</strong> · How do you decide on a cache TTL?</summary>
+<summary><strong>Q10 · Mid</strong> · How do you decide on a cache TTL?</summary>
 
 Derive it from the **staleness requirement**. If search results may be at most 30 seconds old, the TTL is 30 seconds. User profiles that tolerate 5 minutes get a 5-minute TTL. Most production systems combine short TTLs (5 to 15 minutes) as a safety net with active invalidation for critical data such as inventory counts. Tying the TTL to a requirement bounds your consistency guarantees.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Data in your cache changes in the database. How do you keep the cache from serving stale values, and what does each option cost?</summary>
+<summary><strong>Q11 · Senior</strong> · Your cache hit rate drops from 99% to 98%. Why might the on-call engineer get paged?</summary>
 
-**TTL only** is simplest, but you serve stale data until expiry, so tie the TTL to the staleness requirement. **Invalidate on write** (update or delete the entry as part of the database write) keeps the cache close to the database but slows writes and needs error handling if the cache call fails. **Queue the invalidations** to run asynchronously and writes stay fast, at the cost of a short stale window. **Tagged** invalidation clears every entry under a tag like `user:123:posts`, which handles dependencies but needs tag bookkeeping. **Versioned keys** make old entries unreachable instead of deleting them. Most systems pair a short TTL safety net (5 to 15 minutes) with active invalidation for critical data.
-
-</details>
-
-<details>
-<summary><strong>Q8 · Staff</strong> · An organizer changes a venue address and users must see it immediately, though it is cached in Redis, a CDN and browsers. What do you do?</summary>
-
-Avoid delete-on-write: it raises questions about which caches to clear, what if invalidation fails, and a race where a request recomputes and re-caches the old value right after the delete. Use **cache versioning**. Keep a version number in the database, incremented in the same transaction as the update. Readers fetch the version, build a key like `event:123:v42`, and read or fill that key. After a write the key becomes `v43`, so old entries are just unreachable. Costs: two cache lookups per read, old versions to expire by TTL, and it suits single entities, not computed data like feeds.
+Because the database sees the **misses**, and misses just doubled: from 1% of reads to 2%. At 100,000 reads per second, that is 1,000 database queries per second becoming 2,000. Size the database for the miss rate you could realistically hit, not the happy-path one, and alert on hit-rate changes. The same logic explains why a cache flush or a fresh, empty cache cluster can take the database down.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · Versioned keys don't fit a feed. A user deletes a post that sits in many cached feeds. What do you do?</summary>
+<summary><strong>Q12 · Senior</strong> · Data in your cache changes in the database. How do you keep the cache from serving stale values, and what does each option cost?</summary>
+
+**TTL only** is simplest, but you serve stale data until expiry, so tie the TTL to the staleness requirement. **Invalidate on write** (update or delete the entry as part of the database write) keeps the cache close to the database but slows writes and needs error handling if the cache call fails. **Queue the invalidations** to run asynchronously and writes stay fast, at the cost of a short stale window. **Tagged** invalidation clears every entry under a tag like `user:123:posts`, which handles dependencies but needs tag bookkeeping. **Versioned keys** make old entries unreachable instead of deleting them. Most systems pair a TTL safety net with active invalidation for critical data.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · An organizer changes a venue address and users must see it immediately, though it is cached in Redis, a CDN and browsers. What do you do?</summary>
+
+Avoid delete-on-write alone: it raises questions about which caches to clear, what if invalidation fails, and a race where a request recomputes and re-caches the old value right after the delete. Use **cache versioning**. Keep a version number in the database, incremented in the same transaction as the update. Readers fetch the version, build a key like `event:123:v42`, and read or fill that key. After a write the key becomes `v43`, so old entries are just unreachable. The version itself is now the one thing that must be fresh: update the cached version key on every write, or read it from the database. Costs: two lookups per read, old versions to expire by TTL, and a per-record version suits single entities. Computed data needs a counter per dependency, and a feed has too many.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · Versioned keys don't fit a feed. A user deletes a post that sits in many cached feeds. What do you do?</summary>
 
 Keep a small **deleted items cache** of recently deleted, hidden or changed post IDs. When serving a feed, filter out matches against it. You serve mostly-correct cached feeds immediately while the larger structures are properly invalidated in the background. For global CDN caching, invalidation takes time to propagate across edge locations, so critical updates can bypass CDN caching, trading performance for consistency, while less critical data uses shorter edge TTLs.
 
@@ -480,41 +517,88 @@ Keep a small **deleted items cache** of recently deleted, hidden or changed post
 ### 🔥 Hot Keys and Stampedes
 
 <details>
-<summary><strong>Q10 · Staff</strong> · A celebrity posts and one cache key goes from 50,000 to 500,000 requests per second, and the cache starts timing out. What do you do?</summary>
+<summary><strong>Q15 · Staff</strong> · A celebrity posts and one cache key goes from 50,000 to 500,000 requests per second, and the cache starts timing out. What do you do?</summary>
 
-The assumption that load spreads over many keys has broken, and one cache server cannot serialize and send that data 500,000 times a second. First use **request coalescing**: identical in-flight requests share one fetch, so the backend sees at most one request per application server. If that is not enough, use **key fanout**: store identical copies under keys like `feed:taylor-swift:1` to `:10`, and clients pick one at random, so each gets about 50,000 requests per second. The trade-offs are extra memory and more complex invalidation, since every copy must be cleared.
-
-</details>
-
-<details>
-<summary><strong>Q11 · Senior</strong> · A hot cache entry with a 1-hour TTL expires and 100,000 requests per second hit the database at once. What is this, and how do you prevent it?</summary>
-
-It is a **cache stampede**. The database, sized for about 1,000 queries per second of normal misses, takes 100,000 identical expensive queries. Options: a **distributed lock** so only one request rebuilds, which protects the backend but is fragile because a slow or failed rebuild makes thousands of requests time out. **Probabilistic early refresh** serves the cached value while each request has a small, growing chance of refreshing it in the background (for example 1% at minute 50, 5% at 55, 20% at 59). For the most critical data, run a **background refresh** job (every 50 minutes for a 1-hour TTL).
+The assumption that load spreads over many keys has broken, and one cache server cannot serialize and send that data 500,000 times a second. First use **request coalescing**: identical in-flight requests share one fetch, so the backend sees at most one request per application server. If that is not enough, use **key fanout**: store identical copies under keys like `feed:taylor-swift:1` to `:10`, and clients pick one at random, so each gets about 50,000 requests per second. A small in-process cache on each application server for that one key also works. The trade-offs are extra memory and more complex invalidation, since every copy must be cleared.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Senior</strong> · A user edits their profile, refreshes, and sees the old version. Reads go to asynchronous read replicas. What is happening, and how do you fix it?</summary>
+<summary><strong>Q16 · Senior</strong> · A hot cache entry with a 1-hour TTL expires and 100,000 requests per second hit the database at once. What is this, and how do you prevent it?</summary>
 
-This is **replication lag**: the write landed on the primary, and the read hit a replica that has not applied it yet. The usual fix is **read-your-own-writes** routing: send that user's reads of the data they just changed to the primary for a short window after the write, or remember the write's position and only read from a replica that has caught up to it. **Synchronous replication** also removes the gap, but every write then waits for the replicas, so it adds write latency. Other users can usually tolerate a few seconds of lag.
+It is a **cache stampede**. The database, sized for about 1,000 queries per second of normal misses, takes 100,000 identical expensive queries. Options: a **lock or lease** so only one request rebuilds, which protects the backend but needs a timeout and fallback in case the rebuild is slow or fails. **Probabilistic early refresh** (the XFetch algorithm) serves the cached value while each request has a small chance, growing as expiry nears, of refreshing it in the background. The window scales with how long the value takes to recompute. For the most critical data, run a **background refresh** job (every 50 minutes for a 1-hour TTL).
+
+</details>
+
+<details>
+<summary><strong>Q17 · Staff</strong> · Two requests race: one updates the database and deletes the cache entry, the other read the old row just before and writes it into the cache just after. How do you stop that stale set?</summary>
+
+Use **leases**, as Facebook's memcache does. On a miss the cache hands the reader a lease token for that key. A later delete invalidates the token. When the reader tries to write its value back, the cache rejects it because the token is no longer valid, so the stale value never lands. Handing out at most one token per key every 10 seconds also tames stampedes: other readers wait briefly and then find the fresh value. Facebook reported that leases cut the peak database query rate for stampede-prone keys from 17K/s to 1.3K/s. Short TTLs bound whatever slips through.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Senior</strong> · You bring up a new, empty cache cluster in front of a busy database. What goes wrong, and how do you avoid it?</summary>
+
+A **cold cache** has a near-zero hit rate, so almost every read falls through to the database at once, and the database was sized for the miss rate of a warm cache. Warm it before taking full traffic: shift traffic gradually, or let the cold cluster fill its misses from a warm cluster instead of the database, as Facebook's Cold Cluster Warmup does. Pre-load the hottest keys if you know them. The same plan applies after a cache flush or a restart without persistence.
 
 </details>
 
 ### 🎯 Judgment
 
 <details>
-<summary><strong>Q13 · Staff</strong> · For a URL shortener and a ticketing site, what do you cache and what do you not?</summary>
+<summary><strong>Q19 · Staff</strong> · For a URL shortener and a ticketing site, what do you cache and what do you not?</summary>
 
-A URL shortener has an extreme read/write ratio and mappings never change, so cache short-to-long URLs aggressively in Redis with no expiration and use a CDN for global traffic. The database sees only misses on unpopular links. For ticketing, cache event details, venue info and seating charts, but **never cache actual seat availability**, or you will oversell. Use read replicas for browsing and keep purchases on the primary. Do not put user-specific data in a CDN, because only one user requests it, so there is no hit-rate benefit.
+A URL shortener has an extreme read/write ratio and mappings never change, so cache short-to-long URLs aggressively in Redis with no expiration and use a CDN for global traffic. Delete the entry explicitly if a link is taken down, for example for abuse. The database sees only misses on unpopular links. For ticketing, cache event details, venue info and seating charts, but **never cache actual seat availability** for the purchase decision, or you will oversell. Use read replicas for browsing and keep purchases on the primary. Do not put user-specific data in a CDN.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Mid</strong> · When is read scaling the wrong thing to focus on?</summary>
+<summary><strong>Q20 · Mid</strong> · When is read scaling the wrong thing to focus on?</summary>
 
 For **write-heavy** systems, such as driver location updates where the ratio may be 2:1 or even 1:1. For **small scale**, where a well-indexed single database handles thousands of QPS. For **strongly consistent** systems like financial transactions or inventory, where you need aggressive invalidation and short TTLs. And for real-time collaboration, where caching hurts because every keystroke must be visible immediately. Also, if the database copes but you need lower latency, that is a different problem.
 
 </details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is commonly repeated about scaling reads, and each is wrong or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "Update the database, then delete the cache key, and the cache can never serve stale data."</summary>
+
+A concurrent reader can fetch the old row before your update and write it into the cache after your delete. The stale value then lives until its TTL. Facebook's memcache paper calls this a **stale set** and fixes it with leases: the delete invalidates the reader's lease, so its late write is rejected. Keep a TTL as a backstop either way.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "With a 99% hit rate, the database barely matters."</summary>
+
+The database still serves every miss, and misses swing fast: a drop to 98% doubles database load, and a cold or flushed cache sends nearly everything through. Size the database and its connection limits for a realistic bad day, and protect it with coalescing or leases.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "A composite index on (a, b) is useless for a query that filters only on b."</summary>
+
+That is the classic rule, and it is still the safe assumption. But since PostgreSQL 18, a B-tree index can be used with a **skip scan**: when `a` has few distinct values, the planner searches the index once per value of `a`. With many distinct values in `a` the planner does not choose it, so a hot query on `b` should still get its own index.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "Versioned cache keys get rid of cache invalidation entirely."</summary>
+
+They move it to one place. Readers find the current version through a version key or a database read, and that pointer must be updated on every write, or readers keep using the old version. Old entries are never deleted, so they need a TTL. A per-record version only covers that record. A computed result needs a counter for each thing it depends on, which works for an aggregate over one or two entity families and not for a feed built from thousands of authors.
+
+</details>
+
+### 📖 Sources
+
+- Nishtala et al., USENIX NSDI 2013, [Scaling Memcache at Facebook](https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf). Look-aside caching, leases against stale sets and thundering herds (17K/s to 1.3K/s), and cold cluster warmup.
+- Vattani, Chierichetti and Lowenstein, VLDB 2015, [Optimal Probabilistic Cache Stampede Prevention](https://www.vldb.org/pvldb/vol8/p886-vattani.pdf). The XFetch algorithm for probabilistic early refresh.
+- AWS, [Caching Best Practices](https://aws.amazon.com/caching/best-practices/). Lazy (cache-aside) caching, write-through, and why every key should carry a TTL.
+- MDN, [HTTP caching](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Caching). Shared versus private caches and why personalized responses need `Cache-Control: private`.
+- PostgreSQL, [Multicolumn Indexes](https://www.postgresql.org/docs/current/indexes-multicolumn.html) and [PostgreSQL 18 release notes](https://www.postgresql.org/docs/release/18.0/). Why the leading column matters, when B-tree skip scan applies, and the release that added it.
 
 ## 📚 Related Concepts
 

@@ -559,61 +559,91 @@ A tracked product's price in USD should not be displayed as-is to a user in Euro
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Raw samples older than 90 days must go. Why is that cheap in TimescaleDB and painful in a plain Postgres table?</summary>
+
+In a plain table, `DELETE ... WHERE observed_at < now() - interval '90 days'` removes billions of rows one by one and leaves dead rows to be garbage-collected, all while the table keeps taking writes. A TimescaleDB **hypertable** stores each time range, here a week, as its own **chunk**, so retention drops whole chunks: TimescaleDB deletes the chunk's files, with no row-by-row work and no cleanup afterwards. The same layout lets a chart query for one product skip every chunk outside the requested range, and lets closed chunks be compressed.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Watchers on a product have targets of $250, $280 and $300. The price drops to $280. How does a Redis sorted set find who to alert?</summary>
+
+A **sorted set** keeps members ordered by a numeric score, so a score range is found in O(log N + K) time, with K the matches. Keep `watchers:{product_id}` with score `target_price_cents` and member `watcher_id`. A watcher fires when the price is at or below its target, so you want targets at or above the new price: `ZRANGEBYSCORE watchers:{product_id} 28000 +inf` returns the $280 and $300 watchers, and the $250 one keeps waiting. The reverse range, `0` to `28000`, returns the $250 and $280 watchers: it alerts the one whose target has not been reached. Only after finding triggered watchers do you touch Postgres for delivery preferences, and index updates on watcher create and delete are O(log N). On Redis 6.2 and later, `ZRANGE ... BYSCORE` replaces the deprecated `ZRANGEBYSCORE`.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · A token bucket holds 10 tokens and refills 2 per second. 50 scrape jobs become due at the same moment. What happens?</summary>
+
+A **token bucket** allows a burst up to its size and, over time, a rate equal to its refill rate. Ten jobs each take a token and go out at once. The other 40 are refused and must back off and retry, and from then on about 2 go out per second, so the batch needs roughly 20 more seconds. Keeping the bucket in shared Redis, checked and decremented by one atomic Lua script, makes the limit hold across every worker: adding workers never raises the rate past the bucket's. Stripe uses the same algorithm for its API rate limits.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · The Alert Matcher saves an alert, then calls the email service, and crashes in between. What happens on restart, and what fixes it?</summary>
+
+This is the **dual-write problem**: two systems updated without a shared transaction. If the alert is saved as sent and the email never went out, the user misses the deal. If you send first and crash before saving, the retry sends a second email. The **transactional outbox** fixes it: write the alert and an outbox row in the same database transaction, and let a separate delivery worker read the outbox and send. A crash can then only cause a resend, never a lost alert, so the receiver deduplicates on `(alert_id, delivery_channel)`.
+
+</details>
+
 ### 📐 Requirements and Scale
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What is hard about a price tracking service, and what scale numbers matter?</summary>
+<summary><strong>Q5 · Mid</strong> · What is hard about a price tracking service, and what scale numbers matter?</summary>
 
 The UI and alert logic are easy. The hard part is the **data pipeline**: re-scraping hundreds of millions of products politely, deduplicating noisy samples, and fanning alerts out quickly. Scale: about 500M products in the marketplace (you track only those someone watches plus a popular long tail), about 1M active extension users, and tens of millions of cumulative watchers. Targets are a notification within about 1 hour of a price change, chart reads under 500 ms p99, and availability over consistency (charts can lag by minutes). Scrapers must respect `robots.txt` and rate limits.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What are the entities, and how is a price sample modelled?</summary>
+<summary><strong>Q6 · Mid</strong> · What are the entities, and how is a price sample modelled?</summary>
 
-`Product` (canonical marketplace ID, slow-changing metadata), `PriceSample`, `Watcher` (user, product, optional `target_price_cents`), `Alert` (write-once log of what was sent) and `User`. A `PriceSample` is an **immutable time-series row** keyed by `(product_id, observed_at)` with price in cents, currency, availability, source (scraper or extension) and variant. A bad sample is flagged and excluded from charts, never updated, so the table stays insert-only, which suits time-series engines.
+`Product` (canonical marketplace ID, slow-changing metadata), `PriceSample`, `Watcher` (user, product, optional `target_price_cents`), `Alert` (write-once log of what was sent) and `User`. A `PriceSample` is an **immutable time-series row** keyed by `(product_id, observed_at)` with price in minor units, currency, availability, source (scraper or extension) and variant. A bad sample is flagged and excluded from charts, never corrected or deleted, so the table stays effectively insert-only, which suits time-series engines.
 
 </details>
 
 ### 🕷️ Scraping and Sample Quality
 
 <details>
-<summary><strong>Q3 · Senior</strong> · How do you scrape a marketplace at scale without getting banned?</summary>
+<summary><strong>Q7 · Senior</strong> · How do you scrape a marketplace at scale without getting banned?</summary>
 
-Treat the scraper fleet as first-class infrastructure. Workers pop due jobs from a **URL frontier** (a Redis sorted set by `next_scrape_at`), check a shared per-`(hostname, egress_ip)` **token bucket** (Redis plus Lua, for example about 2 requests per second per IP), and use a rotating proxy pool with health tracking, so IPs that see a CAPTCHA, 429 or 403 go into cooldown (for example 2 to 6 hours). Vary headers and fingerprints, because a static User-Agent is blocked within hours, and cache and honor `robots.txt`. A single process enforcing limits is a point of failure, so politeness is distributed through the shared bucket.
+Treat the scraper fleet as first-class infrastructure. Workers pop due jobs from a **URL frontier** (a Redis sorted set by `next_scrape_at`), check a shared per-`(hostname, egress_ip)` **token bucket** (Redis plus Lua, for example about 2 requests per second per IP), and use a rotating proxy pool with health tracking, so IPs that see a CAPTCHA, 429 or 403 go into cooldown (for example 2 to 6 hours). Vary headers and fingerprints, because a static User-Agent is blocked within hours, and cache and honor `robots.txt` (RFC 9309 says not to trust a cached copy for more than 24 hours). A single process enforcing limits is a point of failure, so politeness is distributed through the shared bucket.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · A site changes its HTML and your parser starts returning nothing. How do you detect and handle it?</summary>
+<summary><strong>Q8 · Senior</strong> · A site changes its HTML and your parser starts returning nothing. How do you detect and handle it?</summary>
 
 Version the parsers, stamp each sample with `parser_version`, and run a **canary job** that continuously scrapes a golden set of about 1,000 products and alerts on-call when parse success falls below a threshold. Multiple parser versions can run during a rollout. Use a headless browser (Playwright) only when a static parse fails to find a price, since about 90 percent of pages parse from static HTML and the browser farm is expensive. CAPTCHA hits mark the product for delayed retry rather than blocking a worker.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · You cannot scrape 500M products uniformly. How do you schedule?</summary>
+<summary><strong>Q9 · Senior</strong> · You cannot scrape 500M products uniformly. How do you schedule?</summary>
 
 Tier by demand: tier A (at least one active watcher) about every 15 minutes, tier B (popular, unwatched) about 6 hours, tier C (long tail) about 24 hours, re-evaluated hourly. Add **adaptive frequency**: a product unchanged for 30 days stretches its interval up to a per-tier cap (for example 4x), and a detected change resets it. That can cut load 10 to 100x for stable items. Extension `change_hint` events promote a product to an urgent re-scrape, and creating a watcher promotes it immediately. Shard the frontier by `hash(product_id) % N`, and under backlog skip tier C before any tier A job slips. Track cycle time for tier A as an SLO (alert above 30 minutes).
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Samples come from retried scrapers and many extension users. How do you deduplicate?</summary>
+<summary><strong>Q10 · Senior</strong> · Samples come from retried scrapers and many extension users. How do you deduplicate?</summary>
 
-In layers: a content hash of `(product_id, variant_id, price_cents, minute_bucket)` used as the Kafka key, a short-window Redis `SETNX` key (15-minute TTL) to drop in-flight exact duplicates, and **no-op dedup**: if the price and availability equal the last stored value, only update `last_seen_at` and skip the insert. The no-op rule keeps the series sparse and can cut row volume by 95 percent or more for stable products. Variants are deduplicated and stored per `(product_id, variant_id)`. Without dedup the TSDB balloons, charts show false volatility and alerts flap.
+In layers: a content hash of `(product_id, variant_id, price_cents, minute_bucket)` used as the Kafka key, a short-window Redis `SETNX` key (15-minute TTL) to drop in-flight exact duplicates, and **no-op dedup**: if the price and availability equal the last stored value, skip the insert and record only that the product was seen. Put that `last_seen_at` on the `Product` row, not on the last sample, so samples stay immutable. The no-op rule keeps the series sparse and can cut row volume by 95 percent or more for stable products. Variants are deduplicated and stored per `(product_id, variant_id)`. Without dedup the TSDB balloons, charts show false volatility and alerts flap.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · A sample says a $300 item costs $1. What stops a million false alerts?</summary>
+<summary><strong>Q11 · Staff</strong> · A sample says a $300 item costs $1. What stops a million false alerts?</summary>
 
 Quarantine and corroboration. A sample more than 80 percent below the 30-day minimum is routed to a quarantine partition and re-examined after 30 minutes. It is promoted only if a scheduled scrape confirms it, otherwise discarded. Alert matching adds guards: the price must stay below target continuously for at least 30 minutes and be plausible versus the 90-day minimum (for example not below 20 percent of it), else the alert is deferred. The trade-off is slower alerts in exchange for trust in them.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Staff</strong> · Extension users report prices. How do you trust them?</summary>
+<summary><strong>Q12 · Staff</strong> · Extension users report prices. How do you trust them?</summary>
 
 Treat them as untrusted. Use short-lived JWTs and per-user and per-product rate limits (for example 60 per user per hour and 5 per product per user per hour), with throttled requests silently dropped via 202. Validate server-side that the price is within plus or minus 80 percent of the last known price, sending outliers to quarantine. Extension samples start as `tentative` and are promoted to `confirmed` when two independent users agree within 10 minutes or the next scrape agrees, and only confirmed samples can trigger alerts. Add per-user trust scores, and use disagreements of more than 5 percent as `change_hint` signals to the scheduler.
 
@@ -622,45 +652,46 @@ Treat them as untrusted. Use short-lived JWTs and per-user and per-product rate 
 ### 🔔 Alerts
 
 <details>
-<summary><strong>Q9 · Mid</strong> · A price changes on a popular product. How do you find affected watchers quickly?</summary>
+<summary><strong>Q13 · Senior</strong> · How do you avoid duplicate or spammy notifications?</summary>
 
-Keep a Redis sorted set `watchers:{product_id}` with score `target_price_cents` and member `watcher_id`, so a score range query returns exactly the watchers whose target is reached by the new price in O(log N + K), with no per-event database scan. Only after finding triggered watchers do you touch Postgres for delivery preferences. Index updates on watcher create and delete are O(log N). Get the direction right: a watcher triggers when its target is at or above the new price, so the query is `ZRANGEBYSCORE watchers:{product_id} {new_price} +inf`. A `0..new_price` range would instead return the watchers whose targets have not been reached.
-
-</details>
-
-<details>
-<summary><strong>Q10 · Senior</strong> · How do you avoid duplicate or spammy notifications?</summary>
-
-Write the alert row and an **outbox** row in one Postgres transaction. A delivery worker reads the outbox, sends, and marks delivered, so a crash after sending only causes a retry that the notification service deduplicates on `(alert_id, delivery_channel)`. **Coalesce** per `(user_id, product_id)` over a 5-minute window so a flash sale with many variant updates sends one notification with the lowest price. Add a 24-hour **cooldown** per watcher (or until the price rises above target and drops again), and deliver by tier: push immediately, email in 5-minute digests, SMS only on opt-in and under quotas, so slow channels never block fast ones.
+Deliver through the **outbox**, so a crash only causes a retry, which the notification service deduplicates on `(alert_id, delivery_channel)`. **Coalesce** per `(user_id, product_id)` over a 5-minute window so a flash sale with many variant updates sends one notification with the lowest price. Add a 24-hour **cooldown** per watcher (or until the price rises above target and drops again), and deliver by tier: push immediately, email in 5-minute digests, SMS only on opt-in and under quotas, so slow channels never block fast ones.
 
 </details>
 
 ### 🗄️ Storage and Charts
 
 <details>
-<summary><strong>Q11 · Senior</strong> · Why not plain Postgres for price history, and what do you use?</summary>
+<summary><strong>Q14 · Senior</strong> · Why not plain Postgres for price history, and what do you use?</summary>
 
-At 500M products with daily samples you reach billions of rows a year, and a B-tree on `(product_id, observed_at)` degrades past a few hundred million rows. **TimescaleDB** is the default: SQL ergonomics, hypertables with weekly time chunks plus hash space partitioning by `product_id`, chunk pruning on range queries, continuous aggregates and native compression. ClickHouse is the alternative for heavier analytics such as finding products at a new 90-day low. Storing only changes cuts write volume 10 to 50x.
+At 500M products with daily samples you reach billions of rows a year. A B-tree lookup on `(product_id, observed_at)` still works at that size, but the index outgrows memory, one product's rows are scattered across many pages, and retention means mass `DELETE`s. **TimescaleDB** is the default: SQL ergonomics, hypertables with weekly time chunks plus hash space partitioning by `product_id`, chunk pruning on range queries, cheap retention by dropping chunks, continuous aggregates and native compression. ClickHouse is the alternative for heavier analytics such as finding products at a new 90-day low. Storing only changes cuts write volume 10 to 50x.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · How do you serve a multi-year price chart in under 500 ms?</summary>
+<summary><strong>Q15 · Staff</strong> · How do you serve a multi-year price chart in under 500 ms?</summary>
 
 Route by range. Short ranges (for example the last 7 days) read raw samples, ranges beyond about 90 days read precomputed **daily min, max and avg** continuous aggregates, and the History Service picks the table from the requested range and granularity. The current price and last 7 days of raw samples for the top-N popular products sit in a Redis sorted set checked before the TSDB. Retention tiers: raw for 90 days hot, daily aggregates kept indefinitely, monthly aggregates exported to Parquet on S3. Chunks older than 7 days are compressed, and prices compress about 10 to 20x.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Mid</strong> · How do you handle currency in stored prices and charts?</summary>
+<summary><strong>Q16 · Mid</strong> · How do you handle currency in stored prices and charts?</summary>
 
-Store prices in cents in the retailer's native currency and never convert on write. The History Service converts for display at query time using a daily exchange-rate table, and charts label the native currency. Retrospective conversion would distort the chart as exchange rates shift.
+Store prices as integers in the currency's minor unit (cents for USD, whole yen for JPY), in the retailer's native currency, and never convert on write. The History Service converts for display at query time using a daily exchange-rate table, and charts label the native currency. Retrospective conversion would distort the chart as exchange rates shift.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · Walk through the end-to-end flow from a scrape to a user notification, and where it can fail.</summary>
+<summary><strong>Q17 · Staff</strong> · Walk through the end-to-end flow from a scrape to a user notification, and where it can fail.</summary>
 
 The scheduler pops a due job, a worker passes the token bucket and a healthy proxy, fetches and parses the page, and publishes to the Kafka `raw_samples` topic. The Sample Processor dedups, validates, quarantines suspicious values, writes to the TSDB and emits `price_change` only when the price differs from the last known one. The Alert Matcher queries the Redis watcher index, applies the sustained-low and plausibility checks, writes alert plus outbox, and delivery workers send. Failure points: blocked proxies (mark dirty, delay retry), parse breakage (canary alert), false lows (quarantine), duplicate sends (outbox plus receiver dedup), and cycle time drifting past 30 minutes (add proxy capacity or degrade tier B).
 
 </details>
+
+### 📖 Sources
+
+- TimescaleDB, [Hypertables](https://docs.timescale.com/use-timescale/latest/hypertables/), [Data retention](https://docs.timescale.com/use-timescale/latest/data-retention/about-data-retention/) and [Continuous aggregates](https://docs.timescale.com/use-timescale/latest/continuous-aggregates/about-continuous-aggregates/). Time-partitioned chunks, why dropping a chunk is faster than `DELETE`, and rollups refreshed in the background.
+- Redis, [ZRANGEBYSCORE](https://redis.io/docs/latest/commands/zrangebyscore/). Score-range queries with `+inf`, their O(log N + M) cost, and the move to `ZRANGE ... BYSCORE` in Redis 6.2.
+- Stripe, [Scaling your API with rate limiters](https://stripe.com/blog/rate-limiters). The token bucket algorithm with a central bucket that requests draw from.
+- microservices.io, [Transactional outbox](https://microservices.io/patterns/data/transactional-outbox.html). Why a service must write the message to an outbox table in the same transaction as its data.
+- IETF, [RFC 9309: Robots Exclusion Protocol](https://www.rfc-editor.org/rfc/rfc9309.html). The `robots.txt` standard and its 24-hour cache limit.

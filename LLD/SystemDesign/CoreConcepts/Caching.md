@@ -384,38 +384,75 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is a cache, and what problem does it solve?</summary>
+
+A **cache** is a small, fast copy of data whose real home, the **source of truth**, is somewhere slower, usually the database. It exists because many systems read the same data over and over, and going back to the database each time costs latency and database capacity. A read that finds the data in the cache is a **hit**. One that does not is a **miss** and must go to the database. For example, caching a feed that takes a 200 ms join to build lets later reads get it from Redis in about a millisecond, and the database stops running that join for every viewer.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is the hit ratio, and why does a small change in it matter so much?</summary>
+
+The **hit ratio** is the share of reads the cache answers without the database. The database only sees the misses, so its load depends on the miss ratio. At 10,000 reads per second, a 90% hit ratio sends 1,000 reads per second to the database, while 99% sends only 100. Going from 90% to 99% looks small but cuts database reads tenfold. That is why cache sizing, TTLs and key design are judged by what they do to the hit ratio.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Walk me through cache-aside. Why is it the default, and what is its downside?</summary>
+
+The application checks the cache first. On a hit it returns the value. On a miss it reads the database, stores the result in the cache with a TTL and returns it. On a write it updates the database, then deletes the cache entry. It is the default because it only caches data that is actually requested, which keeps the cache lean, and it works with a plain cache like Redis without special infrastructure. If the cache dies, reads still work from the database. The downside is that every miss pays a cache check plus a database read, and the first read after a write or a restart is always a miss.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · The cache is full and a new item arrives. What happens, and how is that different from a TTL expiring?</summary>
+
+When memory is full, the cache **evicts** an existing entry to make room, and the **eviction policy** picks which one, for example LRU drops the entry nobody has read for longest. A **TTL** removes an entry after a set time whether or not memory is short. They solve different problems. Eviction keeps memory bounded, and TTL bounds how stale an entry can get. Most caches use both, such as LRU eviction plus a 10-minute TTL on user profiles.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What does it mean for cached data to be stale, and why can't a cache avoid it completely?</summary>
+
+**Stale** data is a cached value that no longer matches the database. It happens because the cache is a second copy, and updating the database and the cache are two separate steps, so there is always a moment when they disagree. For example, a product's price changes in the database but the cache still shows the old price until the entry is deleted or its TTL runs out. Every caching design therefore states how stale it can be: invalidate on write for data that must be fresh, a TTL for data that can lag a little.
+
+</details>
+
 ### 🧭 When and Where to Cache
 
 <details>
-<summary><strong>Q1 · Mid</strong> · You add a cache to your design and the interviewer asks "why do you need it?" How do you justify it?</summary>
+<summary><strong>Q6 · Mid</strong> · You add a cache to your design and the interviewer asks "why do you need it?" How do you justify it?</summary>
 
 Not by reflex. First establish the problem, then quantify it. Four triggers justify one: a **read-heavy workload**, **expensive queries** (such as a 200 ms feed join), **high database CPU** (such as 80% at peak just serving repeated reads) and a **latency requirement** the database cannot meet (sub-10 ms against 30-50 ms queries). Then explain how caching solves that specific number. Be careful with simple lookups: an indexed primary-key read takes roughly 1-5 ms (often sub-millisecond on the database host, because the row is in the buffer cache), and a Redis hit still pays a network round trip of about 0.5-1 ms, so caching a cheap read buys little latency. The large gains come from caching expensive queries (joins and aggregations of 50-200 ms or more) and from taking read QPS off the primary.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Senior</strong> · Your app has 10M daily active users, each making 20 requests a day. Estimate the read load and explain why you need a cache.</summary>
+<summary><strong>Q7 · Senior</strong> · Your app has 10M daily active users, each making 20 requests a day. Estimate the read load and explain why you need a cache.</summary>
 
 10M users times 20 requests is **200M reads per day**, which is roughly 2,300 reads per second on average (200M divided by about 86,400 seconds), and peak will be higher. A simple indexed read takes roughly 1-5 ms, so a few thousand of them per second is within one tuned database's reach. The case for a cache rests on peaks several times the average, on reads that are really joins or aggregations costing tens of milliseconds, and on keeping headroom on the primary. A cache hit at about 0.5-1 ms serves most reads and takes that load off the database. The trade-off to name is the new complexity: invalidation and what happens when the cache fails.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · When is a CDN the right caching layer, and what does it buy you?</summary>
+<summary><strong>Q8 · Mid</strong> · When is a CDN the right caching layer, and what does it buy you?</summary>
 
 The safest time to introduce a **CDN** is when you serve **static media at scale**, such as images and video. A request goes to the nearest edge server, which returns its copy on a hit or fetches from your origin on a miss and stores it. Without a CDN, a server in Virginia serving a user in India adds 250-300 ms per request, while an edge server answers in 20-40 ms. Modern CDNs can also cache public API responses and HTML, but start with the media reason and expand only if the problem calls for it.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · You already have Redis. Why would you also add an in-process cache, and what goes wrong?</summary>
+<summary><strong>Q9 · Senior</strong> · You already have Redis. Why would you also add an in-process cache, and what goes wrong?</summary>
 
-An **in-process cache** reads from local memory with no network call, so it is faster than Redis. It suits small, frequently read, rarely changing data such as configuration, feature flags, small reference datasets and hot keys. The cost is that every application instance has its own copy, so data is not shared. If one instance updates or invalidates a value, the others do not know and can serve stale data. Mention it only as an optimization layer after the external cache, not as a replacement for it.
+An **in-process cache** reads from local memory with no network call, so it is faster than Redis. It suits small, frequently read, rarely changing data such as configuration, feature flags, small reference datasets and hot keys. The cost is that every application instance has its own copy, so data is not shared. If one instance updates or invalidates a value, the others do not know and can serve stale data. Keep the TTL short so copies converge, or broadcast invalidations to every instance. Mention it only as an optimization layer after the external cache, not as a replacement for it.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Mid</strong> · What do you decide to cache, and how do you design the keys?</summary>
+<summary><strong>Q10 · Mid</strong> · What do you decide to cache, and how do you design the keys?</summary>
 
 Cache data that is **read frequently, changes rarely and is expensive to fetch or compute**. User profiles fit, since they are read on every page load but edited rarely. A trending-posts feed fits because it comes from expensive aggregations but only needs a refresh every minute. Do not cache everything, because each cached item adds invalidation work. Keys should be predictable lookups, such as `user:123:profile` or `trending:posts:global`.
 
@@ -424,69 +461,108 @@ Cache data that is **read frequently, changes rarely and is expensive to fetch o
 ### 🔬 Architectures and Eviction
 
 <details>
-<summary><strong>Q6 · Mid</strong> · Walk me through cache-aside. Why is it the default, and what is its downside?</summary>
+<summary><strong>Q11 · Senior</strong> · Compare write-through and write-behind. When would you choose each?</summary>
 
-The application checks the cache first. On a hit it returns the value. On a miss it reads the database, stores the result in the cache and returns it. It is the default because it only caches data that is actually requested, which keeps the cache lean, and it works with a plain cache like Redis without special infrastructure. The downside is that a miss costs extra latency, since it pays a cache check and a database read. If you remember one pattern for interviews, make it this one.
-
-</details>
-
-<details>
-<summary><strong>Q7 · Senior</strong> · Compare write-through and write-behind. When would you choose each?</summary>
-
-**Write-through**: the application writes to the cache, which synchronously writes to the database before acknowledging. Reads are always fresh, but writes are slower and the cache can fill with data that is never read. Choose it when reads must return fresh data and slower writes are acceptable. **Write-behind**: the cache acknowledges immediately and flushes to the database asynchronously in batches. Writes are very fast, but if the cache crashes before flushing you lose data. Choose it for high write throughput where eventual consistency and occasional loss are acceptable, such as analytics and metrics pipelines.
+**Write-through**: the application writes to the cache, which synchronously writes to the database before acknowledging. Recently written data is already in the cache, but writes are slower and the cache can fill with data that is never read. Choose it when data is read back soon after it is written, so a warm, current cache entry is worth slower writes. **Write-behind**: the cache acknowledges immediately and flushes to the database asynchronously in batches. Writes are very fast, but if the cache crashes before flushing you lose data. Choose it for high write throughput where eventual consistency and occasional loss are acceptable, such as analytics and metrics pipelines.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · In a write-through design the cache update succeeds but the database write fails. What happens, and how do you deal with it?</summary>
+<summary><strong>Q12 · Senior</strong> · In a write-through design the cache update succeeds but the database write fails. What happens, and how do you deal with it?</summary>
 
-This is the **dual-write problem**: the cache and database can end up inconsistent, and the same applies if the database succeeds and the cache fails. You need retry logic and error handling, or you accept that perfect consistency is hard without distributed transactions. Note also that Redis does not natively support write-through, so you need application code or a caching library with a data store plugin. These edge cases are why write-through is less common than cache-aside in interviews.
+This is the **dual-write problem**: the cache and database can end up inconsistent, and the same applies if the database succeeds and the cache fails. You need retry logic and error handling, or you accept that perfect consistency is hard without distributed transactions. Put a TTL on the entries as a backstop so a missed update eventually heals. Note also that Redis does not natively support write-through, so you need application code or a caching library with a data store plugin. These edge cases are why write-through is less common than cache-aside in interviews.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · How does read-through differ from cache-aside, and when would you actually propose it?</summary>
+<summary><strong>Q13 · Senior</strong> · How does read-through differ from cache-aside, and when would you actually propose it?</summary>
 
 In **read-through** the application never touches the database. The cache is a smart proxy that fetches from the database on a miss, stores the value and returns it. That centralizes the caching logic, but it adds complexity and usually needs a specialized caching library or service. In cache-aside, the application owns that logic. A CDN is a form of read-through cache, because on a miss it fetches from your origin. For application-level caching with Redis, cache-aside is far more common, so propose read-through mainly when discussing CDNs or similar infrastructure.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · Which eviction policy do you choose, and how does TTL fit in?</summary>
+<summary><strong>Q14 · Senior</strong> · Which eviction policy do you choose, and how do you set it in Redis?</summary>
 
-**LRU** is the safe default: it evicts the item not accessed for the longest time and suits workloads where recent data is likely to be reused. **LFU** fits consistently popular keys, such as trending videos or top playlists, but needs a counter per key (some systems approximate it). **FIFO** ignores usage and can evict hot items, so it is rarely used. **TTL** is not an eviction policy. It expires old entries so data eventually refreshes, and it is usually combined with LRU or LFU. For example, LRU plus a 10-minute TTL on user profiles.
+**LRU** is the safe default: it evicts the item not accessed for the longest time and suits workloads where recent data is likely to be reused. **LFU** fits consistently popular keys, such as trending videos or top playlists. **FIFO** ignores usage and can evict hot items, so it is rarely used. In Redis you must choose: set `maxmemory` and a `maxmemory-policy` such as `allkeys-lru`, because the open-source default is `noeviction`, which rejects new writes once memory is full. Redis LRU and LFU are approximations that sample a few keys rather than tracking exact order. Add a **TTL** for freshness, since eviction alone never refreshes a value.
 
 </details>
 
 ### ⚠️ Failure Modes
 
 <details>
-<summary><strong>Q11 · Staff</strong> · The homepage feed is cached with a 60-second TTL. At the moment it expires, thousands of requests arrive. What happens and how do you prevent it?</summary>
+<summary><strong>Q15 · Staff</strong> · The homepage feed is cached with a 60-second TTL. At the moment it expires, thousands of requests arrive. What happens and how do you prevent it?</summary>
 
-That is a **cache stampede** (thundering herd): for a brief window every request misses and hits the database, so one query becomes hundreds or thousands, which can overload the database and cascade. The most effective fix is **request coalescing** (single flight): only one request rebuilds the entry while the others wait for its result. **Cache warming** refreshes popular keys before they expire, but it only helps with TTL-based expiration. If you invalidate on writes it will not prevent a stampede. Probabilistic early expiration is another option.
+That is a **cache stampede** (thundering herd): for a brief window every request misses and hits the database, so one query becomes hundreds or thousands, which can overload the database and cascade. The most effective fix is **request coalescing** (single flight): only one request rebuilds the entry while the others wait for its result. **Probabilistic early expiration** has each reader, shortly before expiry, decide at random to refresh early, with the chance rising as expiry nears, so usually one request rebuilds it ahead of time. **Cache warming** refreshes popular keys before they expire. When many keys share one TTL, add random jitter to the TTL so they do not all expire in the same moment.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · A user changes their profile picture, but other users keep seeing the old one. Why, and how do you fix it?</summary>
+<summary><strong>Q16 · Staff</strong> · A user changes their profile picture, but other users keep seeing the old one. Why, and how do you fix it?</summary>
 
 Most systems write to the database first, so there is a window where the cache still holds the old value. There is no perfect solution, so choose by how fresh the data must be. **Invalidate on write**: delete the cache entry after updating the database so the next read repopulates it. **Short TTLs** let slightly stale data live briefly. For feeds, metrics and analytics you can **accept eventual consistency**. For a profile, a good example is a 10-minute TTL plus deleting the entry immediately when the user edits.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · Everyone is viewing one celebrity's profile and a single Redis node is melting even though the hit rate is high. What do you do?</summary>
+<summary><strong>Q17 · Staff</strong> · You delete the cache key after every database write, yet a stale value still sometimes stays in the cache until its TTL. How?</summary>
+
+It is a **stale set**, a race between a reader and a writer. A reader misses and reads the old row from the database. A writer then updates the row and deletes the key. Finally the slow reader writes the old value it already read into the cache, and it stays there. The TTL bounds how long it lasts. Facebook's memcache fixes this with **leases**: a miss hands the reader a token, a delete invalidates that token, and the cache refuses a set whose token is no longer valid. The same leases also limit stampedes, because by default the cache hands out a token for a key only once every 10 seconds and tells other readers to wait briefly and retry.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Staff</strong> · Everyone is viewing one celebrity's profile and a single Redis node is melting even though the hit rate is high. What do you do?</summary>
 
 That is a **hot key**: the whole cache is working correctly, but one key such as `user:taylorswift` can get millions of requests per second and overload the single node or shard that owns it. Options: **replicate the hot key** on several cache nodes and load-balance reads across them, add a **local in-process fallback cache** so Redis is not pounded, and **rate limit** abusive patterns on that key. Adding more shards does not help, because the key still lives on one node.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · What happens if your Redis cluster goes down, and how do you design for it?</summary>
+<summary><strong>Q19 · Staff</strong> · What happens if your Redis cluster goes down, and how do you design for it?</summary>
 
-Requests fall back to the database, which can be crushed by the sudden spike of misses. Add **circuit breakers** so you do not overwhelm it, and use request coalescing so many requests for one key trigger one database read. A small in-process cache can serve as a last-resort layer. Staff-level answers should focus on this kind of non-obvious failure and pick one or two relevant problems instead of listing everything.
+Requests fall back to the database, which can be crushed by the sudden spike of misses. Add **circuit breakers** so you do not overwhelm it, and use request coalescing so many requests for one key trigger one database read. A small in-process cache can serve as a last-resort layer. When the cache comes back, or a new cache node joins, it is empty, so **prewarm** the hottest keys before sending it full traffic. Staff-level answers should focus on this kind of non-obvious failure and pick one or two relevant problems instead of listing everything.
 
 </details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is common in caching tutorials and interview answers, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "Redis evicts the least recently used keys by default."</summary>
+
+Open-source Redis defaults to `noeviction`. When it reaches `maxmemory` it does not drop anything. It returns errors on commands that would add data, while reads still work. To use it as a cache, set a policy such as `allkeys-lru`. Managed services can differ: ElastiCache, for example, defaults to `volatile-lru`, which only evicts keys that have a TTL.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "Reading from Redis is 50x faster than reading from the database, so caching always pays off."</summary>
+
+That compares a cache hit with a slow query. An indexed primary-key read takes roughly 1-5 ms and is often sub-millisecond on the database host, because the row is already in its buffer cache. A Redis hit still pays a network round trip of about 0.5-1 ms. The big wins come from caching expensive joins and aggregations and from taking read load off the database, not from caching cheap lookups.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "Write-through keeps the cache and the database perfectly consistent."</summary>
+
+Write-through is still two writes to two systems. If one succeeds and the other fails, they disagree, and concurrent writers can reach the two stores in different orders. Write-through narrows the stale window on writes. It does not give a transaction across both stores, so you still need retries and a TTL as a backstop.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "On a write, update the cached value instead of deleting it, so readers never miss."</summary>
+
+Updating is risky when writes overlap. Two writers can update the database in one order and the cache in the other, leaving the older value cached with nothing to correct it. Deleting is **idempotent**, so a repeated or reordered delete leaves the same result, and the next read reloads the current row. Facebook's memcache deletes on write for exactly this reason. Pay one extra miss to avoid a stale value that never heals.
+
+</details>
+
+### 📖 Sources
+
+- Redis, [Key eviction](https://redis.io/docs/latest/develop/reference/eviction/) and the reference [redis.conf](https://raw.githubusercontent.com/redis/redis/unstable/redis.conf). The eviction policies, `maxmemory`, the `noeviction` default and the sampled, approximated LRU.
+- AWS, [Caching Best Practices](https://aws.amazon.com/caching/best-practices/). Lazy caching (cache-aside) and write-through compared, TTLs on every key, deleting keys when unsure, the thundering herd, prewarming new nodes, adding randomness to TTLs, and the ElastiCache default `volatile-lru`.
+- Nishtala et al. (Facebook), [Scaling Memcache at Facebook](https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf), NSDI 2013. Memcache as a look-aside cache, delete instead of update because deletes are idempotent, and leases that prevent stale sets and thundering herds.
+- Vattani, Chierichetti and Lowenstein, [Optimal Probabilistic Cache Stampede Prevention](https://www.vldb.org/pvldb/vol8/p886-vattani.pdf), VLDB 2015. Probabilistic early expiration (XFetch) for stampede prevention.
 
 ## 📚 Related Concepts
 

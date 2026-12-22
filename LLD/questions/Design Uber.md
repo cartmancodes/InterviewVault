@@ -454,24 +454,54 @@ A single dispatch service for all 8 billion people on Earth is impractical. Shar
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: The Building Blocks
+
+<details>
+<summary><strong>Q1 · Mid</strong> · How does Redis store a driver's position so that a sorted set can answer "who is within 3 km"?</summary>
+
+`GEOADD` interleaves the bits of latitude and longitude into a 52-bit **geohash** and stores it as the driver's score in a sorted set. Points close together mostly get close scores, so an area of the map becomes a range of scores. A radius search works out the cell under the point plus its 8 neighbors, reads those score ranges, and drops anything outside the circle. Example: driver `d42` pings and `GEOADD` overwrites its score, then `GEOSEARCH ... BYRADIUS 3 km` around the pickup reads nine small ranges instead of the whole fleet. A hexagonal grid such as H3 replaces the 8 square neighbors with 6 that are all the same distance away.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What does <code>SET lock:driverId token NX PX 10000</code> do, and why must releasing the lock check the token?</summary>
+
+`NX` sets the key only if it does not exist, so only one matcher can take the lock. `PX 10000` makes it expire after 10 seconds, so a crashed matcher cannot hold the driver forever. The value is a random token unique to the holder. Release with a script that deletes the key only if it still holds your token. A plain `DEL` is unsafe: if matcher A stalls past the TTL and matcher B takes the lock, A's late `DEL` would remove B's lock and let a third matcher in.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · The matcher offers a driver, then crashes before committing the Kafka offset. What happens to that ride request, and what must the code do about it?</summary>
+
+The request is delivered again. A consumer that processes first and saves its position second gets **at-least-once** delivery: nothing is lost, but a crash between the two steps replays the message. The new matcher may offer the ride a second time, possibly to another driver. So matching must be **idempotent** on `rideId`: check the ride's current state first, and make every transition a conditional update, so a replay of work already done changes nothing.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · How does Temporal bring a workflow back after its worker crashes, and why must workflow code be deterministic?</summary>
+
+Temporal records each step of a workflow, such as an activity scheduled or completed and a timer started or fired, in an **Event History**. When a worker dies, another worker runs the workflow code again and **replays** it against that history: steps already recorded are not run again, their results are read back, and the code reaches the point where it stopped. Replay only works if the code makes the same calls in the same order every time, so workflow code must be **deterministic**. Network calls, database writes and other side effects go in **activities**, which run outside replay and are retried. Example: sending the offer push to a driver is an activity, and the 10 second wait is a persisted Temporal timer, not a `sleep` in the process.
+
+</details>
+
 ### 🎯 Requirements and Estimates
 
 <details>
-<summary><strong>Q1 · Mid</strong> · Estimate the location write load for a ride-hailing system.</summary>
+<summary><strong>Q5 · Mid</strong> · Estimate the location write load for a ride-hailing system.</summary>
 
 About 10M active drivers pinging every 4 seconds gives roughly 2.5M location writes per second on the hot path. Peak local density can reach 100K ride requests per city cell during an event. The match SLO is under 1 minute end to end with a driver accept window of about 10 seconds. These numbers drive the choice of an in-memory geo index and Kafka in front of matching.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What is the core correctness invariant, and what is explicitly out of scope?</summary>
+<summary><strong>Q6 · Mid</strong> · What is the core correctness invariant, and what is explicitly out of scope?</summary>
 
 A driver can hold at most one active ride, so there is no double-booking even under racing requests. Scope out ratings, scheduled rides, ride categories, driver onboarding and payouts, plus multi-region failover and observability. In scope are fare estimate with ETA, request and match, driver accept or decline within a window, and trip tracking through pickup, en route and completion.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Why is the driver location sent over a persistent WebSocket, and is it okay to lose some updates?</summary>
+<summary><strong>Q7 · Mid</strong> · Why is the driver location sent over a persistent WebSocket, and is it okay to lose some updates?</summary>
 
 A persistent connection avoids the overhead of 2.5M HTTPS posts per second. Losing an update is fine because the next one arrives within about 4 seconds, so the system uses the last known position for ETAs and interpolates the car icon between updates. The client also adapts its ping rate: stationary drivers drop to 30 seconds while fast-moving ones stay at 2 to 4 seconds, because 1-second pings drain 30 to 40 percent of battery per hour of driving.
 
@@ -480,21 +510,21 @@ A persistent connection avoids the overhead of 2.5M HTTPS posts per second. Losi
 ### 📍 Geo Index and Matching
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Why not store driver locations in Postgres with a B-tree on (lat, lng)?</summary>
+<summary><strong>Q8 · Senior</strong> · Why not store driver locations in Postgres with a B-tree on (lat, lng)?</summary>
 
 Write amplification from millions of pings kills the database, and a B-tree cannot efficiently answer "drivers within 3 km of this point". Redis `GEOADD` stores locations in a sorted set (a 52-bit geohash) and `GEOSEARCH ... BYRADIUS` costs O(N + log M), where N is the number of drivers in the searched box, so it depends on local density rather than fleet size. Losing a few seconds of Redis state is acceptable because drivers re-ping within 4 seconds, with AOF and Sentinel as backup. PostGIS with GiST R-tree indexes is great at low scale but struggles at 2M+ writes per second on hot cells.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Compare PostGIS, Redis geohash, H3 or S2, and a quadtree. Which do you recommend?</summary>
+<summary><strong>Q9 · Senior</strong> · Compare PostGIS, Redis geohash, H3 or S2, and a quadtree. Which do you recommend?</summary>
 
-Start with PostGIS for ergonomics, move to Redis geohash at scale because it is in-memory, simple and city-shardable, and mention H3 for the globally sharded version. H3 hexagons have equidistant neighbors, while square grids have two distances (1 and 1.41 units) that skew proximity math. Its hierarchy allows variable-resolution search, for example resolution 9 (cells about 174 m across an edge) falling back to resolution 7 (about 1.2 km edge, about 5 km² in area). Uber uses H3 for surge cells and fleet balancing. A quadtree is the textbook answer but rarely chosen in practice.
+Start with PostGIS for ergonomics, move to Redis geohash at scale because it is in-memory, simple and city-shardable, and mention H3 for the globally sharded version. H3 hexagons have equidistant neighbors, while square grids have two distances (1 and 1.41 units) that skew proximity math. Its hierarchy allows variable-resolution search, for example resolution 9 (average edge about 200 m, area about 0.1 km²) falling back to resolution 7 (average edge about 1.4 km, area about 5.2 km²). Uber built H3 for its own data science needs, such as surge cells and fleet balancing. A quadtree is the textbook answer but rarely chosen in practice.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Walk me through the matching pipeline. Why not just pick the nearest driver?</summary>
+<summary><strong>Q10 · Senior</strong> · Walk me through the matching pipeline. Why not just pick the nearest driver?</summary>
 
 `GEOSEARCH` returns the N closest drivers within about 3 km, filter by `available` and vehicle class, score by road-graph time-to-pickup, offer the top candidate and move on if they decline or time out, and refresh ETA every 30 seconds. Straight-line distance causes the "phantom car" problem: a car 0.3 miles away may need 1.5 miles of driving because of one-way streets, and showing "2 minutes" destroys trust. A good score also blends acceptance rate and current demand. Search neighboring cells too, so a driver 200 m away across a cell boundary is not missed.
 
@@ -503,21 +533,28 @@ Start with PostGIS for ergonomics, move to Redis geohash at scale because it is 
 ### 🔒 Dispatch Consistency
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Two match workers read the same available driver. How do you stop a double offer?</summary>
+<summary><strong>Q11 · Senior</strong> · Two match workers read the same available driver. How do you stop a double offer?</summary>
 
 Use two mechanisms that guard different objects. A Redis lock on `driverId` (`SET NX PX 10000`, 10 second TTL) is the dispatch mutex on the driver, and it auto-expires if the matcher crashes. Postgres compare-and-swap, `UPDATE rides SET status='ACCEPTED' WHERE rideId=? AND status='OFFERED'`, gives linearizability on the ride row. You need both, because the lock does not protect the ride and the ride row does not protect the driver. Postgres is the system of record and Redis is only the mutex.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · How do you keep a retried "accept" or state transition safe?</summary>
+<summary><strong>Q12 · Staff</strong> · Is the Redis lock on <code>driverId</code> enough to guarantee a driver is never double-booked?</summary>
+
+No. A lock with a TTL can expire while its holder is still working, for example during a long GC pause, and a Redis failover can lose a lock that was never copied to the replica. Either way a second matcher can lock the same driver. A driver who taps accept late can also land after the lock is gone. So put the final guard where the data lives: in the same Postgres transaction as the ride's compare-and-swap, move the driver row from `available` to `on_trip` only if it is still `available`. The general form is a **fencing token**: a number that rises with each lock grant, which the store checks so a stale holder's write is rejected. Redis's own lock guide tells you to use fencing tokens when correctness matters.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Senior</strong> · How do you keep a retried "accept" or state transition safe?</summary>
 
 Make every transition a conditional update on the expected source state, and make duplicates a no-op. If zero rows change, the caller reads the current state and returns it instead of a 500. The same idempotency idea applies to `POST /rides`, which carries an idempotency key header to guard retries.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · How do you shard dispatch, and why not by user ID?</summary>
+<summary><strong>Q14 · Staff</strong> · How do you shard dispatch, and why not by user ID?</summary>
 
 Shard by city or metro region, with one dispatch writer owning each cell (or a per-rider lock before assignment), so any rider's assignment is processed by exactly one writer. Sharding by `userId` balances users but puts New York and Tokyo drivers in one shard where they can never be matched. Cross-region trips such as airport to a neighboring city go through a special inter-region coordinator, not the normal dispatch path.
 
@@ -526,32 +563,40 @@ Shard by city or metro region, with one dispatch writer owning each cell (or a p
 ### ⏱ Failures and Surges
 
 <details>
-<summary><strong>Q10 · Staff</strong> · The match service crashes in the middle of an offer loop. How do you avoid dropping the rider's request?</summary>
+<summary><strong>Q15 · Staff</strong> · The match service crashes in the middle of an offer loop. How do you avoid dropping the rider's request?</summary>
 
 Encode the loop "offer A, wait 10 seconds, offer B, wait 10 seconds" as a durable workflow in Temporal (or AWS Step Functions) so a pod restart resumes it, since otherwise the request silently disappears. The workflow must also check for a rider cancellation before each new offer. The driver lock TTL already guarantees a crashed matcher does not leave a driver locked forever.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Mid</strong> · A driver goes through a tunnel and GPS drops for 2 minutes. What should happen to the trip?</summary>
+<summary><strong>Q16 · Mid</strong> · A driver goes through a tunnel and GPS drops for 2 minutes. What should happen to the trip?</summary>
 
 Do not cancel. After 30 seconds without an update, mark the driver "location unknown", keep the trip alive and show the rider "driver location temporarily unavailable". Escalate to auto-cancel and re-queue only after an extended blackout (for example 15 minutes) with no other driver activity. Cancelling on short GPS loss would cost drivers income constantly in cities.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · A concert lets out and 100K requests hit one cell in 60 seconds. How does the system cope?</summary>
+<summary><strong>Q17 · Staff</strong> · A concert lets out and 100K requests hit one cell in 60 seconds. How does the system cope?</summary>
 
-Put Kafka in front of the Match Service and partition by geohash prefix so one city's surge does not starve others, scaling consumers on lag. Expand the search radius progressively (3 km, 5 km, 8 km) as queue depth grows, and autoscale pods for the hot cell only. Treat surge pricing as an admission-control feedback loop: higher prices pull drivers in and make price-sensitive riders defer, which keeps the queue from growing without bound. It is not just a revenue feature.
+Put Kafka in front of the Match Service and partition by geohash prefix so one city's surge does not starve others, scaling consumers on lag. Expand the search radius progressively (3 km, 5 km, 8 km) as queue depth grows, and autoscale pods for the hot cell only. Treat surge pricing as an admission-control feedback loop: higher prices make price-sensitive riders defer, which keeps the queue from growing without bound. It is not just a revenue feature.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · What data-retention issue appears with location history, and how do you design for it?</summary>
+<summary><strong>Q18 · Staff</strong> · What data-retention issue appears with location history, and how do you design for it?</summary>
 
-Trip data (route, fare, timestamps) may be kept for years for billing and disputes, but precise driver location history is PII under GDPR and CCPA, often with retention near 30 days. Keep them in separate systems with different retention, access controls and deletion workflows, and build TTLs and data-class tags into the ingest pipeline from day one so compliance tooling does not require a rewrite later.
+Trip data (route, fare, timestamps) may be kept for years for billing and disputes, but precise driver location history is personal data. GDPR's **storage limitation** principle says personal data may be kept no longer than its purpose needs. It sets no fixed number of days, so the company picks and documents a short window, often around 30 days. Keep the two in separate systems with different retention, access controls and deletion workflows, and build TTLs and data-class tags into the ingest pipeline from day one so compliance tooling does not require a rewrite later.
 
 </details>
+
+### 📖 Sources
+
+- Redis, [GEOADD](https://redis.io/docs/latest/commands/geoadd/), [GEOSEARCH](https://redis.io/docs/latest/commands/geosearch/) and [Distributed locks with Redis](https://redis.io/docs/latest/develop/clients/patterns/distributed-locks/). The 52-bit geohash score, the 1+8 cell radius search and its O(N+log(M)) cost, `SET NX PX` with a token-checked release, and the advice to use fencing tokens.
+- Martin Kleppmann, [How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html). Why a lease can expire under a paused holder, and how fencing tokens make the store reject stale writes.
+- H3, [Aggregation](https://h3geo.org/docs/highlights/aggregation/) and [Tables of cell statistics across resolutions](https://h3geo.org/docs/core-library/restable/). Why hexagon neighbors are equidistant, and average cell edge length and area per resolution.
+- Temporal, [What is Temporal?](https://docs.temporal.io/temporal), [Workflow Definition](https://docs.temporal.io/workflow-definition) and [Timers and Start Delays](https://docs.temporal.io/workflow-execution/timers-delays). Durable execution through Event History replay, the determinism rule and activities, and persisted timers.
+- GDPR, [Article 5: Principles relating to processing of personal data](https://gdpr-info.eu/art-5-gdpr/). The storage limitation principle.
 
 ---
 

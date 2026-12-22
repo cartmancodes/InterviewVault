@@ -499,24 +499,54 @@ Rate limiting (throttling) is about *speed*: no more than N requests per second.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: What the Design Rests On
+
+<details>
+<summary><strong>Q1 · Mid</strong> · A token bucket holds 10 tokens and refills 1 per second. A client idle for a minute sends 15 requests at once. What happens?</summary>
+
+The first 10 pass and the last 5 get 429. The bucket stops filling at its **capacity** of 10, so a minute of idle time does not bank 60 tokens. After the burst the client gets about one request per second, the **refill rate**. That is the whole model: capacity sets the burst, refill rate sets the sustained pace, and both are computed from two stored fields when a request arrives.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What does Redis guarantee for a Lua script, and how is that different from <code>MULTI/EXEC</code>?</summary>
+
+A **Lua script** runs atomically: Redis blocks every other command until it finishes, so the script can read a value, branch on it and write, with nothing in between. **MULTI/EXEC** only queues commands and runs them in order without another client's command in the middle. The queued commands cannot use each other's results, so you cannot read and then decide. `WATCH` adds an optimistic check: `EXEC` aborts if a watched key changed, and the client retries. Keep scripts short, because a slow script blocks the whole server.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Which parts of a rate-limit response are actually standardized?</summary>
+
+Status **429 Too Many Requests** is, in RFC 6585, along with an optional **Retry-After** saying how long to wait. RFC 6585 also says caches must not store a 429. `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` are not in RFC 6585. They are a convention, and APIs disagree on details such as whether Reset is a timestamp or a number of seconds. An IETF draft defines standard `RateLimit` and `RateLimit-Policy` fields, for example `RateLimit-Policy: "burst";q=100;w=60` for 100 requests per 60 seconds.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · How does Redis Cluster decide which node holds a rate-limit key, and what is a hash tag for?</summary>
+
+The key space is split into 16,384 **hash slots**. A key's slot is `CRC16(key) mod 16384`, and each primary owns a range of slots, so one client's key always lands on one primary. A **hash tag** hashes only the part inside braces. `rl:{user42}:minute` and `rl:{user42}:hour` share a slot, so one Lua script can check both limits at once. Without the tag they may sit on different nodes, and Redis Cluster supports multi-key operations only on keys that share a slot.
+
+</details>
+
 ### 📐 Requirements and Placement
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the requirements and scale for a distributed rate limiter?</summary>
+<summary><strong>Q5 · Mid</strong> · What are the requirements and scale for a distributed rate limiter?</summary>
 
 Identify the client by user ID, IP or API key and enforce configurable rules, such as 100 req/min per user. Reject excess traffic with **HTTP 429** and `X-RateLimit-Remaining`, `X-RateLimit-Reset` and `Retry-After` headers, and let the most restrictive layered rule win. Non-functionals: under 10 ms overhead, **1M+ requests per second** across 100M+ DAU, high availability with eventual consistency, and the limiter must never cause an outage itself.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Where does the limiter live: in the app, a separate service, or the gateway?</summary>
+<summary><strong>Q6 · Mid</strong> · Where does the limiter live: in the app, a separate service, or the gateway?</summary>
 
 In the **API gateway**. In-process limiting in each app server only sees that node's slice of traffic, so the global limit is unpredictable. A dedicated limiter microservice works but adds a network hop per request. The gateway is already on the hot path and is a single enforcement point. State sits in a shared Redis, and rules are cached in-process and refreshed every 30 seconds.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Every throttled client retries at exactly :00 and the backend spikes. Why, and how do you fix it?</summary>
+<summary><strong>Q7 · Mid</strong> · Every throttled client retries at exactly :00 and the backend spikes. Why, and how do you fix it?</summary>
 
 Wall-clock windows reset for every user in the same second, so all throttled clients retry together, a **thundering herd**. Use **per-user rolling windows** that start at each user's first request, or jitter each user's reset by hashing the user ID to a small offset. Return `Retry-After` and `X-RateLimit-Reset` so well-behaved SDKs wait for the right moment instead of backing off blindly, and `X-RateLimit-Remaining` so they slow down before being rejected.
 
@@ -525,85 +555,114 @@ Wall-clock windows reset for every user in the same second, so all throttled cli
 ### 🧮 Algorithm Choice
 
 <details>
-<summary><strong>Q4 · Mid</strong> · Compare token bucket, fixed window, sliding window log and sliding window counter.</summary>
+<summary><strong>Q8 · Mid</strong> · Compare token bucket, fixed window, sliding window log and sliding window counter.</summary>
 
 **Token bucket** keeps two fields per client (tokens, last_refill), allows bursts and is cheap. **Fixed window** is one counter but allows boundary doubling: N requests at :59 and N more at :01. **Sliding window log** is exact but stores every timestamp, so 10K requests/min means up to 10K entries per user and O(N) space. Per check, a Redis sorted set is cheap in time: prune expired entries with `ZREMRANGEBYSCORE` in O(log N + M) for M removed, count with `ZCARD` in O(1), and insert with `ZADD` in O(log N). Memory is the real cost. **Sliding window counter** keeps 2 counters and estimates `prev * (1 - elapsed/window) + current`. It assumes the previous window's requests were spread evenly, so its error depends on the traffic and has no universal bound. If 100 requests arrived in the last second of the previous minute, then halfway through this minute all 100 are still inside the true 60-second window, but the estimate counts 50, letting up to 50 extra requests through. Use it where that slack is fine, and an exact method where it is not, such as login or OTP attempts. The default is token bucket.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · When would you pick sliding window counter or GCRA over token bucket?</summary>
+<summary><strong>Q9 · Senior</strong> · When would you pick sliding window counter or GCRA over token bucket?</summary>
 
-Use **sliding window counter** when fairness across the window boundary matters, for example billing APIs where a customer must not fire 2x their quota at the boundary. It relies on requests being roughly uniform within a window. **GCRA** models a virtual bucket with one value, the theoretical arrival time `tat`, so it needs one Redis value per user. Token bucket or GCRA suits bursty user-facing APIs. Use sliding window log only for regulatory exact counts, with the memory cost budgeted.
+Use **sliding window counter** when fairness across the window boundary matters, for example billing APIs where a customer must not fire 2x their quota at the boundary. It relies on requests being roughly uniform within a window. **GCRA** is a leaky bucket variant that stores one value, the theoretical arrival time `tat`, so it needs one Redis value per user and no background "drip" process. Because it depends on time, take the clock from Redis (`TIME`) rather than from each gateway. Token bucket or GCRA suits bursty user-facing APIs. Use sliding window log only for regulatory exact counts, with the memory cost budgeted.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Walk me through the token bucket refill math.</summary>
+<summary><strong>Q10 · Senior</strong> · Walk me through the token bucket refill math.</summary>
 
 `new_tokens = min(capacity, stored_tokens + elapsed_seconds * refill_rate)`. If at least 1 token is left, deduct it and allow. Otherwise deny without deducting. State is just `tokens` and `last_refill`, so it is O(1) per client and easy to run atomically in a Lua script. Capacity sets the burst size and refill rate sets the sustained rate.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · How does a leaky bucket differ from a token bucket?</summary>
+
+A **leaky bucket** fills as requests arrive and drains at a fixed rate. Used as a queue, it releases requests at a perfectly smooth pace, which adds latency and absorbs no burst beyond the queue. Used as a meter (count up on each request, decay over time, reject when full), it behaves much like a token bucket. Cloudflare describes the stock NGINX limiter as this kind of leaky bucket. A **token bucket** lets a saved-up burst through at once and then enforces the average. For an API, rejecting fast with a token bucket usually beats queuing.
 
 </details>
 
 ### ⚛️ Atomicity and Consistency
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Why is <code>HMGET</code> then <code>MULTI/EXEC</code> a broken way to implement a token bucket, and what is the fix?</summary>
+<summary><strong>Q12 · Senior</strong> · Why is <code>HMGET</code> then <code>MULTI/EXEC</code> a broken way to implement a token bucket, and what is the fix?</summary>
 
 The read happens outside the transaction, which is a **TOCTOU race**. Two gateways can both read "1 token left", both compute allow, and both write 0, so two requests passed on one token. `MULTI/EXEC` only stops interleaving of the writes. The fix is a **Lua script**, which Redis runs atomically and single-threaded, so refill, check, decrement and `EXPIRE` happen as one indivisible step. For a plain fixed-window counter, use `INCR` and check its returned value, not a prior `GET`.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · Why not use read replicas for counter reads?</summary>
+<summary><strong>Q13 · Senior</strong> · Why not use read replicas for counter reads?</summary>
 
-Replica lag is typically 1-5 ms and sometimes 50+ ms during a backlog, so a replica under-counts and lets excess requests through. Read and write counters on the single primary of each shard, which gives one consistent view at sub-millisecond latency (a failover can still lose the last few increments, which an approximate limiter tolerates). Replicas are fine only for config reads.
-
-</details>
-
-<details>
-<summary><strong>Q9 · Senior</strong> · How do you shard the limiter, and how much capacity do you get?</summary>
-
-Hash `clientId` to a Redis shard via consistent hashing or Redis Cluster's 16,384 slots, so a client always hits the same shard and keeps per-client atomicity. One instance handles about 50-100K ops/sec, so 10 shards give 500K-1M ops/sec and 100 shards about 10M. Each check is one Lua call, so 1M+ RPS needs somewhat more than 10 shards to leave headroom, or async batching to cut calls. Always set `EXPIRE` on keys, since 100M clients with idle keys would otherwise leak memory.
+Replica lag is typically 1-5 ms and sometimes 50+ ms during a backlog, so a replica under-counts and lets excess requests through. Read and write counters on the single primary of each shard, which gives one consistent view at sub-millisecond latency. Replication is asynchronous, so a failover can still lose the last few increments, which an approximate limiter tolerates. Replicas are fine only for config reads.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · How do you reduce Redis load at hyperscale, and what accuracy do you lose?</summary>
+<summary><strong>Q14 · Senior</strong> · How do you shard the limiter, and how much capacity do you get?</summary>
+
+Hash `clientId` to a Redis shard via consistent hashing or Redis Cluster's 16,384 slots, so a client always hits the same shard and keeps per-client atomicity. One instance handles about 50-100K checks per second, since each check runs a few commands, so 10 shards give 500K-1M checks per second and 100 shards about 10M. Each check is one Lua call, so 1M+ RPS needs somewhat more than 10 shards to leave headroom, or async batching to cut calls. Always set `EXPIRE` on keys, since 100M clients with idle keys would otherwise leak memory.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Staff</strong> · How do you reduce Redis load at hyperscale, and what accuracy do you lose?</summary>
 
 Use **async batching**. Each gateway keeps a local counter and flushes the delta to Redis with `INCRBY` every M requests or T milliseconds, cutting Redis operations 10-100x. Between flushes a client can overshoot by up to `M × num_gateway_nodes`. For a 100 req/min limit with M=5 and 10 gateways, that is a worst-case 50-request (50%) overshoot. The hybrid approach goes sync once a client has used over 80% of quota and stays batched otherwise. For billing-critical limits, lower M or stay on sync.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · How do you enforce a global limit across regions?</summary>
+<summary><strong>Q16 · Staff</strong> · How do you enforce a global limit across regions?</summary>
 
 A strictly consistent global counter needs consensus or a single leader, which blows the 10 ms budget. The practical design is **per-region counters with async reconciliation**. A user effectively gets a separate quota per region, which is often acceptable and sometimes desired. For a truly global limit, sync regional deltas to a global aggregator. Overshoot is bounded by `reconciliation_interval × per_region_rate`.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · Clock skew between gateways: does it matter?</summary>
+<summary><strong>Q17 · Staff</strong> · Clock skew between gateways: does it matter?</summary>
 
-For approximate algorithms such as token bucket and sliding window counter, skew under 100 ms is within the error tolerance. For exact algorithms like sliding window log, you need NTP skew under 10 ms or a single time source. The remedy is calling Redis `TIME` inside the Lua script, so the counter and timestamp share one clock.
+For approximate algorithms such as token bucket and sliding window counter, skew under 100 ms is within the error tolerance. For exact algorithms like sliding window log, you need NTP skew under 10 ms or a single time source. The remedy is calling Redis `TIME` inside the Lua script, so the counter and timestamp share one clock. Since Redis 5.0, scripts replicate their effects rather than their source, so calling `TIME` in a script that writes is allowed.
 
 </details>
 
 ### 🛟 Failure Modes
 
 <details>
-<summary><strong>Q13 · Senior</strong> · Redis is unreachable. Do you fail open or fail closed?</summary>
+<summary><strong>Q18 · Senior</strong> · Redis is unreachable. Do you fail open or fail closed?</summary>
 
-The production recommendation is **fail-open with monitoring and a short circuit-breaker timeout**. A Redis outage is already a P0, and rejecting all traffic turns it into a full outage for users. The downside is that limits are suspended exactly when they may be most needed, and a bad actor could exploit the window. Open the breaker immediately, alert on-call within 60 seconds, and optionally switch to fail-closed after a threshold such as 30 seconds. Pair this with Sentinel or Redis Cluster failover under 30 seconds.
+It depends on what the limiter protects. For most APIs the usual choice is **fail-open with monitoring and a short circuit-breaker timeout**. A Redis outage is already a P0, and rejecting all traffic turns it into a full outage for users. Stripe makes the same call: errors in the limiter, including Redis going down, must fail open. The downside is that limits are suspended exactly when they may be most needed, and a bad actor could exploit the window. Open the breaker immediately, alert on-call within 60 seconds, and optionally switch to fail-closed after a threshold such as 30 seconds. Pair this with Sentinel or Redis Cluster failover under 30 seconds. Fail-closed is still defensible where a flood is worse than an outage, such as a backend that a viral spike could take down.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Senior</strong> · How are layered rules resolved, and what happens when a rule changes?</summary>
+<summary><strong>Q19 · Senior</strong> · How are layered rules resolved, and what happens when a rule changes?</summary>
 
 The gateway resolves all applicable rules (per user, per IP, per endpoint) and the **most restrictive wins**. Rules live in a config DB behind an admin CRUD API, keyed by `(scope, resource)`, and each gateway polls them into a local cache every 30 seconds. So a rule change takes up to about 30 seconds to take effect, which is acceptable because the system is eventually consistent by design.
 
 </details>
+
+<details>
+<summary><strong>Q20 · Senior</strong> · Your design limits requests per second. The product also sells 1M calls a month per plan. Does the same limiter handle both?</summary>
+
+No. **Rate limiting** controls speed: no more than N requests per second or minute, with short-lived counters that can be approximate. **Quota enforcement** controls volume: no more than M calls per month, with long-lived counters that billing depends on, so they need durable storage and reconciliation. Run them as separate systems and monitor them separately. A client can be under its rate limit and over its quota, or the other way round.
+
+</details>
+
+<details>
+<summary><strong>Q21 · Senior</strong> · A 2 MB bulk export and a tiny read each cost one token. Is that fair, and what would you change?</summary>
+
+No. Request counts ignore cost, so one client can burn far more capacity than another with the same count. Give requests a **weight**: take more tokens for expensive calls, or meter a different unit such as bytes. The IETF RateLimit draft names quota units for this (requests, content bytes, concurrent requests). For endpoints that are slow rather than frequent, cap **concurrent requests** in flight instead, as Stripe does for its most expensive endpoints.
+
+</details>
+
+### 📖 Sources
+
+- Stripe (Paul Tarjan), [Scaling your API with rate limiters](https://stripe.com/blog/rate-limiters). Token buckets in Redis, the concurrent requests limiter, and failing open when the limiter or Redis errors.
+- Brandur Leach, [Rate Limiting, Cells, and GCRA](https://brandur.org/rate-limiting). How GCRA replaces the leaky bucket's drip with a theoretical arrival time, and why to take the time from Redis.
+- Cloudflare, [How we built rate limiting capable of scaling to millions of domains](https://blog.cloudflare.com/counting-things-a-lot-of-different-things/). Fixed window, sliding log and leaky bucket compared, and the sliding window counter that Cloudflare shipped.
+- IETF, [RFC 6585](https://www.rfc-editor.org/rfc/rfc6585) and [RateLimit header fields for HTTP](https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/) (draft). The 429 status, `Retry-After`, and standard `RateLimit` fields with quota units.
+- Redis, [Scripting with Lua](https://redis.io/docs/latest/develop/programmability/eval-intro/), [Transactions](https://redis.io/docs/latest/develop/using-commands/transactions/) and [Cluster specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/). Script atomicity and effects replication, `MULTI/EXEC` and `WATCH`, hash slots, hash tags and asynchronous replication.
 
 ---
 

@@ -516,111 +516,218 @@ Mark as read
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🌊 When and Why Flink
+### 🧱 Fundamentals: Streams, State and Time
 
 <details>
 <summary><strong>Q1 · Mid</strong> · Why not just write a service that reads Kafka and keeps per-user click counters in memory?</summary>
 
-Once there is a 5-minute window you have state, and three problems appear. A crash loses the state, and re-reading the whole topic is slow and expensive. Scaling means redistributing state between instances, a complicated process with many failure cases. And late or out-of-order events hurt the accuracy of counts. **Flink** manages state, checkpoints and event time for you.
+Once there is a 5-minute window you have **state**, and three problems appear. A crash loses the state, and re-reading the whole topic is slow and expensive. Scaling means moving state between instances, which has many failure cases. And late or out-of-order events make the counts wrong. **Flink** is a stream processing engine that handles all three: it checkpoints state, redistributes it when you rescale, and processes by event time.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Senior</strong> · Your interviewer asks for real-time analytics. How do you decide whether you need Flink at all?</summary>
+<summary><strong>Q2 · Mid</strong> · What are the core pieces of a Flink application, and how does it run in parallel?</summary>
+
+A **dataflow graph**. **Sources** read from systems like Kafka, **operators** (map, filter, window, join and so on) transform data, **streams** are the edges between them, and **sinks** write to a database, warehouse or queue. Each operator runs as several parallel subtasks. A `keyBy` repartitions the stream so every event with the same key reaches the same subtask. You define the graph and Flink places the subtasks on the cluster. Most interview designs start from Kafka.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is the difference between event time and processing time?</summary>
+
+**Processing time** is the clock of the machine running the operator. It is the simplest and has the lowest latency, but results depend on when records happen to arrive. **Event time** is when the event actually happened, carried in the record. Event-time results are correct even when events arrive out of order or when you replay a week of history in minutes. The cost is waiting for stragglers. For example, a click at 4:59 that arrives at 5:01 belongs to the 4:55–5:00 window in event time, but to the next window in processing time.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is a watermark, and what problem does it solve?</summary>
+
+A **watermark** carries a timestamp `t` and declares that no more events at or before `t` should arrive. It is how Flink measures progress in event time, so it tells a window when it can fire. Watermarks are generated at or right after the sources. An operator with several inputs takes the minimum of their watermarks. The usual strategy is **bounded out-of-orderness**: the watermark trails the largest timestamp seen by a fixed delay. A longer delay catches more late events but emits results later.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What is keyed state, and why must it be declared through Flink's state API?</summary>
+
+**Keyed state** is a small key-value store scoped to the current event's key, such as a click counter per user after `keyBy(user_id)`. Because state is partitioned the same way as the stream, every read and write is local, with no transactions. It comes in shapes such as value, list and map state. Flink must know about the state so it can include it in checkpoints and move it when you change parallelism. A counter in a plain field of your class would be lost on failure and would not be redistributed.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · What is a checkpoint, and what does it contain?</summary>
+
+A **checkpoint** is a consistent snapshot of the whole job. It records each source's position, such as Kafka offsets, and a pointer to every operator's state at the same logical point. It is written to durable storage such as S3 or HDFS. On failure Flink restores the state and rewinds the sources to those positions, so the state reflects each record exactly once. Checkpointing is off by default. The interval trades runtime overhead against how much data must be replayed after a failure.
+
+</details>
+
+### 🌊 When and Why Flink
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Your interviewer asks for real-time analytics. How do you decide whether you need Flink at all?</summary>
 
 First ask whether you truly need real-time latency, because stream processing is hard and expensive to get right and many problems reduce to batch with something like Spark. If you only transform messages as they flow through Kafka, a plain consumer service is enough. Flink earns its place with real-time, stateful processing such as windows, joins and pattern detection. It also brings operational overhead for deployment, monitoring and scaling.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · What are the core pieces of a Flink application?</summary>
+<summary><strong>Q8 · Mid</strong> · Is a Flink stream the same as a Kafka topic?</summary>
 
-A **dataflow graph**: **sources** read from systems like Kafka, **operators** (map, filter, window, join and so on) transform data, **streams** are the edges between them, and **sinks** write out to a database, warehouse or queue. You define the graph and Flink arranges the resources to run it. Most interview designs start from Kafka.
+No. A Kafka topic is a persistent log with offsets. A Flink stream is just the flow of data between operators, with no offsets or expectation of persistence. Durability in Flink comes from **checkpoints** instead. That is also why recovery depends on the source being able to rewind, such as Kafka still retaining the data.
 
 </details>
 
 ### 🧠 State, Time and Windows
 
 <details>
-<summary><strong>Q4 · Mid</strong> · What is a watermark and what problem does it solve?</summary>
+<summary><strong>Q9 · Senior</strong> · Events arrive after the watermark has passed their window. What happens to them, and how do you keep results accurate?</summary>
 
-A watermark flows with the data and declares that all events before a timestamp have arrived. It tells Flink when to trigger window computations and how to handle late and out-of-order events. It is configured at the source. The common strategy is **Bounded Out-Of-Orderness**, which lets the watermark trail the largest timestamp seen by a set delay, so events up to that late are still counted. The delay is the trade-off: a longer one is more accurate but emits results later.
+By default **allowed lateness** is 0, so Flink drops them. Options:
 
-</details>
+- Set allowed lateness. The window is kept that much longer, and each late event fires it again with an updated result, so the sink must accept updates.
+- Send late events to a **side output** and handle them separately.
+- For mission-critical numbers, add an offline **true-up** job, as in the Ad Click Aggregator design.
 
-<details>
-<summary><strong>Q5 · Senior</strong> · Events arrive very late, after the watermark. How do you keep results accurate?</summary>
-
-A window can be configured with **allowed lateness** to accept events after it closes, up to a grace period. Mission-critical systems usually add an offline **true-up** process so even very late data is eventually included, as in the Ad Click Aggregator design. The trade-off is that a longer wait improves accuracy but delays results and holds more state.
-
-</details>
-
-<details>
-<summary><strong>Q6 · Senior</strong> · Tumbling, sliding or session window: how do you choose?</summary>
-
-Reason backward from the requirement to the cheapest window that gives enough accuracy. A 5-minute tumbling window emits once every 5 minutes. A 5-minute sliding window with a 1-minute interval emits every minute, which is more work. **Session** windows are sized by activity. Window choice strongly affects both accuracy and resource usage, so be ready to justify it.
+Every option trades latency and state size for accuracy.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · How would you compute clicks per ad every 5 minutes in Flink?</summary>
+<summary><strong>Q10 · Senior</strong> · Tumbling, sliding or session window: how do you choose?</summary>
 
-Read clicks from Kafka, `keyBy` the ad ID to make a keyed stream, apply a 5-minute tumbling window, and reduce by adding counts. Windows are kept independently per key, and the result is emitted at the end of each window. Write the results to a sink such as a database or Redis for a dashboard. Choose the watermark strategy for late data as discussed above.
+Reason backward from the requirement to the cheapest window that gives enough accuracy. A 5-minute tumbling window emits once every 5 minutes. A 5-minute sliding window with a 1-minute interval emits every minute, and each event belongs to 5 windows, which is more work. **Session** windows close after a gap of inactivity, so their size depends on the user. Global windows never fire unless you add a custom trigger.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · How would you compute clicks per ad every 5 minutes in Flink?</summary>
+
+Read clicks from Kafka with event-time watermarks, `keyBy` the ad ID, apply a 5-minute tumbling event-time window, and count with an incremental `reduce` or `AggregateFunction`. Incremental aggregation keeps one running count per window. A plain `ProcessWindowFunction` would buffer every click until the window fires. Windows are kept per key and emitted when the watermark passes the window end. Write results to a database, or to Redis for a dashboard. The follow-up is a viral ad: one key on one subtask becomes a hot spot.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · Your 5-minute windows stopped firing, but data is still flowing. What is the likely cause?</summary>
+
+A stalled **watermark**. An operator's watermark is the minimum across its inputs. If one Kafka partition gets no events, its watermark stops advancing and holds back the whole operator, so no window closes. Fix it with `withIdleness` on the watermark strategy, which marks a quiet input as idle so it is ignored. The opposite problem, one fast source racing ahead of the others, is handled by watermark alignment.
 
 </details>
 
 ### 🛡️ Fault Tolerance and Cluster
 
 <details>
-<summary><strong>Q8 · Senior</strong> · A Task Manager dies. Walk me through recovery.</summary>
+<summary><strong>Q13 · Senior</strong> · A Task Manager dies. Walk me through recovery.</summary>
 
-The Job Manager notices missing heartbeats and marks it failed. The whole job pauses, even tasks on healthy nodes, because Flink treats a job as one consistent unit. It fetches the latest checkpoint, redistributes tasks to healthy Task Managers, restores each task's state, rewinds sources to their checkpointed positions, such as Kafka offsets, and resumes. Kafka needs enough retention to rewind to the checkpoint offset.
-
-</details>
-
-<details>
-<summary><strong>Q9 · Staff</strong> · How does Flink take a consistent checkpoint while data keeps flowing?</summary>
-
-It uses the Chandy-Lamport style of distributed snapshot. The Job Manager sends a **checkpoint barrier** to the sources, and the barrier flows through the topology alongside the data. When an operator has received barriers from all its inputs, it snapshots its state into its backend. When every operator is done, the checkpoint is registered as complete with the Job Manager.
+The Job Manager notices the missing heartbeats. The default **region** failover strategy restarts every task that could be affected. In a streaming job with a `keyBy`, all tasks exchange data, so that is usually the whole job. Flink takes the latest completed checkpoint from checkpoint storage, places the tasks on healthy slots, restores each task's state and rewinds the sources to their checkpointed offsets. Records since the checkpoint are processed again, so Kafka needs enough retention to rewind. With checkpointing on, the default restart strategy retries with exponential delay.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · Flink gives exactly-once. Does that mean my database gets each record exactly once?</summary>
+<summary><strong>Q14 · Staff</strong> · How does Flink take a consistent checkpoint while data keeps flowing?</summary>
 
-No. Exactly-once applies to Flink's internal state. After a failure and replay, writes to external systems such as APIs or databases can happen more than once. For end-to-end exactly-once you need **idempotent** operations or transactional behavior with the external system. Also ask whether you need exactly-once at all, since it adds performance overhead and complexity.
-
-</details>
-
-<details>
-<summary><strong>Q11 · Senior</strong> · Your job keeps a lot of state. How do you pick a state backend?</summary>
-
-A heap backend (`HashMapStateBackend` in current Flink, which replaced the old Memory and FS backends) keeps state as objects on the JVM heap, which is fast but limited by RAM and garbage collection. **RocksDB** keeps state on local disk, supports state larger than memory and can handle terabytes, at higher latency because every access serializes. RocksDB also supports incremental checkpoints, which matters when state is large. Either way, checkpoints go to durable remote storage such as S3 or GCS. State growth and recovery are the main operational challenges, so be ready to discuss them.
+With **checkpoint barriers**, a variant of the Chandy-Lamport snapshot. The Job Manager triggers the checkpoint, and barriers are injected at the sources and flow in line with the records. An operator with several inputs **aligns**: it pauses each input once that input's barrier arrives, until barriers from all inputs are in. It then snapshots its state asynchronously and forwards the barrier. When every sink acknowledges, the checkpoint is complete. Under backpressure, alignment can take a long time, so **unaligned checkpoints** let barriers overtake buffered records and store those records as part of the state.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · How is the Flink cluster itself made highly available, and how does it scale a job?</summary>
+<summary><strong>Q15 · Staff</strong> · Flink gives exactly-once. Does that mean my database gets each record exactly once?</summary>
 
-There is a single leader **Job Manager**, which schedules tasks, coordinates checkpoints and handles failures. High availability comes from running several Job Managers and electing a leader with a quorum mechanism, usually ZooKeeper. **Task Managers** are the workers, and each offers task slots, the unit of parallelism and resource scheduling. Slots isolate memory between tasks and are shared among operators of the same job.
+No. Exactly-once applies to Flink's internal state. After a failure and replay, writes to external systems can happen again. For end-to-end exactly-once, either make the writes **idempotent** (an upsert keyed by a unique ID) or use a sink that runs a **two-phase commit** with the checkpoint. The Kafka sink, for example, writes into a transaction, pre-commits when the checkpoint barrier reaches it, and commits only when the whole checkpoint completes. Downstream readers then see results only after each checkpoint, which adds latency. Also ask whether you need exactly-once at all.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Senior</strong> · Your job keeps a lot of state. How do you pick a state backend?</summary>
+
+- **HashMapStateBackend** (the default) keeps state as objects on the JVM heap. It is fastest, but state is limited by heap, and every checkpoint is a full snapshot.
+- **EmbeddedRocksDBStateBackend** keeps serialized state on local disk, so state can exceed memory, and it supports incremental checkpoints. Every access pays for serialization, so it is slower.
+
+Either way, checkpoints go to durable remote storage such as S3. Flink 2.x also ships an experimental ForSt backend that keeps state files on remote storage. State growth and recovery time are the main operational risks.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Senior</strong> · What is the difference between a checkpoint and a savepoint?</summary>
+
+A **checkpoint** is created, owned and deleted by Flink, and is built to be cheap to take and fast to restore after a crash. A **savepoint** is triggered by you and kept until you delete it, like a database backup. Use it to upgrade the job code or Flink itself, change parallelism, or move the job. Give every operator a stable `uid`, because Flink maps saved state to operators by ID. If you change the graph without uids, the state may not map back.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Senior</strong> · A sink slows down. What happens upstream, and how do you find the bottleneck?</summary>
+
+**Backpressure** spreads upstream. Each operator's output buffers fill, so it slows down, and eventually the Kafka source reads more slowly and consumer lag grows. No data is lost, but latency rises and aligned checkpoints slow down, because barriers queue behind the backed-up records. In the web UI, look for the first operator that is busy rather than backpressured. Subtasks report backpressured, idle and busy time per second. Fix that operator: scale it out, make the sink write in batches, or remove a hot key.
+
+</details>
+
+<details>
+<summary><strong>Q19 · Staff</strong> · How is the Flink cluster made highly available, and how do you rescale a stateful job?</summary>
+
+One **Job Manager** leads, with standbys ready to take over. Leader election uses ZooKeeper or, on Kubernetes, Kubernetes HA services. **Task Managers** offer task slots, one per Task Manager by default. A slot reserves managed memory, not CPU. To rescale, take a savepoint and restart with a new parallelism. Keyed state moves in **key groups**, and their number equals the job's **max parallelism**. You cannot change max parallelism later without discarding state, so set it explicitly before the first deployment.
 
 </details>
 
 ### 🎤 Design Judgment
 
 <details>
-<summary><strong>Q13 · Staff</strong> · Design a fraud detection pipeline using Flink.</summary>
+<summary><strong>Q20 · Staff</strong> · Design a fraud detection pipeline using Flink.</summary>
 
-Read transactions from Kafka. Use keyed state and windows to detect patterns such as transaction velocity and suspicious sequences. Emit alerts to two sinks: Kafka, so other systems can act, for example by deactivating an account, and Elasticsearch for querying. The whole flow lives in one job. Call out the state size, the watermark choice and that external writes need idempotency.
+Read transactions from Kafka with event-time watermarks. Key by account, use keyed state and sliding windows for velocity checks, and use CEP for suspicious sequences such as a tiny charge followed by a large one. Emit alerts to Kafka, so other systems can act, for example by freezing the account, and to Elasticsearch for investigation. The whole flow lives in one job. Call out the state size and backend, the watermark delay versus alert latency, and idempotent alert writes.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Mid</strong> · Is a Flink stream the same as a Kafka topic?</summary>
+<summary><strong>Q21 · Senior</strong> · You need fresh account data to enrich each transaction. How do you join it in Flink?</summary>
 
-No. A Kafka topic is a persistent log with offsets. A Flink stream is just the flow of data between operators, with no offsets or expectation of persistence. Durability in Flink comes from **checkpoints** instead. That is also why source rewind depends on the source, such as Kafka retaining the data.
+Turn the account updates into a stream too, key both streams by account ID and `connect` them. The operator keeps the latest account record in keyed state and enriches each transaction against it, with no remote call per event. The trade-off is state size, which grows with the number of accounts, and the question of what to do with a transaction that arrives before its account record: buffer it in state or emit it unenriched.
 
 </details>
+
+### 🪤 Spot the Mistake
+
+Each claim below appears in popular Flink explainers, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "Flink is exactly-once, so every record reaches your database exactly once."</summary>
+
+Exactly-once covers Flink's own state. A sink can repeat writes after a failure, because the records since the last checkpoint are replayed. End-to-end exactly-once needs idempotent writes or a transactional sink that commits with the checkpoint.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "Each Task Manager gets one task slot per CPU core by default."</summary>
+
+The default `taskmanager.numberOfTaskSlots` is 1. You set the slot count yourself, and slots divide managed memory, not CPU.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "With no watermarks, event-time windows just process events as they arrive."</summary>
+
+With no watermarks, event time never advances, so event-time windows never fire. If you do not need event time, use processing-time windows instead.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "Pick the Memory, FS or RocksDB state backend."</summary>
+
+Outdated. Flink 2.0 removed `MemoryStateBackend` and `FsStateBackend`. Today you pick `HashMapStateBackend` or `EmbeddedRocksDBStateBackend` for working state, and checkpoint storage, such as S3, separately.
+
+</details>
+
+<details>
+<summary><strong>M5</strong> · "A Flink checkpoint is a Chandy-Lamport snapshot that saves every in-flight message."</summary>
+
+Aligned checkpoints use asynchronous barrier snapshotting, which on an acyclic job stores only operator state, because alignment ensures no records are in flight across the barrier. Only **unaligned** checkpoints store in-flight buffers, which is closer to classic Chandy-Lamport.
+
+</details>
+
+### 📖 Sources
+
+- Apache Flink, [Stateful Stream Processing](https://nightlies.apache.org/flink/flink-docs-stable/docs/concepts/stateful-stream-processing/), [Timely Stream Processing](https://nightlies.apache.org/flink/flink-docs-stable/docs/concepts/time/) and [Windows](https://nightlies.apache.org/flink/flink-docs-stable/docs/dev/datastream/operators/windows/). Covers keyed state, barriers, alignment and unaligned checkpoints, event time, watermarks and allowed lateness.
+- Apache Flink, [Generating Watermarks](https://nightlies.apache.org/flink/flink-docs-stable/docs/dev/datastream/event-time/generating_watermarks/), [State Backends](https://nightlies.apache.org/flink/flink-docs-stable/docs/ops/state/state_backends/), [Checkpoints vs. Savepoints](https://nightlies.apache.org/flink/flink-docs-stable/docs/ops/state/checkpoints_vs_savepoints/) and [Production Readiness Checklist](https://nightlies.apache.org/flink/flink-docs-stable/docs/ops/production_ready/). Covers idle sources, HashMap versus RocksDB, savepoints, operator uids and max parallelism.
+- Apache Flink, [Flink Architecture](https://nightlies.apache.org/flink/flink-docs-stable/docs/concepts/flink-architecture/), [Configuration](https://nightlies.apache.org/flink/flink-docs-stable/docs/deployment/config/), [Task Failure Recovery](https://nightlies.apache.org/flink/flink-docs-stable/docs/ops/state/task_failure_recovery/), [High Availability](https://nightlies.apache.org/flink/flink-docs-stable/docs/deployment/ha/overview/) and [Monitoring Back Pressure](https://nightlies.apache.org/flink/flink-docs-stable/docs/ops/monitoring/back_pressure/). Covers slots and their default of 1, region failover, Job Manager leader election and backpressure metrics.
+- Apache Flink, [Release notes for Flink 2.0](https://nightlies.apache.org/flink/flink-docs-release-2.0/release-notes/flink-2.0/) and [An Overview of End-to-End Exactly-Once Processing](https://flink.apache.org/2018/02/28/an-overview-of-end-to-end-exactly-once-processing-in-apache-flink-with-apache-kafka-too/). Covers the removed legacy state backends and the two-phase commit sink.
+- Paris Carbone et al., [Lightweight Asynchronous Snapshots for Distributed Dataflows](https://arxiv.org/abs/1506.08603). The paper behind Flink's checkpoints, which persist only operator state on acyclic graphs.
 
 ## 📚 Related Concepts
 

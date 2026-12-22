@@ -482,7 +482,7 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧱 The Race and the Simple Fixes
+### 🧱 Fundamentals: Closing the Gap Between Read and Write
 
 <details>
 <summary><strong>Q1 · Mid</strong> · One concert seat is left and two buyers click Buy at the same instant. Why does read-then-decrement oversell, and what is the bug called?</summary>
@@ -499,74 +499,104 @@ The database makes two updates to the same row take turns. The loser re-checks t
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · There are 20 seats left, and your guard is <code>available_seats &gt; 0</code>. Two buyers both get seat A15. How, and how do you fix it?</summary>
+<summary><strong>Q3 · Mid</strong> · What does a row lock such as <code>SELECT ... FOR UPDATE</code> do, and how long does it last?</summary>
+
+It locks every row the query returns, so other transactions that try to update, delete or lock those rows **wait** until you finish. Plain reads are not blocked. The lock is held until your transaction **commits or rolls back**, never longer. That makes it right for a quick read-decide-write, such as picking four adjacent seats while they are held still, and wrong for holding a seat for ten minutes while a user types card details. Keep the transaction short, because every waiting buyer queues behind it.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is the difference between pessimistic and optimistic concurrency control, and when do you choose each?</summary>
+
+**Pessimistic** locking assumes a conflict will happen and blocks it upfront: lock the rows you read (`SELECT ... FOR UPDATE`) so others wait. **Optimistic** concurrency assumes conflicts are rare: read without locking, make the write conditional on a version you read, and retry if it changed. Choose pessimistic when collisions are common, because constant retries then cost more than the lock. Choose optimistic when collisions are rare, such as most e-commerce traffic. The trade-off is that a lock charges every transaction, including the ones that never collide, while optimistic retries pile up if contention is high.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What is compare-and-set, and where does it show up besides a SQL <code>WHERE</code> clause?</summary>
+
+Compare-and-set means **make the write conditional on the value you read still being there**, checked and applied in one atomic step. If someone changed it first, your write does nothing and you know to re-read or give up. In SQL it is a predicate on the `UPDATE`, such as `WHERE status = 'available'` or `WHERE version = 42`. The same move appears as DynamoDB's `ConditionExpression`, Redis's `SET NX`, an etcd revision check, and HTTP's `If-Match` header, where the server answers `412` if the resource changed since you read it.
+
+</details>
+
+### 🎯 The Race and the Simple Fixes
+
+<details>
+<summary><strong>Q6 · Senior</strong> · There are 20 seats left, and your guard is <code>available_seats &gt; 0</code>. Two buyers both get seat A15. How, and how do you fix it?</summary>
 
 The counter guard only proves that some seat exists. It says nothing about which seat. Both decrements succeed because 20 and 19 are both above zero, and both inserts write a ticket for A15. The rule is to **guard the thing being contended**. Give every seat its own row and run the conditional write on it: `SET status = 'sold' WHERE seat_number = 'A15' AND status = 'available'`. One update flips the row and the other matches zero rows. The count becomes derived data.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Name a contention case where a conditional <code>UPDATE</code> is not enough, and what you do instead.</summary>
+<summary><strong>Q7 · Senior</strong> · Name a contention case where a conditional <code>UPDATE</code> is not enough, and what you do instead.</summary>
 
 A group of four wants adjacent seats. Finding an open block is logic in your application, not a `WHERE` predicate, so the read and the write cannot be one statement. Use **pessimistic locking**: `SELECT ... FOR UPDATE` on the open seats in that section, pick the block in code, claim it, then commit. A second group waits for the lock, then sees A15 to A18 as sold. If the logic ever shrinks back to a predicate, drop the lock and use the conditional write.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Many workers claim jobs from one table, and <code>FOR UPDATE</code> makes them queue behind each other. What do you change?</summary>
+
+Add **`SKIP LOCKED`**: `SELECT ... WHERE status = 'ready' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED`. Each worker skips rows another worker has already locked and takes the next free one, so they claim different jobs in parallel instead of waiting in line. `NOWAIT` is the other option: it raises an error at once instead of waiting. Skipping locked rows gives an inconsistent view of the table, so use it only for queue-like claiming, never for reads that must see every row. The same trick lets a booking system hand different free seats to different buyers.
 
 </details>
 
 ### 🔐 Locks and Versions
 
 <details>
-<summary><strong>Q5 · Mid</strong> · When would you choose pessimistic locking over optimistic concurrency, and the reverse?</summary>
-
-Choose **pessimistic** when collisions are common. Constant retries then cost more than the lock does, and the behavior is predictable. Choose **optimistic** when collisions are rare, such as most e-commerce traffic. You skip the blocking and pay for an occasional retry. The trade-off is that a pessimistic lock charges every transaction, including the ones that never collide, while optimistic retries pile up if contention is high.
-
-</details>
-
-<details>
-<summary><strong>Q6 · Senior</strong> · What are the common ways pessimistic locking goes wrong in production?</summary>
+<summary><strong>Q9 · Senior</strong> · What are the common ways pessimistic locking goes wrong in production?</summary>
 
 Two mistakes. First, **locking too much for too long**. A table lock serializes every writer, and a slow call inside the lock, such as a payment API, makes every other buyer wait on a third party. Lock few rows, release quickly, and do slow I/O before or after the lock. Second, **deadlocks** from taking the same locks in opposite orders. Fix this with a consistent order, and still treat a deadlock error as retryable, because the database aborts one transaction.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Alice transfers to Bob while Bob transfers to Alice, and the system deadlocks. Explain it and fix it.</summary>
+<summary><strong>Q10 · Senior</strong> · Alice transfers to Bob while Bob transfers to Alice, and the system deadlocks. Explain it and fix it.</summary>
 
 Transaction A locks Alice then wants Bob. Transaction B locks Bob then wants Alice. Each holds one lock and waits on the other. The fix is **ordered locking**: sort the accounts by a global key such as user ID and always lock the lowest first, whoever started the transfer. "Lock the initiator first" does not work. The database also runs deadlock detection and aborts one transaction, so catch that error and retry with the locks in order.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · How do you implement optimistic concurrency, and what is the ABA problem?</summary>
+<summary><strong>Q11 · Senior</strong> · How do you implement optimistic concurrency, and what is the ABA problem?</summary>
 
 Keep a value that changes on every write, usually a **version column**. Read the row and note the version. Write with `WHERE version = <what you read>` and increment it. If the update matches zero rows, someone got there first, so re-read and retry. **ABA** happens when you reuse a business value as the version and it goes A to B and back to A, so the equality check passes while the data changed. A review count that drops from 100 to 99 and returns to 100 is an example. Use a dedicated version column. A high bid works because it only goes up.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · A purchase request times out and the client retries. How do you make sure the buyer is charged once?</summary>
+
+Use an **idempotency key**. The client generates a unique key, such as a UUID, for one logical purchase and sends it with every retry. The server records the key with the result under a unique constraint, in the same transaction as the order. A retry with a known key returns the stored result instead of running the purchase again, and a concurrent duplicate fails on the unique constraint. Stripe works this way: it also rejects a reused key whose parameters differ, and removes keys after at least 24 hours. This is contention between a request and its own retry, so no lock is needed.
 
 </details>
 
 ### 🧩 Isolation and Distributed Locks
 
 <details>
-<summary><strong>Q9 · Staff</strong> · Two on-call engineers both step down at once and the team ends up with nobody on call. Why do row locks and version checks miss it, and what fixes it?</summary>
+<summary><strong>Q13 · Staff</strong> · Two on-call engineers both step down at once and the team ends up with nobody on call. Why do row locks and version checks miss it, and what fixes it?</summary>
 
 This is **write skew**. Each transaction reads the same schedule, sees the other engineer still on call, and updates only its own row. No row is shared, so there is nothing to lock, version, or guard with a `WHERE`. `REPEATABLE READ` does not catch it either. **SERIALIZABLE** isolation does. The database aborts one transaction with a serialization error and your app retries. It is the most expensive level, so a cheaper fix is to **materialize the conflict onto one row**, such as a count on the team row or a `FOR UPDATE` lock on it.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Mid</strong> · Why is SERIALIZABLE not your default for every contended write?</summary>
+<summary><strong>Q14 · Mid</strong> · Why is SERIALIZABLE not your default for every contended write?</summary>
 
 The database has to track reads and writes to find conflicts, and every abort throws away work that must be redone. It is the most expensive option. Pessimistic locking or optimistic concurrency solve the row-level cases more cheaply, so keep SERIALIZABLE for conflicts that span rows. It is also mostly a relational feature, so on NoSQL stores you fold the invariant onto a single cell instead.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · Ticketmaster holds your seat for ten minutes while you pay. Why not use <code>FOR UPDATE</code> for that hold, and what do you use?</summary>
+<summary><strong>Q15 · Senior</strong> · Ticketmaster holds your seat for ten minutes while you pay. Why not use <code>FOR UPDATE</code> for that hold, and what do you use?</summary>
 
 A row lock would pin a connection for ten minutes and stall any other transaction on that row. It also lives only inside one transaction, so other stateless web servers cannot see it. Use a **distributed lock** held as a lease with a TTL: a Redis `SET NX` with an expiry, a reservation row with a `reserved_until` column, or a ZooKeeper or etcd lease. It also improves UX, because nobody fills in payment details only to lose the seat.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · What are the trade-offs between Redis, a database column, and ZooKeeper or etcd for the reservation lock?</summary>
+<summary><strong>Q16 · Staff</strong> · What are the trade-offs between Redis, a database column, and ZooKeeper or etcd for the reservation lock?</summary>
 
 **Redis with TTL** is fast and needs no cleanup job. A TTL lock is not airtight: if the holder stalls past the TTL, a second client gets the lock. That is harmless for a seat hold but unsafe if a double grant corrupts data. A **database column** needs no new infrastructure and gives the same consistency as your data. It is slower, and the lock row can itself become a contention point. **ZooKeeper or etcd** use consensus, so the lock record itself survives partitions and leader failures, and ephemeral nodes or leases clean up after crashed clients. You must run another cluster. No lease is airtight on its own: a holder that pauses past expiry still thinks it owns the lock, so when a double grant would corrupt data, pass a **fencing token** (an increasing number) that the protected store checks.
 
@@ -575,18 +605,57 @@ A row lock would pin a connection for ten minutes and stall any other transactio
 ### 🔥 Hot Spots and Judgment
 
 <details>
-<summary><strong>Q13 · Staff</strong> · Everyone wants the same row, such as a celebrity follow or a hot auction item. Sharding and replicas don't help. What do you do?</summary>
+<summary><strong>Q17 · Staff</strong> · Everyone wants the same row, such as a celebrity follow or a hot auction item. Sharding and replicas don't help. What do you do?</summary>
 
 Sharding splits load across rows, but here everyone wants one row. Replicas help reads, not writes. First **change the problem**: run 10 separate auctions for 10 identical items, or make likes and follows eventually consistent. If you need strong consistency, use **queue-based serialization**. Put requests for that resource into a dedicated queue handled by a single worker. The queue absorbs spikes and removes contention. The trade-off is a hard throughput cap and a single point of failure that needs a standby.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · Walk me through how you would pick a mechanism for an auction, a ticket sale, and a bank transfer between two accounts in different shards.</summary>
+<summary><strong>Q18 · Staff</strong> · Walk me through how you would pick a mechanism for an auction, a ticket sale, and a bank transfer between two accounts in different shards.</summary>
 
 An **auction** fits optimistic concurrency with the current high bid as the version, because it only goes up, so there is no ABA risk. A **ticket sale** uses a conditional write on the seat row for the sale, plus a TTL reservation (a distributed lock) while the user pays. A **cross-shard transfer** is no longer a contention problem, because there is no single home for the data. It is a distributed-transaction problem, covered in Multi-step Processes. Start by keeping the data in one database and use the simplest tool that fits.
 
 </details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is common in tutorials and interview answers, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "Wrap the read and the update in a transaction and the race goes away."</summary>
+
+A transaction makes your steps **all-or-nothing**. It does not stop another transaction from reading the same value at the same time. At PostgreSQL's default level, Read Committed, both buyers still read "1 seat left" and both sell it. Close the gap with a conditional write, `FOR UPDATE`, a version check, or a stricter isolation level. PostgreSQL's Repeatable Read, for example, aborts the second updater with a serialization error that your app retries.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "<code>REPEATABLE READ</code> is strong enough to stop write skew."</summary>
+
+It is not. In PostgreSQL, Repeatable Read is snapshot isolation, and the docs list serialization anomalies as still possible at that level. The on-call example passes straight through, because each transaction writes only its own row. Only `SERIALIZABLE` catches it (PostgreSQL implements it as Serializable Snapshot Isolation), or you materialize the conflict onto one row you can lock.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "A Redis lock with a TTL, or Redlock across five nodes, guarantees only one holder at a time."</summary>
+
+No lease can promise that on its own. A holder can pause for a long GC or a network stall past its TTL, while another client takes the lock, so two clients act at once. Redlock adds nodes but still relies on assumptions about timing and clocks. When a double grant would corrupt data, the protected resource must check a **fencing token**, a number that increases with each grant, and reject older ones. Redis's own docs recommend fencing tokens. A plain TTL lock is fine when it only saves duplicate work.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "Optimistic locking is always faster, because it never blocks."</summary>
+
+It is faster only when collisions are rare. Under high contention most attempts fail the version check, so the work is thrown away and retried, and retries can pile up faster than the lock would have queued them. When many writers fight over the same row, lock upfront or serialize the writes through a queue.
+
+</details>
+
+### 📖 Sources
+
+- PostgreSQL, [Transaction Isolation](https://www.postgresql.org/docs/current/transaction-iso.html), [Explicit Locking](https://www.postgresql.org/docs/current/explicit-locking.html) and [SELECT](https://www.postgresql.org/docs/current/sql-select.html). Cover Read Committed re-checking the `WHERE` clause, Repeatable Read aborting concurrent updates, Serializable Snapshot Isolation, row locks held to transaction end, automatic deadlock detection, and `NOWAIT` and `SKIP LOCKED`.
+- Martin Kleppmann, [How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html). Explains why a lease can be held by two clients after a pause, fencing tokens, and the timing assumptions behind Redlock.
+- Redis, [Distributed locks with Redis](https://redis.io/docs/latest/develop/clients/patterns/distributed-locks/). Covers `SET NX PX` with a unique owner value, owner-checked release, and the recommendation to add fencing tokens.
+- Stripe, [Idempotent requests](https://docs.stripe.com/api/idempotent_requests). Describes client-generated idempotency keys, parameter checks on reuse, and keys kept for at least 24 hours.
 
 ## 📚 Related Concepts
 

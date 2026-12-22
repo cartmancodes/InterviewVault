@@ -578,102 +578,146 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: The Building Blocks
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is a geospatial index, and why is a B-tree on <code>(latitude, longitude)</code> not enough?</summary>
+
+A composite B-tree sorts rows by latitude first and longitude second. For a bounding box it can jump to the right latitude band, but inside that band it must check every row, whatever its longitude, so a band through a dense region still means scanning a huge slice of the table. The index has no idea which points are close in two dimensions. A **geospatial index** groups points that are near each other on the map, so one lookup returns only nearby candidates. Common ones are geohashes (nearby points share a string prefix), quadtrees (cells split into four when they fill up) and R-trees (nested bounding rectangles).
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is an inverted index, and why can't <code>LIKE '%coffee%'</code> use a normal index?</summary>
+
+An **inverted index** maps each word to the list of documents that contain it, like the index at the back of a book. Text is split into tokens and normalised (lowercased, often stemmed) at write time, so a search for "coffee" is one lookup that returns the matching business IDs. A B-tree on `name` is sorted from the first character, so it can help with a prefix pattern like `LIKE 'coffee%'`, but a leading `%` means the match can start anywhere and the database must read every row. Postgres's own docs give "no index support" as one reason plain `LIKE` falls short for text search, beside no stemming and no ranking.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What does optimistic locking do, and when is it the right choice?</summary>
+
+**Optimistic locking** lets a writer read without locking, then makes the write conditional on the row being unchanged. In practice the `UPDATE` carries the value it read, such as `WHERE num_reviews = 100`. If another writer got there first, zero rows match, and the loser re-reads and retries. It fits when conflicts are rare, as with reviews on one business, because nobody waits on a lock. When conflicts are frequent, the retries pile up and a pessimistic lock (`SELECT ... FOR UPDATE`) or an atomic in-place update works better.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is change data capture?</summary>
+
+**Change data capture** (CDC) turns every committed change in a database into an event that other systems can consume. Tools like Debezium read the database's write-ahead log, the same log used for replication, so the app does not have to publish anything. For example, a new review row becomes a change event on a Kafka topic, and a consumer updates the Elasticsearch document. Because it reads committed changes, the index can never see a write the database rolled back. The trade-offs are a few seconds of lag and at-least-once delivery, so consumers must be idempotent.
+
+</details>
+
 ### 🧭 Requirements and Design Choices
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the core requirements and scale for Yelp, and what shapes the design?</summary>
+<summary><strong>Q5 · Mid</strong> · What are the core requirements and scale for Yelp, and what shapes the design?</summary>
 
-Search by name, location (lat/long) and category, view a business with its reviews, and leave a review with a mandatory 1 to 5 rating and optional text. The goals are search under 500ms, high availability where eventual consistency is fine, and 100M daily users with 10M businesses. The extra constraint is one review per user per business. The huge read to write imbalance (reads far outnumber reviews) shapes everything: reads need to be fast and the write path stays simple.
-
-</details>
-
-<details>
-<summary><strong>Q2 · Mid</strong> · Why is the Review Service separate from the Business Service, and does it need its own database?</summary>
-
-Separate services make sense when functionality is closely related and when read and write patterns differ. Users search and view constantly but rarely review, so they scale independently. A separate database is optional. Many systems share a database, so it is a "maybe", not a rule. State the trade-off either way.
+Search by name, location (lat/long) and category, view a business with its reviews, and leave a review with a mandatory 1 to 5 rating and optional text. The goals are search under 500ms, high availability where eventual consistency is fine, and 100M daily users with 10M businesses. The extra constraint is one review per user per business. The huge read to write imbalance (as high as 1000:1) shapes everything: reads need to be fast and the write path stays simple.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · How would you size the data, and does it need a distributed store?</summary>
+<summary><strong>Q6 · Mid</strong> · Why is the Review Service separate from the Business Service, and does it need its own database?</summary>
 
-10M businesses at about 1KB each is about 10GB. With 100 reviews each at 1KB, reviews are about 1TB. That is small enough for a single Postgres setup with extensions, so heavy sharding is not needed. Review writes are tiny too, about 1 a second, since searches vastly outnumber reviews, so no queue is needed on the write path.
+Split services when the functionality is not closely related or when the parts need to scale differently. Search and view are closely related and both read-heavy, so they share the Business Service. Reviews are written rarely, so they get their own service. A separate database is optional. The data is small and tightly coupled to businesses, so sharing one database avoids cross-service joins, and replication handles fault isolation. State the trade-off either way.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Mid</strong> · How would you size the data, and does it need a distributed store?</summary>
+
+10M businesses at about 1KB each is about 10GB. With 100 reviews each at 1KB, reviews are about 1TB. That fits one Postgres instance with extensions, so sharding is not needed. Review writes are tiny too: at a 1000:1 read to write ratio, 100M users give about 100K reviews a day, or roughly 1 a second, so no queue is needed on the write path.
 
 </details>
 
 ### ⭐ Ratings and Review Constraints
 
 <details>
-<summary><strong>Q4 · Mid</strong> · How do you show an average rating in search results without recomputing it for every search?</summary>
+<summary><strong>Q8 · Mid</strong> · How do you show an average rating in search results without recomputing it for every search?</summary>
 
 Computing `AVG` over a join on every search is too slow and wasteful at this scale. A daily or hourly cron job precomputes it, but then new reviews are not reflected, which feels wrong to the reviewer. The best approach is to store `num_reviews` and `average_rating` on the business and update them synchronously on each review with `(old_rating * num_reviews + new_rating) / (num_reviews + 1)`, which is cheap.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Two reviews arrive at the same time for the same business. What can go wrong and how do you fix it?</summary>
+<summary><strong>Q9 · Senior</strong> · Two reviews arrive at the same time for the same business. What can go wrong and how do you fix it?</summary>
 
-A lost update. Both read `(100, 4.0)`, one writes `(101, 4.01)`, and the other overwrites it with `(101, 3.99)`. The correct result is about 4.00 over 102 reviews. Use **optimistic locking**: the update succeeds only if `num_reviews` still has the value read, and a failed writer re-reads and recomputes. Prefer this over a message queue, which adds complexity the tiny write rate does not justify.
+A **lost update**. Both read `(100, 4.0)`, one writes `(101, 4.01)`, and the other overwrites it with `(101, 3.99)`. The correct result is about 4.00 over 102 reviews. Use **optimistic locking**: the update succeeds only if `num_reviews` still has the value read, and a failed writer re-reads and recomputes. Prefer this over a message queue, which adds complexity the tiny write rate does not justify.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · How do you guarantee one review per user per business?</summary>
+<summary><strong>Q10 · Senior</strong> · Could you skip optimistic locking and just run <code>UPDATE ... SET num_reviews = num_reviews + 1</code>?</summary>
 
-Enforce it in the database with a unique constraint on `(user_id, business_id)`. An application-layer check breaks when other services or backfills write reviews, and it has a race where two simultaneous requests both pass. With the constraint, one insert wins and the other errors, and you return that error to the client. Constraints belong as close to the persistence layer as possible.
+Yes, and it is often simpler. When the new value is computed inside the `UPDATE`, the read and the write are one statement. In Postgres at the default Read Committed level, a second concurrent updater waits for the first to commit, then applies its change to the new row version, so neither review is lost and the app never retries. At Repeatable Read or Serializable the second updater gets a serialization error instead and must retry. Better still, store `rating_sum` and `num_reviews` and compute the average on read, because rewriting a stored float average on every review lets rounding error build up. Optimistic locking is still the right tool when the new value has to be computed in application code.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · How do you guarantee one review per user per business?</summary>
+
+Enforce it in the database with a unique constraint on `(user_id, business_id)`. An application-layer check breaks when other services or backfills write reviews, and it has a race where two simultaneous requests both pass. With the constraint, one insert wins and the other gets a unique-violation error, which the API turns into a clear "already reviewed" response. Constraints belong as close to the persistence layer as possible.
 
 </details>
 
 ### 🔎 Search
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Why is a B-tree index on latitude and longitude not good enough for location search?</summary>
-
-A B-tree handles one-dimensional ranges well, but a bounding box is a range on two dimensions, and the index has no notion of spatial closeness. It treats the two columns as independent values. Use a geospatial index such as geohash, quadtree or R-tree. Combined with a `LIKE '%coffee%'` name filter, the query would still be very slow.
-
-</details>
-
-<details>
-<summary><strong>Q8 · Senior</strong> · Which index does each search filter need?</summary>
+<summary><strong>Q12 · Senior</strong> · Which index does each search filter need?</summary>
 
 Location needs a geospatial index (geohash, quadtree or R-tree). Name needs a full-text index built on an inverted index. Category needs a plain B-tree. One search-optimized store that supports all three, such as Elasticsearch, can answer a combined query and return ranked results.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · How do you keep Elasticsearch consistent with the primary database?</summary>
+<summary><strong>Q13 · Senior</strong> · How do you keep Elasticsearch consistent with the primary database?</summary>
 
-Never use Elasticsearch as the primary database, since it is not built for ACID transactions or strict integrity. Keep the primary store, such as Postgres, as the source of truth and use **change data capture**. Changes are written as events to a queue or stream, and a consumer applies them to Elasticsearch. The cost is a sync pipeline and a short lag.
+Never use Elasticsearch as the primary database, since it is not built for ACID transactions or strict integrity. Keep the primary store, such as Postgres, as the source of truth and use **change data capture** to stream its changes through a queue to a consumer that updates Elasticsearch. Avoid dual writes from the app: if the second write fails, the two stores disagree and nothing repairs it. The cost of CDC is a sync pipeline and a short lag.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · Would you use Elasticsearch or Postgres with extensions, given this data size?</summary>
+<summary><strong>Q14 · Staff</strong> · Would you use Elasticsearch or Postgres with extensions, given this data size?</summary>
 
 At about 1TB, Postgres is reasonable: PostGIS for geospatial indexing, built-in full-text search (`tsvector` with a GIN index) for names, and `pg_trgm` if you need substring or typo-tolerant matching. (`pg_trgm` is trigram similarity, not full-text search.) This avoids a second system and its consistency problems, and staff candidates are expected to spot it because the write throughput is tiny. Elasticsearch is stronger for full-text search at very large scale and for ranking. State the trade-off: simplicity and consistency versus search power at scale.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · The interviewer bans Elasticsearch. What do they want to hear?</summary>
+<summary><strong>Q15 · Senior</strong> · Geohash or quadtree for Yelp?</summary>
 
-First, pick and justify a geospatial index, weighing geohash against quadtree (R-tree can be mentioned). Second, do **second-pass filtering**: the index returns approximate candidates, so compute the exact distance and drop those outside the radius. Third, sequence the phases to shrink the search space fast. Distance is usually the most restrictive filter, so apply it first, then name and category filters on the smaller set.
-
-</details>
-
-<details>
-<summary><strong>Q12 · Staff</strong> · How do you support searches like "Pizza in the Mission" or "NYC"?</summary>
-
-A radius around a point does not fit cities and neighborhoods, which have irregular shapes. Map each location name to a polygon, using a `locations` table with name, type and polygon sourced from public datasets such as GeoJSON data, and index the name. Then filter businesses inside the polygon, using PostGIS or the Elasticsearch `geo_shape` query.
+Both work, and the deciding facts are how often data changes and how uneven it is. A **geohash** is a fixed grid, so it fits in any database as an indexed string, but a cell in Manhattan holds far more businesses than one in the countryside. A **quadtree** splits a cell only when it fills up, so dense cities get small cells and empty areas stay coarse. The cost is that it is usually an in-memory structure you must build and rebuild. Yelp's businesses change rarely and cluster heavily in cities, so the page picks a quadtree.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · Filtering inside a polygon on every request is expensive. What is the better design?</summary>
+<summary><strong>Q16 · Staff</strong> · The interviewer bans Elasticsearch. What do they want to hear?</summary>
+
+First, pick and justify a geospatial index, weighing geohash against quadtree (R-tree can be mentioned). Second, do **second-pass filtering**: the index returns approximate candidates, so compute the exact distance with the Haversine formula and drop those outside the radius. Third, sequence the phases to shrink the search space fast. Distance is usually the most restrictive filter, so apply it first, then name and category filters on the smaller set.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Staff</strong> · How do you support searches like "Pizza in the Mission" or "NYC"?</summary>
+
+A radius around a point does not fit cities and neighborhoods, which have irregular shapes. Map each location name to a polygon, using a `locations` table with name, type and polygon sourced from public datasets such as GeoJSON data, and index the name. Then filter businesses inside the polygon: PostGIS can test a point against a polygon, and Elasticsearch's `geo_shape` query can match `geo_point` fields with a `within` relation.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Staff</strong> · Filtering inside a polygon on every request is expensive. What is the better design?</summary>
 
 Precompute the areas for each business when it is created, and store them as a list of location identifiers such as `["bay_area", "san_francisco", "mission_district"]`. Index that field as a keyword in Elasticsearch, so a location search becomes a cheap inverted-index lookup. The geometry work happens once at creation. The cost is recomputing the list if polygons change.
 
 </details>
+
+### 📖 Sources
+
+- PostgreSQL, [Introduction to full text search](https://www.postgresql.org/docs/current/textsearch-intro.html), [pg_trgm](https://www.postgresql.org/docs/current/pgtrgm.html) and [Transaction isolation](https://www.postgresql.org/docs/current/transaction-iso.html). Why `LIKE` has no index support, what trigram indexes do, and how a concurrent `UPDATE` waits and re-applies to the new row version.
+- PostGIS, [ST_DWithin](https://postgis.net/docs/ST_DWithin.html). Radius search on `geography` that uses the spatial index for a bounding-box check.
+- Elastic, [Geoshape query](https://www.elastic.co/docs/reference/query-languages/query-dsl/query-dsl-geo-shape-query) and [geo_shape field type](https://www.elastic.co/docs/reference/elasticsearch/mapping-reference/geo-shape). Matching `geo_point` or `geo_shape` fields against a polygon, and how shapes are indexed.
+- Debezium, [PostgreSQL connector](https://debezium.io/documentation/reference/stable/connectors/postgresql.html). CDC by reading the write-ahead log through logical decoding, with at-least-once delivery.
 
 ## 📚 Related Concepts
 

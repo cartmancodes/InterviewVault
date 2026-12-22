@@ -1082,137 +1082,214 @@ graph TB
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧱 How the Ring Works
+### 🧱 Fundamentals
 
 <details>
-<summary><strong>Q1 · Mid</strong> · Why does <code>hash(key) % N</code> break down when the number of servers changes?</summary>
+<summary><strong>Q1 · Mid</strong> · What is consistent hashing, and what problem does it solve?</summary>
+
+Consistent hashing is a way to map keys to servers so that adding or removing a server moves only a small share of the keys, about 1/N of them, instead of nearly all. It was introduced by Karger and colleagues in 1997 for spreading web caches across many machines, and Amazon's Dynamo later used it to partition a database. For example, a cache cluster that grows from 10 to 11 nodes keeps about 10/11 of its keys where they were, so most of the cache stays warm. The price is a little more machinery than `hash(key) % N`: a sorted ring of positions and, in practice, virtual nodes.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why does <code>hash(key) % N</code> break down when the number of servers changes?</summary>
 
 The server for a key depends on N itself, so changing N changes the answer for most keys and most data must be moved. Removing a server does the same. A key keeps its server only if `h % N` equals `h % (N+1)`, so about N/(N+1) of keys move when you add one server: roughly 75% going from 3 to 4 servers and roughly 90% going from 10 to 11. The result is a flood of data movement and, for a cache, a flood of misses.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Explain the hash ring and how a key finds its server.</summary>
+<summary><strong>Q3 · Mid</strong> · Explain the hash ring and how a key finds its server.</summary>
 
 Hash both servers and keys onto the same circular space (0 to 2^32). To find a key's server, locate the key on the ring and walk **clockwise** to the first server. If you pass the end of the ring, wrap around to the start. Each server therefore owns the arc between its predecessor and itself. Because the position of a key does not depend on N, changing the server set only affects nearby arcs.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · What moves when you add a server to the ring?</summary>
+<summary><strong>Q4 · Mid</strong> · A ring runs from 0 to 100 with servers at 0, 25, 50 and 75. Where do keys at 10, 40 and 85 go?</summary>
 
-Only the keys between the new server's position and its predecessor move, and they come from the new server's clockwise neighbor. Every other server keeps its keys. On average that is about 1/N of the data. The new server is the only one that must receive data, so the rest of the cluster stays undisturbed.
+Walk clockwise from each key to the first server. The key at 10 goes to the server at **25**, and the key at 40 goes to the server at **50**. The key at 85 finds no server before 100, so it **wraps around** to the server at 0. The wrap-around is the step beginners most often forget. In code it is the "modulo the array length" after the binary search.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Mid</strong> · What happens to the data when a server is removed?</summary>
+<summary><strong>Q5 · Mid</strong> · What moves when you add a server to the ring?</summary>
+
+Only the keys between the new server's position and its predecessor move, and they come from the new server's clockwise neighbor. Every other server keeps its keys. On average that is about 1/N of the data. With virtual nodes the new server takes small slices from many servers instead of one big slice from a single neighbor, so no existing server loses a large share of its data at once.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · What happens to the data when a server is removed?</summary>
 
 Only that server's keys move, and they all go to the **next server clockwise**, again about 1/N of the data. That points at the weakness of a plain ring: one neighbor absorbs the whole load. For example, with four equal databases, removing DB2 leaves DB3 with 50% of the load while the others hold 25% each, a 2x imbalance. Virtual nodes fix this.
 
 </details>
 
-<details>
-<summary><strong>Q5 · Senior</strong> · Why do we need virtual nodes, and what do they cost?</summary>
+### 🔀 Virtual Nodes and Implementation
 
-With one position per server, positions can be uneven, and a failure dumps everything on one neighbor. With **virtual nodes**, each physical server appears at many ring positions (typically 100-200, for example 150 in Ketama, while Cassandra defaulted to 256 before 4.0 and uses 16 since). Load evens out, and a departing server's slices are absorbed by many different servers, so no single neighbor is overwhelmed. The costs are more complexity, more memory for the ring metadata and a larger sorted ring to search when routing.
+<details>
+<summary><strong>Q7 · Senior</strong> · Why do we need virtual nodes, and what do they cost?</summary>
+
+With one random position per server, arcs come out uneven, and a failure dumps everything on one neighbor. With **virtual nodes**, each physical server appears at many ring positions. Load evens out, a departing server's slices are absorbed by many servers, and a joining server takes a roughly equal share from each. Counts vary widely: Ketama-style Memcached clients place 160 points per server, while Cassandra defaulted to 256 tokens before 4.0 and uses 16 since. The costs are more ring metadata, a larger sorted ring to search, and, in a replicated store, each node sharing data with more peers, which Cassandra notes lowers availability.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · How would you implement the ring lookup efficiently?</summary>
+<summary><strong>Q8 · Senior</strong> · How would you implement the ring lookup efficiently?</summary>
 
-Hash each server's virtual-node names (`"node-0"`, `"node-1"`, and so on) and keep the positions in a **sorted array** mapped to their servers. To route a key, hash it and **binary search** for the first position greater than the hash. Use modulo the array length to wrap to the start. That is O(log N) per lookup, as in a Ketama-style ring (MD5 hash, 150 replicas per node). Adds and removes only touch that node's entries, which is why the ring is cheap to maintain.
+Hash each server's virtual-node names (`"node-0"`, `"node-1"`, and so on) and keep the positions in a **sorted array** mapped to their servers. To route a key, hash it and **binary search** for the first position at or after the hash. Use modulo the array length to wrap to the start. That is O(log P) per lookup, where P is the total number of positions. libketama does exactly this: 40 MD5 hashes per server, each split into 4 points, for 160 points per server. Adds and removes only touch that server's entries, which is why the ring is cheap to maintain.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Your cluster has machines of different sizes. How does the ring handle that?</summary>
+<summary><strong>Q9 · Senior</strong> · Your cluster has machines of different sizes. How does the ring handle that?</summary>
 
-Give bigger machines more **virtual nodes**. Each virtual node owns a share of the ring, so a server with twice the vnodes takes roughly twice the keys. Different servers can have different vnode counts. The trade-off is that the vnode counts become configuration you must tune and keep in sync, and a very large machine failing moves more data in one go.
+Give bigger machines more **virtual nodes**. Each virtual node owns a share of the ring, so a server with twice the vnodes takes roughly twice the keys. Dynamo names this as one reason for virtual nodes, and libketama scales each server's point count by its share of total memory. The trade-off is that the vnode counts become configuration you must tune and keep in sync, and a very large machine failing moves more data in one go.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · Redis Cluster maps keys to 16,384 hash slots instead of using a ring. How does that compare?</summary>
+
+Every key goes to slot `CRC16(key) mod 16384`, and each primary owns a set of slots. The slot count never changes, so a key's slot never changes. Adding a node means moving some whole slots to it, and clients that ask the old owner get a `MOVED` redirect. Like a ring with virtual nodes, only the moved slots' keys move. The difference is that slot ownership is explicit state that an operator or tool rebalances, not something derived from hashing server names. Hash tags such as `{user:42}` force related keys into one slot so multi-key commands work.
 
 </details>
 
 ### ⚡ Failure and Scale Scenarios
 
 <details>
-<summary><strong>Q8 · Senior</strong> · A cache node dies in a ring-based cluster. What happens to hit rate and the database?</summary>
+<summary><strong>Q11 · Senior</strong> · A cache node dies in a ring-based cluster. What happens to hit rate and the database?</summary>
 
 Only the keys on that node are affected, about 1/N of the keyspace. They now map to the next clockwise node (or to several nodes with virtual nodes) and miss until they are refilled from the database. The other nodes' keys keep hitting. So the database sees a miss spike for that slice only. With modulo hashing the same failure would remap most keys and most of the cache would go cold at once. With virtual nodes, the extra misses and load spread across many neighbors rather than hitting one.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · The analogy makes adding a node look free. What does rebalancing really cost?</summary>
+<summary><strong>Q12 · Staff</strong> · The analogy makes adding a node look free. What does rebalancing really cost?</summary>
 
-Only about 1/N of keys move, but for a database the data must be physically streamed to the new node, using network bandwidth and time while the cluster serves traffic. For example, with 3 Cassandra nodes of 256 tokens each, a fourth node takes about a quarter of each existing node's ranges, roughly 25% of the data in total, streamed from all three nodes at once. For a cache nothing needs moving: the moved keys just miss and refill. Throttle streaming so it does not starve live requests, and add nodes before they are urgently needed.
-
-</details>
-
-<details>
-<summary><strong>Q10 · Senior</strong> · DynamoDB uses consistent hashing, yet you still get a hot partition. Why?</summary>
-
-Hashing spreads **distinct keys** evenly, not **traffic**. If the partition key has low cardinality (for example `status = 'pending'`), most writes hash to the same place and one partition takes the load. Choose a high-cardinality partition key. DynamoDB also splits partitions automatically when one exceeds 10GB or about 3,000 RCU or 1,000 WCU, but splitting cannot help when all the traffic is on one key value.
+Only about 1/N of keys move, but for a database the data must be physically streamed to the new node, using network bandwidth, disk and CPU while the cluster serves traffic. For example, with virtual nodes a fourth node joining three equal nodes takes about a quarter of the data, roughly a quarter of each existing node's ranges, streamed from all three at once. Dynamo reported that bootstrapping a node, which made the old owners scan their stores at low priority, took almost a day during busy season. For a cache nothing needs moving: the moved keys just miss and refill. Throttle streaming so it does not starve live requests, and add nodes before they are urgently needed.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · One key gets far more traffic than the rest. Does the ring help?</summary>
+<summary><strong>Q13 · Senior</strong> · DynamoDB hashes the partition key, yet you still get a hot partition. Why?</summary>
+
+Hashing spreads **distinct keys** evenly, not **traffic**. If the partition key has low cardinality (for example `status = 'pending'`), most writes hash to the same place and one partition takes the load. Each partition is designed for at most 3,000 read units and 1,000 write units per second. Choose a high-cardinality partition key, or shard a hot key by adding a suffix to spread its writes. DynamoDB adds partitions when one fills (about 10GB) or throughput outgrows them, but that cannot help when all the traffic is on one key value.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · One key gets far more traffic than the rest. Does the ring help?</summary>
 
 No. A single key maps to a single node no matter how well the ring balances the rest, so that node is overloaded. Mitigate at another layer: **replicate** the hot key across several entries (for example suffixes) and spread reads, or add a small **local cache** on the callers. The trade-off is keeping the copies consistent. Say clearly that consistent hashing balances keys, not load.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · You use consistent hashing on the load balancer for session affinity. What are the trade-offs?</summary>
+<summary><strong>Q15 · Staff</strong> · How can a ring stop any single server from taking more than its fair share of requests?</summary>
+
+Use **consistent hashing with bounded loads**. Give every server a capacity of (1+ε) times the average load. Each client or request walks clockwise as usual, but if the first server is full it keeps walking to the next server with spare capacity. Every server then stays within (1+ε) of the average, and the authors prove that adding or removing one client moves only O(1/ε²) others, independent of cluster size. A small ε gives tighter balance but more movement. Vimeo added it to HAProxy and cut its cache bandwidth by a factor of almost 8.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Staff</strong> · You use consistent hashing on the load balancer for session affinity. What are the trade-offs?</summary>
 
 Hashing the user IP or session cookie sends the same user to the same backend, so in-memory sessions keep working without a shared store. When a backend crashes, only its users are affected, and they land on the next backend and lose their in-memory session. When a backend is added, some users move too. So it is a cache-like optimization. For anything that must survive, keep sessions in an external store and treat the hash as a performance hint.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · Two clients hold slightly different server lists for the same cache cluster. What goes wrong?</summary>
+<summary><strong>Q17 · Staff</strong> · Two clients hold slightly different server lists for the same cache cluster. What goes wrong?</summary>
 
-The ring is computed independently by each client (Memcached clients use Ketama), so clients with different server lists, hash functions or replica counts route the same key to different nodes. Symptoms are extra misses, duplicate copies and stale reads when one client writes through a key the others never see. Fix it by distributing the membership list from one source of truth and agreeing on the hash and vnode settings, or by moving routing into a proxy or the servers.
+The ring is computed independently by each client (Memcached clients use Ketama), so clients with different server lists, hash functions or point counts route the same key to different nodes. Symptoms are extra misses, duplicate copies and stale reads when one client writes through a key the others never see. Fix it by distributing the membership list from one source of truth and agreeing on the hash and vnode settings, or by moving routing into a proxy or the servers.
 
 </details>
 
 ### 📐 Interview Strategy and Estimation
 
 <details>
-<summary><strong>Q14 · Mid</strong> · With a replication factor of 3, where do a key's replicas live on the ring?</summary>
+<summary><strong>Q18 · Mid</strong> · With a replication factor of 3, where do a key's replicas live on the ring?</summary>
 
-Walk **clockwise** from the key's position: the first server is the primary owner and the next two **distinct physical servers** hold the replicas. This list is what Dynamo and Cassandra call the **preference list**. With virtual nodes you skip positions that belong to a physical server already chosen, otherwise two copies could land on one machine. Rack- or zone-aware placement goes further and skips servers in a rack or zone already used, so one rack failure cannot take out every copy.
-
-</details>
-
-<details>
-<summary><strong>Q15 · Senior</strong> · How many virtual nodes per server? What goes wrong with too few or too many?</summary>
-
-**Too few** and ownership is uneven: with one position per server, some servers own several times the average share, and a failure lands on one neighbor. **Too many** and the ring metadata and lookup table grow. In a replicated store each node also shares ranges with almost every other node, so repair and streaming touch the whole cluster, and with a replication factor of 3 almost any two simultaneous failures cost some range its quorum. 100-200 per server is the common middle ground (Ketama uses 150). Cassandra moved its default from 256 to 16 in version 4.0 and added a token allocation algorithm that keeps the balance even with fewer vnodes.
+Walk **clockwise** from the key's position: the first server is the primary owner and the next two **distinct physical servers** hold the replicas. This list is what Dynamo calls the **preference list**. With virtual nodes you skip positions that belong to a physical server already chosen, otherwise two copies could land on one machine. Rack- or zone-aware placement goes further and skips servers in a rack or zone already used, so one rack failure cannot take out every copy.
 
 </details>
 
 <details>
-<summary><strong>Q16 · Senior</strong> · Is consistent hashing always better than modulo?</summary>
+<summary><strong>Q19 · Senior</strong> · How many virtual nodes per server? What goes wrong with too few or too many?</summary>
 
-No. Modulo is simpler, uses minimal memory and routes in O(1). The ring costs more complexity and memory for virtual-node tracking, and routing is O(log N) with a sorted ring. Both distribute evenly once virtual nodes are used. Modulo is fine when the number of servers is fixed and rarely changes. Consistent hashing wins as soon as servers are added, removed or fail often, because only about 1/N of the data is disturbed.
-
-</details>
-
-<details>
-<summary><strong>Q17 · Staff</strong> · You have 10 cache nodes and add an 11th. Compare modulo hashing with a ring.</summary>
-
-With modulo, about 10/11 of keys, roughly 90%, change servers. Almost the whole cache turns into misses at once and the database takes the full read load. With a ring, only the new node's share moves, about 1/11 or roughly 9-10%, so the database absorbs a modest bump and the other 10 nodes keep their hot data. State that this is an average, and that unbalanced positions can make the moved share uneven unless virtual nodes are used.
+**Too few** and ownership is uneven: with one position per server, some servers own several times the average share, and a failure lands on one neighbor. **Too many** and the ring metadata and lookup table grow. In a replicated store each node also shares ranges with almost every other node, so repair and streaming touch the whole cluster, and with a replication factor of 3 almost any two simultaneous failures cost some range its quorum. A client-side cache ring can afford many points (Ketama uses 160 per server). Cassandra moved its default from 256 to 16 in version 4.0 and turned on a token allocation algorithm that keeps the balance even with fewer vnodes.
 
 </details>
 
 <details>
-<summary><strong>Q18 · Senior</strong> · Why route CDN or proxy traffic to origins by hashing the URL?</summary>
+<summary><strong>Q20 · Senior</strong> · Is consistent hashing always better than modulo?</summary>
 
-Hashing the request URL sends the same content to the same origin server every time, so each server caches a subset of content and there is little duplicate caching, which improves cache efficiency. With a ring, adding or removing an origin only reshuffles about 1/N of the URLs. The trade-off is that a very popular URL concentrates load on one origin, so you may need replication or an upstream cache for hot content.
+No. Modulo is simpler, uses minimal memory and routes in O(1). The ring costs more complexity and memory for virtual-node tracking, and routing is a binary search over a sorted ring. Both distribute evenly once virtual nodes are used. Modulo is fine when the number of servers is fixed and rarely changes. Consistent hashing wins as soon as servers are added, removed or fail often, because only about 1/N of the data is disturbed.
 
 </details>
+
+<details>
+<summary><strong>Q21 · Staff</strong> · You have 10 cache nodes and add an 11th. Compare modulo hashing with a ring.</summary>
+
+With modulo, about 10/11 of keys, roughly 90%, change servers. Almost the whole cache turns into misses at once and the database takes the full read load. With a ring, only the new node's share moves, about 1/11 or roughly 9%, so the database absorbs a modest bump and the other 10 nodes keep their hot data. State that this is an average, and that unbalanced positions can make the moved share uneven unless virtual nodes are used.
+
+</details>
+
+<details>
+<summary><strong>Q22 · Senior</strong> · Why route CDN or proxy traffic to origins by hashing the URL?</summary>
+
+Hashing the request URL sends the same content to the same origin server every time, so each server caches a subset of content and there is little duplicate caching, which improves cache efficiency. With a ring, adding or removing an origin only reshuffles about 1/N of the URLs. The trade-off is that a very popular URL concentrates load on one origin, so you may need replication, an upstream cache or bounded-load hashing for hot content.
+
+</details>
+
+<details>
+<summary><strong>Q23 · Staff</strong> · Amazon's Dynamo moved from random tokens to fixed, equal-sized partitions. Why?</summary>
+
+With random tokens, every join or leave changed many key ranges. The old owners had to scan their stores to find the keys to hand over, Merkle trees for the new ranges had to be rebuilt, and archiving meant pulling keys from every node. Dynamo's final scheme splits the hash space into Q fixed, equal partitions and gives each node Q/S of them. A partition then moves as a whole file, archiving is per partition, and the membership data each node gossips shrank by three orders of magnitude. The cost is that changing membership needs coordination to keep the assignment balanced. Redis Cluster's fixed slots follow the same idea.
+
+</details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is common in consistent hashing explainers, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "Going from 3 to 4 servers with <code>hash % N</code> moves about 90% of the data."</summary>
+
+A key stays put only if `h % 3` equals `h % 4`, so about 3/4 of keys move, roughly 75%. In general about N/(N+1) of keys move when you add one server. The 90% figure fits going from 10 to 11 servers.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "Redis Cluster uses consistent hashing."</summary>
+
+Redis Cluster uses 16,384 fixed hash slots: each key goes to `CRC16(key) mod 16384`, and each primary owns a set of slots. Scaling means moving slots between nodes. There is no ring of hashed server positions. It shares the goal of moving few keys, but the mechanism is different.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "Cassandra gives every node 256 virtual nodes by default."</summary>
+
+That was the default before Cassandra 4.0. Since 4.0 the default `num_tokens` is 16, with `allocate_tokens_for_local_replication_factor` set to 3 so tokens are placed evenly instead of at random. Fewer tokens mean each node shares data with fewer peers, which improves availability.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "Consistent hashing spreads the load evenly across servers."</summary>
+
+It spreads **keys**, and only roughly: with one random position per server, arcs vary a lot in size, which is why virtual nodes exist. Even with perfect key balance, traffic is not balanced, because a hot key still lands on one server. Capping each server's load needs an extra mechanism such as consistent hashing with bounded loads.
+
+</details>
+
+### 📖 Sources
+
+- Amazon, [Dynamo: Amazon's Highly Available Key-value Store](https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf) and [DynamoDB partition key design](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html). Cover the ring, virtual nodes, heterogeneity, the preference list, the move to fixed partitions, and per-partition throughput limits.
+- Redis, [Redis Cluster specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/). Covers the 16,384 hash slots, `CRC16(key) mod 16384`, hash tags and `MOVED` redirects.
+- Apache Cassandra, [Production recommendations: tokens](https://cassandra.apache.org/doc/latest/cassandra/getting-started/production.html) and [NEWS.txt](https://raw.githubusercontent.com/apache/cassandra/trunk/NEWS.txt). Cover the vnode count trade-off and the 4.0 change of `num_tokens` from 256 to 16.
+- Google Research, [Consistent Hashing with Bounded Loads](https://research.google/blog/consistent-hashing-with-bounded-loads/). Covers the (1+ε) capacity cap, the O(1/ε²) movement bound and Vimeo's HAProxy result.
+- Last.fm, [libketama source](https://raw.githubusercontent.com/RJ/ketama/master/libketama/ketama.c). Shows the MD5 ring with 160 points per server, weighted by memory, and the binary-search lookup.
 
 ---
 

@@ -652,47 +652,70 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧭 Requirements and Estimation
+### 🧱 Fundamentals
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What requirements would you clarify first for a top-K views system?</summary>
+<summary><strong>Q1 · Mid</strong> · Why does an index on <code>views</code> make <code>ORDER BY views DESC LIMIT k</code> fast, and what does the index cost?</summary>
 
-The time windows, the window type, how big K can be, late-event tolerance, precision and latency. A reasonable set is tumbling windows of 1 hour, 1 day and 1 month plus all-time, K up to 1,000, precise counts (no approximation) and responses in tens of milliseconds. Pin down what the 1-minute delay means: with tumbling windows, it means a window's result is published within about a minute after the window closes, not that every view shows up within a minute. Arbitrary time periods are out of scope. Small changes to these requirements change the design a lot.
+A **B-tree index** keeps its entries sorted by `views`, so Postgres can scan it backward from the largest value and stop after k rows. Without a matching index it must read every row and sort them all before it can return the first k. The read is about O(log n + k), which for small k is close to the O(k) the page quotes. The cost lands on writes: every view changes a count, so its index entry has to move, an O(log n) update instead of a cheap append. Cheap reads paid for by dearer writes is the trade the whole design keeps making.
 
 </details>
 
 <details>
 <summary><strong>Q2 · Mid</strong> · Explain sliding versus tumbling windows with an example at 10:06.</summary>
 
-A **sliding** last-hour window at 10:06 covers 9:06 to 10:06. A **tumbling** window covers the last full hour on boundaries, 9:00 to 10:00. Tumbling windows are much easier, so propose them first and let the interviewer object. Sliding windows require removing old views as new ones arrive.
+A **tumbling** window covers the last full hour on clock boundaries, so at 10:06 it is 9:00 to 10:00. A **sliding** last-hour window at 10:06 covers 9:06 to 10:06 and moves as time passes. Tumbling windows do not overlap, so each view belongs to exactly one window and its count is final once the window closes. Sliding windows overlap, so each view counts in many windows and must be subtracted when it ages out. Flink keeps one copy of an element per window it belongs to, which is why a long window with a short slide is expensive. Propose tumbling first and let the interviewer object.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · Estimate the write rate and storage for this system.</summary>
+<summary><strong>Q3 · Mid</strong> · A view happens at 9:59:55 but reaches the pipeline at 10:00:55. Which hour does it count in, and how does the processor know an hour is complete?</summary>
+
+It belongs to 9:00–10:00, because windows are defined by **event time** (when the view happened), not **processing time** (when the system saw it). Counting by arrival would put it in the wrong hour and make results depend on network delay. A **watermark** is the processor's declaration that event time has reached t, so no older events should still arrive, and that is what lets Flink close the 9:00–10:00 window and emit its counts. With 30 seconds of bounded out-of-orderness, the watermark trails the newest timestamp by 30 seconds, so with fresh views still flowing it passes 10:00 at about 10:00:30 and this view arrives after the window has fired. By default Flink drops it. To honour a 1-minute grace period, either widen the bound to 60 seconds, which delays every result by a minute, or keep 30 seconds and add 30 seconds of allowed lateness, which fires the window again with a corrected count.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is a Count-Min Sketch, and why can it overcount but never undercount?</summary>
+
+A **Count-Min Sketch** is a small grid of counters, d rows by w columns, with one hash function per row. Adding a video increments one counter in each row. Estimating its count reads those d counters and takes the minimum. Other videos that hash to the same counters only add to them, so every counter is at least the true count and the estimate can only be too high. With w = ⌈e/ε⌉ and d = ⌈ln(1/δ)⌉, the overcount is at most ε times the total number of views, with probability 1 − δ. Memory depends on ε and δ, not on how many videos exist, but the sketch only answers "how many times did I see this video?", not "which videos are on top?".
+
+</details>
+
+### 🧭 Requirements and Estimation
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What requirements would you clarify first for a top-K views system?</summary>
+
+The time windows, the window type, how big K can be, late-event tolerance, precision and latency. A reasonable set is tumbling windows of 1 hour, 1 day and 1 month plus all-time, K up to 1,000, precise counts (no approximation) and responses in tens of milliseconds. Pin down what the 1-minute delay means: with tumbling windows, it means a window's result is published within about a minute after the window closes, not that every view shows up within a minute. Arbitrary time periods are out of scope. Small changes to these requirements change the design a lot.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Estimate the write rate and storage for this system.</summary>
 
 70B views a day over about 100k seconds is about 700k writes a second, far beyond the 10k or so writes a second a relational node handles. Video count: about 1M new videos a day over 10 years is about 3.6B videos. Round up to 4B, and with an ID and count at 8 bytes each (16 bytes), that is about 64GB for a table of all videos and counts. That 64GB is a useful number to remember for any full counter set.
 
 </details>
 
-### 🧱 The Base Design and Reads
+### 🗄️ The Base Design and Reads
 
 <details>
-<summary><strong>Q4 · Mid</strong> · Walk me through the simplest all-time top-K design and its obvious problems.</summary>
+<summary><strong>Q7 · Mid</strong> · Walk me through the simplest all-time top-K design and its obvious problems.</summary>
 
-Consume view events from a Kafka topic partitioned by video ID, increment each video's counter in Postgres, and query `ORDER BY views DESC LIMIT k` using an index on `views`. The problem is writes: every view updates the table and the index, taking writes from O(1) to O(log n), and one Postgres instance cannot take 700k writes a second. Flag it and move on.
+Consume view events from a Kafka topic partitioned by video ID, increment each video's counter in Postgres, and query `ORDER BY views DESC LIMIT k` using an index on `views`. The problem is writes: every view updates both the row and the index, and one Postgres instance cannot take 700k writes a second. Flag it and move on.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · How do you extend the table for time windows, and why does that query hurt?</summary>
+<summary><strong>Q8 · Senior</strong> · How do you extend the table for time windows, and why does that query hurt?</summary>
 
-Add an hour-grain timestamp column, with one row per video per hour. Windowed queries then `SUM(views)` with `GROUP BY videoId` over the window and `ORDER BY` the sum. This forces scans over billions of rows, so it is slow. The number of rows also grows because each video has many rows.
+Add an hour-grain timestamp column, with one row per video per hour. Windowed queries then `SUM(views)` with `GROUP BY videoId` over the window and `ORDER BY` the sum. The index on `views` no longer helps, because the order depends on a sum computed at query time, so the database scans and aggregates billions of rows. The number of rows also grows because each video has many rows.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · How do you serve top-K reads in tens of milliseconds? Compare a cache with precomputation.</summary>
+<summary><strong>Q9 · Senior</strong> · How do you serve top-K reads in tens of milliseconds? Compare a cache with precomputation.</summary>
 
 The 1 minute freshness allowance makes caching and precomputation possible. A cache keyed `top-k:{window}:{truncated_timestamp}` with a TTL of a couple of hours gives sub-millisecond hits. When an entry expires, requests flood the database and miss the SLA, which request coalescing only partly fixes. A cron that precomputes each window's top K and warms the cache fixes that, so requests only read the cache. The cost is operating the cron. Keeping entries for a couple of hours allows serving stale data if the job is late.
 
@@ -701,69 +724,84 @@ The 1 minute freshness allowance makes caching and precomputation possible. A ca
 ### ✍️ Scaling Writes
 
 <details>
-<summary><strong>Q7 · Senior</strong> · How would you shard ingestion, and how do you compute a global top K across shards?</summary>
+<summary><strong>Q10 · Senior</strong> · How would you shard ingestion, and how do you compute a global top K across shards?</summary>
 
-The topic is already partitioned by video ID, so run a consumer per partition and shard the database the same way. To get about 10k writes a second per shard from 700k, you need about 70 shards. The global top K is the merge of each shard's top K, which is guaranteed to contain the true top K. The cron queries each shard and merges.
+The topic is already partitioned by video ID, so run a consumer per partition and shard the database the same way. To get about 10k writes a second per shard from 700k, you need about 70 shards. The cron asks each shard for its top K and merges the lists. That merge is exact only because every view of a video lands on the same shard, so each shard holds complete counts. If one video's views were split across shards, a video ranked just outside the top K on every shard could be first overall and the merge would miss it.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · 70 database instances is wasteful. How does batching with Flink help?</summary>
+<summary><strong>Q11 · Senior</strong> · 70 database instances is wasteful. How does batching with Flink help?</summary>
 
-Many views hit a small set of popular videos, so aggregate before writing. A Flink job sums views per video over a 1 hour tumbling window and writes one row per video per hour. Writes shrink by roughly 2 to 100 times and arrive as a big batch, which databases handle well, and the shard count can drop to about 5 to 10. Be precise about what freshness this gives. A view at 10:01 only lands in the final 10:00–11:00 result at about 11:00. A `BoundedOutOfOrdernessWatermarkStrategy` with about 30 seconds of lateness bounds how long after 11:00 that result is published, but it does not make results update every minute. So the contract is "a window's result is published within about a minute after the window closes". If freshness instead means a view counts within a minute of happening, emit per-minute deltas or early-firing incremental upserts and redo the write estimate: up to 60 writes per active video per hour instead of one, which gives back much of the batching saving. Flink checkpoints with Kafka offsets let the job rewind after a failure.
+Many views hit a small set of popular videos, so aggregate before writing. A Flink job sums views per video over a 1-hour tumbling window and writes one row per video per hour. That cuts writes by roughly 2 to 100 times, arrives as bulk batches that databases handle well, and brings the shard count down to about 5 to 10. Be precise about freshness: a view at 10:01 only appears in the 10:00–11:00 result published shortly after 11:00, so the contract is "a window's result is published within about a minute after it closes". If freshness instead means a view counts within a minute of happening, emit per-minute partial counts and redo the estimate: up to 60 writes per active video per hour instead of one, which gives back much of the saving.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · Flink crashes and replays the last few minutes of views from Kafka. How do you stop the database counts from doubling?</summary>
+
+Flink restores its state from the last checkpoint and rewinds Kafka to the offsets saved with it, so its own counts behave as if the failure never happened. The risk is the sink: results emitted after that checkpoint are emitted again. Make the write **idempotent** by upserting the absolute count keyed by video and hour, so a replay rewrites the same value, whereas `views = views + n` would count the batch twice. The per-window tables updated with increment minus decrement are exactly the non-idempotent case, so record the last minute applied to each table and skip anything older. The alternative is a transactional sink that commits output only when a checkpoint completes, which adds up to one checkpoint interval of latency.
 
 </details>
 
 ### 🏆 Top-K Optimization and Approximation
 
 <details>
-<summary><strong>Q9 · Staff</strong> · A month-long top-K query scans hundreds of gigabytes. How do you fix it?</summary>
+<summary><strong>Q13 · Staff</strong> · A month-long top-K query scans hundreds of gigabytes. How do you fix it?</summary>
 
 Two options. Coarser granularity: also store daily and monthly aggregates by cron, so large windows sum fewer rows, but the cron adds database load and is still slow. Better: maintain a table per window, such as `VideoViewsLastHour`, with an index on `views`, so the query is a simple index read. The cost is moving complexity to writes: each hourly flush now updates four tables. Bulk-write tuning such as unlogged tables and batch sizes helps.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · Could you drop the database and do top K inside Flink? When would you not?</summary>
+<summary><strong>Q14 · Staff</strong> · Could you drop the database and do top K inside Flink? When would you not?</summary>
 
 Yes. Keep window counts in Flink state (RocksDB moves state to disk), have a rolling-window aggregator emit counts, a top-K aggregator keep a heap per window, and write the result straight to Redis every minute, with no cron. Kafka offsets and checkpoints give recovery. It relies on the interviewer and candidate knowing Flink well, so it is generally not the best choice for interviews.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · How would you support sliding windows, and what is the product-level shortcut?</summary>
+<summary><strong>Q15 · Staff</strong> · How would you support sliding windows, and what is the product-level shortcut?</summary>
 
-Aggregate at minute grain. Each minute, read the minute that is exactly 60 minutes old as the decrement, write the new minute's views, and apply increment minus decrement to the window table. This is complex: you now read as well as write, and minute-grain data must be kept for a month. A smart alternative is sliding for the last hour and tumbling for day and month, since long windows change slowly. Another option is a second consumer group that decrements on a lag, needing a month or more of Kafka retention. Flink native sliding windows with a 1 minute slide multiply memory by 43,200.
-
-</details>
-
-<details>
-<summary><strong>Q12 · Staff</strong> · How can approximation make this cheaper, and what are the risks?</summary>
-
-First, it breaks the "precise" requirement, so the interviewer must agree to relax it. Top videos usually differ by large margins, so a **Count-Min Sketch** can estimate counts in hundreds of megabytes instead of a 64GB-plus table. Its estimates can only overcount, never undercount. It supports only `add` and `estimate`, so pair it, per window, with a sorted list or heap trimmed to 1,000 entries: on each view, add, estimate and update the list. In Redis, a crash between steps can lose data and rebuilding from Kafka is slow, while Flink checkpoints the state, which is more resilient. Sliding windows also need removals, which a sketch supports only for views you previously added.
+Aggregate at minute grain. Each minute, read the minute that is exactly 60 minutes old as the decrement, write the new minute's views, and apply increment minus decrement to the window table. This is complex: you now read as well as write, and minute-grain data must be kept for a month. A smart alternative is sliding for the last hour and tumbling for day and month, since long windows change slowly. Another option is a second consumer group that decrements on a lag, needing a month or more of Kafka retention. Flink's native sliding windows are a poor fit: a 1-month window with a 1-minute slide puts each view in 43,200 windows.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · Would InfluxDB or Prometheus suit this problem?</summary>
+<summary><strong>Q16 · Staff</strong> · How can approximation make this cheaper, and what are the risks?</summary>
+
+First, it breaks the "precise" requirement, so the interviewer must agree to relax it. Top videos usually differ by large margins, so a **Count-Min Sketch** can estimate counts in hundreds of megabytes instead of a 64GB-plus table. A sketch cannot list its items, so pair it, per window, with a sorted set or heap trimmed to 1,000 entries: on each view, add, estimate and update the list. In Redis, a crash between those steps can lose data and rebuilding from Kafka is slow, while Flink checkpoints the sketch and list together, which is more resilient. Sliding windows also need removals, which a sketch supports only for views you previously added. Redis's current docs allow a negative increment in `CMS.INCRBY` for this, but it is a recent addition, so check the version you run.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Staff</strong> · Would InfluxDB or Prometheus suit this problem?</summary>
 
 No. They are good at querying one series at a time, such as a single video's graph. With billions of distinct `videoId` series, a `top()` query has to scan everything, and they cannot handle that cardinality. A time-series database that leans analytic, such as TimescaleDB, fits better.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · How would TimescaleDB or a real-time OLAP store fit?</summary>
+<summary><strong>Q18 · Staff</strong> · How would TimescaleDB or a real-time OLAP store fit?</summary>
 
 TimescaleDB is Postgres with hypertables partitioned by time. Model hourly aggregates as a hypertable and use continuous aggregates to maintain last hour, day and month rollups, indexed on `views`. This closely resembles the earlier design. OLAP stores (Druid, Pinot, ClickHouse) pre-aggregate on ingest, through rollups, star-tree indexes or materialized views. You still need a cache for the SLA and sharding for scale, and they can be flaky at scale from node outages and compaction. Use them only if you can explain how they work.
 
 </details>
 
 <details>
-<summary><strong>Q15 · Senior</strong> · If the cron fails or Flink falls behind, what does the user see?</summary>
+<summary><strong>Q19 · Senior</strong> · If the cron fails or Flink falls behind, what does the user see?</summary>
 
 Because cache entries live a couple of hours, the top-K service can keep serving slightly stale results instead of nothing, which fits the soft 1 minute freshness goal in degraded conditions. Monitor how far behind the precompute job is. For Flink, restart from the last checkpoint and replay from Kafka, so no views are lost, only delayed.
 
 </details>
+
+### 📖 Sources
+
+- Apache Flink, [Timely Stream Processing](https://nightlies.apache.org/flink/flink-docs-stable/docs/concepts/time/) and [Windows](https://nightlies.apache.org/flink/flink-docs-stable/docs/dev/datastream/operators/windows/). Event time vs processing time, what a watermark declares, tumbling vs sliding windows, one copy of an element per window it belongs to, and late elements dropped by default (allowed lateness 0) unless sent to a side output.
+- Apache Flink, [Checkpointing](https://nightlies.apache.org/flink/flink-docs-stable/docs/dev/datastream/fault-tolerance/checkpointing/). Checkpoints restore state and stream positions from a replayable source such as Kafka, giving the same result as a failure-free run.
+- Graham Cormode and S. Muthukrishnan, [An Improved Data Stream Summary: The Count-Min Sketch and its Applications](https://dsf.berkeley.edu/cs286/papers/countmin-latin2004.pdf). The original paper: w = ⌈e/ε⌉, d = ⌈ln(1/δ)⌉, the estimate never underestimates and overestimates by at most ε times the total count with probability 1 − δ.
+- Redis, [Count-min sketch](https://redis.io/docs/latest/develop/data-types/probabilistic/count-min-sketch/). `CMS.INCRBY` (whose increment may be negative) and `CMS.QUERY`, error expressed as a fraction of the total count, and why low counts should be treated as noise.
+- PostgreSQL, [Indexes and ORDER BY](https://www.postgresql.org/docs/current/indexes-ordering.html). Only B-tree indexes return sorted output, and `ORDER BY` with `LIMIT n` can read the first n rows from a matching index without scanning the rest.
 
 ## 📚 Related Concepts
 

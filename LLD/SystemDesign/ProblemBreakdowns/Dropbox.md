@@ -575,84 +575,121 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: Blobs, Signed URLs and Hashes
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Where do you store the file bytes and where do you store the metadata, and why?</summary>
+
+Bytes go in **blob storage** (object storage) such as S3 or Google Cloud Storage: a flat map from a key to an object, which you write whole and read whole or by byte range. It scales to a virtually unlimited number of files and survives server failures, which local disk on the backend does not. Metadata (id, name, size, mime type, uploader, status) goes in a database, because it is small, changes often and must be queried, for example "all files owned by user1". DynamoDB fits because the data is loosely structured and mostly fetched by user, but a SQL database like Postgres would work just as well.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is a presigned URL, and what can someone do with one?</summary>
+
+A **presigned URL** is an ordinary S3 URL plus a signature and an expiry time. The backend creates it locally with its own credentials, so there is no call to S3. Anyone holding the URL can perform that one operation (PUT or GET on that key) until it expires, with no login of their own, so it is a **bearer token**. S3 checks the signature and expiry when each request starts. That is how a client can upload straight to S3 without ever holding AWS credentials. With AWS Signature Version 4 the expiry can be at most 7 days, and this design uses minutes.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is a file fingerprint, and what does it let a file store do?</summary>
+
+A **fingerprint** is a cryptographic hash of the content, such as SHA-256. The same bytes always give the same hash, and different bytes practically never collide, so the hash identifies content whatever the file is called. `report.pdf` and `copy of report.pdf` with identical bytes share one fingerprint. A file store uses it to spot duplicates without re-uploading, to recognise an interrupted upload of the same file, and to check that bytes arrived intact. Hashing each chunk as well tells the client exactly which chunks changed.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · How does S3 multipart upload work?</summary>
+
+You call `CreateMultipartUpload` and get an `uploadId`. Each part is then uploaded separately with a part number from 1 to 10,000, and S3 returns an **ETag** for each part. Parts must be between 5 MiB and 5 GiB, except the last, which can be smaller. A failed part is simply re-sent. `CompleteMultipartUpload` with the list of part numbers and ETags assembles the object, and nothing is readable before that. Until you complete or abort the upload, S3 keeps the parts and bills you for them.
+
+</details>
+
 ### 📐 Requirements and Core Design
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the requirements, and why choose availability over consistency for a file store?</summary>
+<summary><strong>Q5 · Mid</strong> · What are the requirements, and why choose availability over consistency for a file store?</summary>
 
 Functional: upload, download, share files and view files shared with you, and automatic sync across devices. Non-functional: high availability, files up to **50GB**, secure and recoverable, and fast upload, download and sync. Choose availability because consistency only matters if every read must see the latest write. If a user in Germany uploads a file and a user in the US cannot see it for a few seconds, nothing breaks, unlike a stock trade.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Where do you store the file bytes and where do you store the metadata, and why?</summary>
-
-Bytes go in **blob storage** such as S3 or Google Cloud Storage. It scales to a virtually unlimited number of files and survives server failures, which local disk on the backend does not. Metadata (id, name, size, mime type, uploader) goes in a database. DynamoDB fits because the data is loosely structured and mostly fetched by user, but a SQL database like Postgres would work just as well.
-
-</details>
-
-<details>
-<summary><strong>Q3 · Senior</strong> · Walk me through upload with presigned URLs and why not upload through your backend.</summary>
+<summary><strong>Q6 · Senior</strong> · Walk me through upload with presigned URLs and why not upload through your backend.</summary>
 
 Uploading to the backend and then to blob storage sends the file twice. With presigned URLs, the client asks the backend for a URL, and the backend saves the metadata with status "uploading". The client then PUTs the file straight to S3. When the object is finalized, S3 notifies the backend, which sets the status to "uploaded". This is faster and cheaper, and the backend becomes a **control plane** that never touches the bytes. Generating a presigned URL is a local signing operation with no call to S3.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Mid</strong> · How do downloads work, and what does the CDN add?</summary>
+<summary><strong>Q7 · Mid</strong> · How do downloads work, and what does the CDN add?</summary>
 
 Downloading blob storage to the backend and on to the client moves the file twice. Instead, the backend hands out a presigned URL and the client downloads directly. Since the blob store sits in one region, far-away users are slow. A **CDN** caches files near users and serves them from the closest edge. The backend issues a CDN signed URL, so a cache miss fetches from S3 and later requests hit the edge. CDNs are expensive, so use cache-control headers and invalidation to cache only what is accessed often.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · S3 sends the "upload complete" notification twice, or not at all. What breaks, and how do you guard against it?</summary>
+
+AWS designs S3 event notifications for **at-least-once** delivery, usually within seconds but sometimes a minute or more. So the handler that flips the status to "uploaded" must be **idempotent**: setting the same status for the same key twice changes nothing. For a missing or late notification, run a sweeper that finds rows stuck in "uploading" and checks S3 directly. Abandoned multipart uploads need cleanup too, because S3 keeps and bills their parts until they are aborted, so add a lifecycle rule that aborts incomplete uploads after a few days.
 
 </details>
 
 ### 🤝 Sharing and Sync
 
 <details>
-<summary><strong>Q5 · Senior</strong> · How do you model sharing so that "files shared with me" is fast?</summary>
+<summary><strong>Q9 · Senior</strong> · How do you model sharing so that "files shared with me" is fast?</summary>
 
 A `sharelist` in the file metadata is simple for access checks, but finding files shared with a user means scanning every file's list. Options: keep a **reverse mapping** from user to files in the same database and update both in a transaction, or fully normalize into a `SharedFiles` table with `userId` as partition key and `fileId` as sort key. The normalized table removes the need to keep two structures in sync. Its query is slightly less efficient than a plain key-value lookup, which is the trade-off.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · How does sync work in both directions, and how do you handle conflicts?</summary>
+<summary><strong>Q10 · Senior</strong> · How does sync work in both directions, and how do you handle conflicts?</summary>
 
-Local to remote: a client sync agent watches the folder using OS file events such as FSEvents or FileSystemWatcher, queues changed files and uploads them with updated metadata. The remote is the source of truth. Remote to local: a **hybrid**. One WebSocket or SSE connection per device pushes change notifications, and the client also polls `GET /files/changes?since={timestamp}` every few minutes as a safety net for dropped connections or missed messages. Conflicts use last write wins, which silently discards the losing edit when two devices change the same file. In production you would add versioning, or keep the loser as a separate conflicted copy for the user to resolve. Versioning is out of scope here.
+Local to remote: a client sync agent watches the folder using OS file events such as FSEvents or FileSystemWatcher, queues changed files and uploads them with updated metadata. The remote is the source of truth. Remote to local: a **hybrid**. One WebSocket or SSE connection per device pushes change notifications, and the client also polls `GET /files/changes?since={timestamp}` every few minutes as a safety net for dropped connections or missed messages. Conflicts use last write wins, which silently discards the losing edit when two devices change the same file. Real Dropbox instead keeps the later save as a separate **conflicted copy** for the user to merge. Versioning is out of scope here.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · Why a hybrid of push and polling instead of only a WebSocket?</summary>
+<summary><strong>Q11 · Staff</strong> · Why a hybrid of push and polling instead of only a WebSocket?</summary>
 
-WebSocket connections drop and messages can be missed, so push alone cannot guarantee that no change is lost. Polling alone is slow to detect changes and wastes bandwidth when nothing changed. Push gives near-instant sync, and the periodic poll with a `since` timestamp guarantees **eventual consistency** even after an interrupted connection.
+WebSocket connections drop and messages can be missed, so push alone cannot guarantee that no change is lost. Polling alone is slow to detect changes and wastes bandwidth when nothing changed. Push gives near-instant sync, and the periodic poll with a `since` marker guarantees **eventual consistency** even after an interrupted connection. Dropbox's own desktop client works this way: an idle client holds a long-poll connection to a notification server, and on a nudge it lists changes since its cursor.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · The change feed uses <code>since={timestamp}</code>. What can go wrong, and what would you use instead?</summary>
+
+Timestamps are not a safe position marker. Two changes can share a timestamp, a slow write can commit with an earlier timestamp after a client has already read past it, and server clocks drift. Any of these makes a client skip a change for good. Use a **cursor**: a number that only grows within a namespace and that the server assigns at commit time. Dropbox's metadata journal does exactly this: each row gets a journal ID that increases within its namespace, and each client keeps its last journal ID per namespace and asks for everything after it.
 
 </details>
 
 ### 📦 Large Files
 
 <details>
-<summary><strong>Q8 · Mid</strong> · Why can't you upload a 50GB file in one POST request?</summary>
+<summary><strong>Q13 · Mid</strong> · Why can't you upload a 50GB file in one POST request?</summary>
 
 Four reasons. **Timeouts**: at 100Mbps, 50GB takes about 4000 seconds, roughly 1.11 hours, with no response. **Size limits**: browsers and servers cap request size, and Amazon API Gateway caps it at 10MB. **Network interruptions** force a restart from scratch. **No progress visibility** for the user.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · How does chunking fix this, and where must the chunking happen?</summary>
+<summary><strong>Q14 · Senior</strong> · How does chunking fix this, and where must the chunking happen?</summary>
 
-Break the file into chunks of about 8-16MB (S3 multipart allows at most 10,000 parts, so a 50GB file needs parts above about 5MB) and upload them one at a time or in parallel, which also enables a progress bar and resume. Chunking must happen on the **client**. Chunking on the server defeats the purpose, because the whole file would already have been uploaded to get it there. Track each chunk's status (`uploaded`, `uploading`, `not-uploaded`) in the metadata so a resume uploads only what is missing.
+Break the file into chunks and upload them one at a time or in parallel, which also enables a progress bar and resume. Size them for S3's limits: 10,000 parts of the 5 MiB minimum top out at about 48.8 GiB (52.4GB), barely above a 50GB file and below 50 GiB, so use parts of about 8-16 MiB. Chunking must happen on the **client**. Chunking on the server defeats the purpose, because the whole file would already have been uploaded to get it there. Track each chunk's status (`uploaded`, `uploading`, `not-uploaded`) in the metadata so a resume uploads only what is missing.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · How do you keep the chunk status in the database truthful? Can you trust the client?</summary>
+<summary><strong>Q15 · Staff</strong> · How do you keep the chunk status in the database truthful? Can you trust the client?</summary>
 
 Letting the client PATCH chunk statuses is a risk, since a malicious client could mark every chunk uploaded. It would only corrupt their own file but could leave hard-to-debug inconsistent state. The better approach is **trust but verify**. The client reports chunk statuses with their ETags, and the backend verifies them with S3's `ListParts` API before marking chunks uploaded. S3 event notifications do not fire for individual parts, only when the whole object is finalized. When all chunks are verified, the backend calls `CompleteMultipartUpload` and only then marks the file uploaded.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · How do you identify a file and its chunks so a resume can find a prior attempt?</summary>
+<summary><strong>Q16 · Senior</strong> · How do you identify a file and its chunks so a resume can find a prior attempt?</summary>
 
 Not by file name, since different users can use the same name. Use a **fingerprint**, a hash of the content such as SHA-256, for the whole file and for each chunk. The client checks whether a file with that fingerprint exists with status "uploading", and if so resumes using the stored chunk statuses. The fingerprint identifies content, not the record, so the `fileId` should still be a UUID and the fingerprint a separate field.
 
@@ -661,25 +698,33 @@ Not by file name, since different users can use the same name. Use a **fingerpri
 ### ⚡ Speed and Security
 
 <details>
-<summary><strong>Q12 · Staff</strong> · Why does fixed-size chunking make delta sync nearly useless, and what is the fix?</summary>
+<summary><strong>Q17 · Staff</strong> · Why does fixed-size chunking make delta sync nearly useless, and what is the fix?</summary>
 
-Inserting one byte near the start shifts every later boundary, so every chunk after the edit gets a different fingerprint, and all of them must be re-sent. **Content-defined chunking** sets boundaries from the content using a rolling hash such as Rabin fingerprinting. A small edit then changes only the chunks around it, and the rest stay identical. That is how efficient delta sync works in practice.
+Inserting one byte near the start shifts every later boundary, so every chunk after the edit gets a different fingerprint, and all of them must be re-sent. **Content-defined chunking** sets boundaries from the content using a rolling hash such as Rabin fingerprinting. A small edit then changes only the chunks around it, and the rest stay identical. Backup tools such as restic work this way. Dropbox's own engineering blog describes something different: fixed 4MB blocks hashed with SHA-256, plus rsync and compression to shrink block transfers.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Senior</strong> · Should the client compress files before uploading?</summary>
+<summary><strong>Q18 · Senior</strong> · Should the client compress files before uploading?</summary>
 
 Only when it pays off. Compression helps when transferring fewer bytes saves more time than compressing and decompressing costs. Media such as PNGs and videos barely shrink, so skip them. Text can shrink a lot, for example a 5GB text file to 1GB or less. Compress on the **client** so the backend stays out of the data path. Decide per file type, size and network conditions. Zstandard is a strong choice for fast client-side compression. If you also encrypt, **compress first**, because encrypted data looks random and does not compress.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · An authorized user posts their download link publicly. How do you stop strangers from downloading?</summary>
+<summary><strong>Q19 · Staff</strong> · An authorized user posts their download link publicly. How do you stop strangers from downloading?</summary>
 
-Signed URLs that expire after a short time, for example 5 minutes, limit the exposure. They are **bearer tokens**, so anyone holding an unexpired URL can download, and the short window reduces but does not eliminate sharing. For higher security, bind the URL to an IP or require authentication cookies as well. The CDN verifies the signature, expiry and restrictions on each request. Also use HTTPS in transit and server-side encryption at rest in S3, and enforce your share-list ACL before issuing any URL.
+Signed URLs that expire after a short time, for example 5 minutes, limit the exposure. They are **bearer tokens**, so anyone holding an unexpired URL can download, and the short window reduces but does not eliminate sharing. For higher security, use a CloudFront custom policy that also restricts the URL to an IP range, or require authentication cookies as well. The CDN verifies the signature, expiry and restrictions on each request. Also use HTTPS in transit and server-side encryption at rest in S3, and enforce your share-list ACL before issuing any URL.
 
 </details>
+
+### 📖 Sources
+
+- Amazon S3 User Guide, [Multipart upload limits](https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html), [Uploading with multipart upload](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html) and [Deleting incomplete multipart uploads](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpu-abort-incomplete-mpu-lifecycle-config.html). Part sizes and counts, ETags, and billing for parts until an upload is completed or aborted.
+- Amazon S3 User Guide, [Presigned URLs](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html) and [Event notifications](https://docs.aws.amazon.com/AmazonS3/latest/userguide/EventNotifications.html). Presigned URLs as bearer tokens with a 7-day maximum, and at-least-once notification delivery.
+- Dropbox Tech Blog, [Streaming File Synchronization](https://dropbox.tech/infrastructure/streaming-file-synchronization). Dropbox's real design: 4MB SHA-256 blocks, the server file journal with per-namespace cursors, and long-poll notifications.
+- Dropbox Help, [What's a conflicted copy?](https://help.dropbox.com/organize/conflicted-copy). How Dropbox keeps both versions when two edits collide.
+- restic, [Introducing Content Defined Chunking](https://restic.net/blog/2015-09-12/restic-foundation1-cdc/). Why fixed-size chunks break after an insert and how Rabin-fingerprint boundaries fix it.
 
 ## 📚 Related Concepts
 

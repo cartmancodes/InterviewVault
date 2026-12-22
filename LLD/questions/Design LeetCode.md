@@ -534,12 +534,12 @@ Two engineering benefits beyond UX:
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 📐 Requirements and API
+### 🧱 Fundamentals: The Building Blocks
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the core requirements, and what makes this problem different from a typical CRUD design?</summary>
+<summary><strong>Q1 · Mid</strong> · Why can't you run user code in the API process or a thread pool?</summary>
 
-Users browse problems, open one with a language-specific stub, submit code and get pass/fail feedback, and watch live contest leaderboards. The twist is that the system **runs arbitrary user code on your own infrastructure**. So the NFRs lead with security (code must never reach host resources, the network or other users), a verdict within roughly five seconds, bursts of tens of thousands of submissions in a 60-second window at contest start, availability over strong consistency (a slightly stale leaderboard is fine), and fair execution so time-based tiebreaks stay meaningful.
+User code is adversarial by default. In the API process it could `rm -rf /`, read environment variables (database credentials, cloud IAM tokens), open outbound connections as the server, or fork-bomb the host. A thread is a scheduling unit inside the same address space, not an isolation boundary, so a runaway loop or allocation hurts every other thread. The minimum floor is one process per submission, and the production standard is one fresh container or microVM per submission.
 
 </details>
 
@@ -551,7 +551,30 @@ Execution takes seconds and bursts are large, so the API enqueues the job and re
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · What does a submission's lifecycle look like, and what are the verdicts?</summary>
+<summary><strong>Q3 · Mid</strong> · Every container on a host makes system calls into the same kernel. Why is that the weak point, and what does seccomp do about it?</summary>
+
+A **system call** is how a program asks the kernel for anything: files, memory, processes, sockets. Namespaces and cgroups only change what a container sees and how much it may use. Every container still talks to the one host kernel, so a kernel bug reachable through a system call can break out of all of them. **Seccomp-bpf** filters system calls by number and arguments and shrinks that surface. Docker's default profile already blocks around 44 of 300+. The kernel docs say plainly that syscall filtering is not a sandbox on its own, which is why the stronger answer puts a second kernel in between with gVisor or a Firecracker microVM.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Two users have the same leaderboard score. How does a Redis sorted set order them, and why does that matter?</summary>
+
+A **sorted set** keeps unique members ordered by score, and members with equal scores are ordered **lexicographically by member name**. With `userId` as the member, a tie is broken by whichever ID sorts first, which is arbitrary, not by who finished first. So the tiebreak has to live inside the score, for example problems solved times a large constant minus the penalty. Scores are 64-bit floats, which hold integers exactly only up to 2^53, about 9 * 10^15. Every combined score must stay below that, or neighbours collapse into ties.
+
+</details>
+
+### 📐 Requirements and API
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What are the core requirements, and what makes this problem different from a typical CRUD design?</summary>
+
+Users browse problems, open one with a language-specific stub, submit code and get pass/fail feedback, and watch live contest leaderboards. The twist is that the system **runs arbitrary user code on your own infrastructure**. So the NFRs lead with security (code must never reach host resources, the network or other users), a verdict within roughly five seconds, bursts of tens of thousands of submissions in a 60-second window at contest start, availability over strong consistency (a slightly stale leaderboard is fine), and fair execution so time-based tiebreaks stay meaningful.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · What does a submission's lifecycle look like, and what are the verdicts?</summary>
 
 A submission is `QUEUED`, then `RUNNING` when a worker picks it up, then exactly one terminal state: `ACCEPTED`, `WRONG_ANSWER`, `TLE` (time limit), `MLE` (memory limit hit), `RUNTIME_ERROR` or `COMPILE_ERROR`. The worker writes the verdict and, for wrong answers, `failedCaseIdx`. Status changes should be atomic writes so a re-queued job can detect that a run already finished.
 
@@ -560,51 +583,51 @@ A submission is `QUEUED`, then `RUNNING` when a worker picks it up, then exactly
 ### 🔒 Sandbox and Execution
 
 <details>
-<summary><strong>Q4 · Mid</strong> · Why can't you run user code in the API process or a thread pool?</summary>
+<summary><strong>Q7 · Senior</strong> · Walk through hardening a Docker-based sandbox.</summary>
 
-User code is adversarial by default. In the API process it could `rm -rf /`, read environment variables (database credentials, cloud IAM tokens), open outbound connections as the server, or fork-bomb the host. A thread is a scheduling unit inside the same address space, not an isolation boundary. The minimum floor is one process per submission, and the production standard is one fresh container or microVM per submission.
-
-</details>
-
-<details>
-<summary><strong>Q5 · Senior</strong> · Walk through hardening a Docker-based sandbox.</summary>
-
-Use a fresh container per submission with: a read-only root filesystem plus a small capped `tmpfs`, CPU and memory cgroup limits (for example 1 vCPU and 256 MB), `--network=none`, all capabilities dropped (`--cap-drop=ALL`), `--no-new-privileges` and a non-root UID, and a restrictive **seccomp-bpf** whitelist that blocks `ptrace`, `mount`, `socket` and `clone` with `CLONE_NEWUSER`. The wall-clock timeout is enforced externally by the worker with `SIGKILL`, because a sleeping submission uses no CPU but still holds the sandbox slot. Seccomp-bpf is the minimum acceptable baseline for an interview answer.
+Use a fresh container per submission with: a read-only root filesystem plus a small capped `tmpfs`, CPU and memory cgroup limits (for example 1 vCPU and 256 MB), `--network=none`, all capabilities dropped (`--cap-drop=ALL`), `--no-new-privileges` and a non-root UID, and a restrictive **seccomp-bpf** whitelist that blocks `ptrace`, `mount`, `socket` and `clone` with `CLONE_NEWUSER`. The wall-clock timeout is enforced externally by the worker with `SIGKILL`, because a sleeping submission uses no CPU but still holds the sandbox slot. Add a process-count cap (`--pids-limit`) so a fork bomb fails instead of exhausting the host. Seccomp-bpf is the minimum acceptable baseline for an interview answer.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Is Docker enough for multi-tenant execution? What would you use instead?</summary>
+<summary><strong>Q8 · Senior</strong> · Is Docker enough for multi-tenant execution? What would you use instead?</summary>
 
-Not at high stakes. Containers share the host kernel, so a kernel exploit in user code could escape and compromise the host and every co-located submission. **gVisor** intercepts syscalls in user space with a Go-based kernel, so user code never touches the host kernel, at roughly 10 to 20 percent CPU overhead and some feature incompatibility. **Firecracker** microVMs give each submission its own minimal kernel with about 125ms startup (fine when pre-warmed), and a kernel exploit cannot cross the VM boundary. Firecracker is the production-grade answer.
-
-</details>
-
-<details>
-<summary><strong>Q7 · Senior</strong> · How do you enforce time and memory limits, and why two mechanisms for time?</summary>
-
-For time, `RLIMIT_CPU` kills busy loops but misses a submission that sleeps or blocks on I/O, which burns no CPU yet still holds a sandbox slot. So the worker also runs an external **wall-clock** watchdog that sends `SIGKILL` to the sandbox's process group. Either breach yields `TLE`. For memory, use **cgroup** limits, which track resident memory and trigger a predictable OOM kill reported as `MLE`. `RLIMIT_AS` caps virtual address space instead, so it misfires on programs that map large regions they never touch.
+Not at high stakes. Containers share the host kernel, so a kernel exploit in user code could escape and compromise the host and every co-located submission. **gVisor** runs its own application kernel, the Sentry, written in Go, in user space, so user code never talks to the host kernel directly. Its own performance guide says plain CPU work runs at native speed. The overhead falls on system calls, file system and network work, and some features are not supported. **Firecracker** microVMs give each submission its own minimal kernel, start in under 125ms with under 5 MiB of overhead, and run AWS Lambda. A kernel exploit cannot cross the VM boundary, which makes Firecracker the production-grade answer.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · How do test cases run across many languages without duplicating data?</summary>
+<summary><strong>Q9 · Senior</strong> · How do you enforce time and memory limits, and why two mechanisms for time?</summary>
+
+For time, `RLIMIT_CPU` kills busy loops (`SIGXCPU` at the soft limit, `SIGKILL` at the hard one) but misses a submission that sleeps or blocks on I/O, which burns no CPU yet still holds a sandbox slot. So the worker also runs an external **wall-clock** watchdog that sends `SIGKILL` to the sandbox's process group. Either breach yields `TLE`. For memory, use **cgroup** limits, which count memory actually in use and trigger an OOM kill reported as `MLE`. Set `--memory-swap` equal to `--memory` so the container cannot spill into swap and run slowly instead. `RLIMIT_AS` caps virtual address space instead, so it misfires on programs that map large regions they never touch.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · How do test cases run across many languages without duplicating data?</summary>
 
 Test cases are stored once in a language-neutral JSON shape (arrays, primitives and encoded trees or graphs). Each language's worker image ships a small runner that deserialises inputs into native types (for example decoding a level-order array into a `TreeNode`), calls the user's entry function and serialises the output for comparison. That keeps comparison logic consistent across runtimes. The worker can also stream **partial verdicts** per case and stop at the first failure, which improves perceived latency and saves compute. The `GET /problems/{id}` response never returns the test cases.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · The requirements ask for fair execution. How do you make two runs of the same code take comparable time?</summary>
+
+Remove the noise that comes from sharing. Pin each sandbox to its own CPU cores with the cgroup `cpuset` controller rather than letting it float on a busy host. Run each language's pool on one instance type, and do not oversubscribe a host's cores. Measure CPU time for the verdict where you can, since wall-clock time includes waiting caused by neighbours. Keep the wall-clock limit as the safety net. The trade-off is lower packing density, so more hosts for the same load, which matters most during a contest, when timing feeds the tiebreak.
 
 </details>
 
 ### 🚦 Bursts and Queueing
 
 <details>
-<summary><strong>Q9 · Senior</strong> · Estimate the capacity needed for a contest start and describe how you provision it.</summary>
+<summary><strong>Q12 · Senior</strong> · Estimate the capacity needed for a contest start and describe how you provision it.</summary>
 
 Assume about 10K submissions in the first minute, each running 100 test cases at about 100 ms, which is about 10 CPU-seconds per submission. That is 100K CPU-seconds to clear in 60 seconds, so roughly **1,700 cores** at once. Provisioning that off the API tier is infeasible, so submissions go through a queue and workers autoscale on queue depth. Because container start takes seconds, VM start tens of seconds and new instances minutes, you cannot scale reactively into the burst. The contest schedule is known, so **pre-warm** idle sandboxes 5 to 10 minutes before the start and let autoscaling only refill the pool.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · A worker dies mid-submission, or a bad worker image keeps failing for one language. What happens?</summary>
+<summary><strong>Q13 · Staff</strong> · A worker dies mid-submission, or a bad worker image keeps failing for one language. What happens?</summary>
 
 The queue's visibility timeout redelivers the job, but the hard case is a worker that dies after committing `RUNNING` and before writing a verdict. The redelivered job then finds neither `QUEUED` nor a terminal result. Handle it with leases and generations:
 
@@ -617,7 +640,7 @@ Workers are stateless and the sandbox is destroyed after each submission, so not
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · How do you keep one popular contest from starving others, and reduce wasted execution?</summary>
+<summary><strong>Q14 · Staff</strong> · How do you keep one popular contest from starving others, and reduce wasted execution?</summary>
 
 Use **weighted fair queuing** across contests in the queue, per-language worker fleets and regional pools. To cut execution, add a result cache in Redis keyed by `SHA256(code + problemId + language)`, so identical resubmissions short-circuit, invalidated per problem when its test cases change. Partial verdicts with early termination on the first failing case also save compute. The trade-off is cache invalidation work and keeping the cache consistent with test-case updates.
 
@@ -626,25 +649,33 @@ Use **weighted fair queuing** across contests in the queue, per-language worker 
 ### 🏆 Leaderboard and Integrity
 
 <details>
-<summary><strong>Q12 · Senior</strong> · Why a Redis sorted set for the contest leaderboard, and how do you encode the score?</summary>
+<summary><strong>Q15 · Senior</strong> · Why a Redis sorted set for the contest leaderboard, and how do you encode the score?</summary>
 
 Ranking with `SELECT COUNT(*) WHERE score > ?` is an O(N) scan per rank request, which is expensive at 10K participants and fatal at 100K. A **sorted set** per contest (`contest:{id}:leaderboard`) makes the write a single `ZADD` on each `ACCEPTED` result in O(log N). A user's rank is `ZREVRANK` in O(log N), and the top 100 is `ZREVRANGE 0 99` in O(log N + 100). Pack both criteria into one score, `problems_solved * 1e12 - penalty_ms`, so more solved problems rank higher and a smaller penalty breaks ties. Measure the penalty from contest start, not as an epoch timestamp, so it stays far below the 1e12 multiplier. The read commands must match the encoding: this positive form needs the `ZREV*` commands, while a negated score needs `ZRANGE` and `ZRANK`. The primary DB never enters the live loop.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · The marquee contest makes its Redis leaderboard a hot key. What do you do, and what about Redis memory over time?</summary>
+<summary><strong>Q16 · Staff</strong> · The marquee contest makes its Redis leaderboard a hot key. What do you do, and what about Redis memory over time?</summary>
 
 Give a large contest its own **dedicated Redis cluster**, pre-provisioned from the contest schedule, with reads served from regional replicas and writes going to the primary. This is the stage-5 per-contest sharded leaderboard. For memory, hydrate the sorted set at contest start and, at contest end, persist it to cold storage and tear it down so memory does not grow across historical contests. A slightly stale board is acceptable given the availability-over-consistency NFR.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · How would you detect cheating without slowing honest users?</summary>
+<summary><strong>Q17 · Staff</strong> · How would you detect cheating without slowing honest users?</summary>
 
 Run it as an **offline pipeline** consuming the submission event stream, never on the synchronous submit path. Signals include timing fingerprints (a hard problem solved implausibly soon after start), code similarity via tokenisation plus MinHash or winnowing across submissions to one problem, IP and device clustering for proxy-submission rings, and client-side behavioural telemetry such as paste events, focus loss and keystroke counts. Flagged submissions go to a moderation queue, and leaderboards are published as **provisional** until the review window closes, typically a few hours after contest end. The trade-off is delayed finality in exchange for no added latency or blocked verdicts.
 
 </details>
+
+### 📖 Sources
+
+- Docker, [Seccomp security profiles](https://docs.docker.com/engine/security/seccomp/) and [Resource constraints](https://docs.docker.com/engine/containers/resource_constraints/). Covers the default profile blocking around 44 of 300+ system calls, memory and CPU limits, OOM kills, and setting `--memory-swap` equal to `--memory` to turn off swap.
+- Linux documentation, [Seccomp BPF](https://docs.kernel.org/userspace-api/seccomp_filter.html), [setrlimit(2)](https://man7.org/linux/man-pages/man2/setrlimit.2.html) and [cgroups(7)](https://man7.org/linux/man-pages/man7/cgroups.7.html). Covers that syscall filtering "isn't a sandbox", `RLIMIT_CPU` sending `SIGXCPU` then `SIGKILL`, `RLIMIT_AS` capping virtual memory, and the `cpuset` controller.
+- gVisor, [What is gVisor?](https://gvisor.dev/docs/) and [Performance Guide](https://gvisor.dev/docs/architecture_guide/performance/). Covers the Sentry application kernel in Go, and that CPU-bound work runs without a runtime penalty while system calls cost more.
+- Firecracker, [Firecracker microVMs](https://firecracker-microvm.github.io/). Covers the under-125ms start, the under-5 MiB footprint and its origin in AWS Lambda.
+- Redis, [Sorted sets](https://redis.io/docs/latest/develop/data-types/sorted-sets/) and [ZADD](https://redis.io/docs/latest/commands/zadd/). Covers ordering of equal scores by member, O(log N) operations and the 2^53 exact-integer limit.
 
 ---
 

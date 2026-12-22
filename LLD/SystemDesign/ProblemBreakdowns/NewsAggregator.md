@@ -552,24 +552,54 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧱 Requirements and Basic Design
+### 🧱 Fundamentals
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the requirements, and which trade-off do the non-functional ones set?</summary>
+<summary><strong>Q1 · Mid</strong> · What is wrong with page-number pagination for an infinite news feed, and what does a cursor do instead?</summary>
+
+Page numbers become `OFFSET` queries: skip N rows, return the next 20. New articles arrive at the top while the user scrolls, so everything shifts down and page 3 repeats items from page 2. This is **pagination drift**, and with 50-100 new articles per hour at peak, a 10-minute session can hit it repeatedly. The database must also read and throw away all N skipped rows, so deep pages get slower. A **cursor** (keyset pagination) remembers the last item seen and asks only for rows after it, for example `WHERE published_at < :last ORDER BY published_at DESC LIMIT 20`. New rows above the cursor no longer shift the page, and an index finds the starting point directly. The cost is that you cannot jump to page 50, which infinite scroll never needs.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is a Redis sorted set, and why does it fit a regional news feed?</summary>
+
+A **sorted set** holds unique members, each with a numeric score, kept in score order. Adding or updating a member costs O(log N), and reading a range costs O(log N) plus the items returned. For a feed, the member is the article ID and the score is the publish time. `ZADD feed:US <time> <articleId>` inserts an article, a reverse range read returns the newest 20, and `ZREMRANGEBYRANK` trims the set to the newest 1,000-2,000. Adding a member that already exists only updates its score, so a repeated insert never creates a duplicate.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is change data capture, and why use it to update the feed caches?</summary>
+
+**Change data capture** (CDC) reads the database's own change log, such as the MySQL binlog or a Postgres logical replication stream, and publishes each committed change as an event, usually into Kafka. Debezium is a common tool for this. Feed Generation Workers consume the events and update the regional sorted sets. Because events come from the log after commit, the cache only sees changes that really happened, and nothing is missed if the Data Collection Service crashes right after its database write. The alternative, a "dual write" where the service writes the database and then the cache, leaves them out of sync whenever the second write fails. The cost is a pipeline to run and a short lag before the cache catches up.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is an RSS feed, and how does a poller tell which items are new?</summary>
+
+An RSS feed is an XML document that a publisher serves at a fixed URL. Anyone fetches it with a plain HTTP GET, so it is **pull-based**: nothing tells you when it changes, and you must poll. Each `<item>` carries a title, link, `pubDate` and a `guid`, a string that uniquely identifies the item. The poller compares GUIDs (or links) with what it has already stored and processes only the unseen ones. Some feeds also publish a `<ttl>`, the number of minutes the feed may be cached before it should be fetched again, which helps set the poll interval.
+
+</details>
+
+### 📐 Requirements and Basic Design
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What are the requirements, and which trade-off do the non-functional ones set?</summary>
 
 Users view an aggregated feed from thousands of publishers, scroll infinitely, and click through to the publisher's site. Non-functionally: availability over consistency (stale news beats no news), 100M daily active users with spikes up to 500M, and feed loads under 200ms. The system is read-heavy, so it splits into an ingestion path (write side) and a delivery path (read side).
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Why do you separate the Feed Service from the Data Collection Service?</summary>
+<summary><strong>Q6 · Mid</strong> · Why do you separate the Feed Service from the Data Collection Service?</summary>
 
 They have different scaling needs (read-heavy versus write-heavy), update frequency (real-time versus batch), and operational profile (user-facing versus background). They can be scaled and deployed independently.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Why download publisher thumbnails instead of linking to the publisher's images?</summary>
+<summary><strong>Q7 · Mid</strong> · Why download publisher thumbnails instead of linking to the publisher's images?</summary>
 
 Publisher servers may be slow, overloaded or down, URLs change, and you want consistent sizes and quality. Store thumbnails in object storage (never as blobs in the database), then add a CDN such as CloudFront with multiple sizes (for example 150x100, 300x200, 600x400) for global latency. The CDN reduces S3 requests by over 90%.
 
@@ -578,44 +608,51 @@ Publisher servers may be slow, overloaded or down, URLs change, and you want con
 ### 📜 Pagination
 
 <details>
-<summary><strong>Q4 · Senior</strong> · What is wrong with page-number pagination for an infinite news feed?</summary>
+<summary><strong>Q8 · Senior</strong> · Compare timestamp cursors, composite cursors and monotonic ID cursors.</summary>
 
-New articles arrive at the top while the user scrolls, so the content shifts. Page 3 can repeat items from page 2 or skip some (pagination drift). With 50-100 new articles per hour in peak periods, a 10-minute session can hit this repeatedly. `OFFSET` queries also get slower deeper into the list.
+A **timestamp cursor** (`published_at < cursor`) fixes drift but misses articles sharing the cursor's exact timestamp, common with batch imports. A **composite cursor** `(published_at, article_id)` with a composite index gives total ordering, at the cost of encoding and parsing complexity. The simplest is a **monotonic ID** such as a ULID or auto-increment, where `article_id < cursor` is a single indexed column. The cost is planning IDs up front, and coordinating generation in distributed systems.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Compare timestamp cursors, composite cursors and monotonic ID cursors.</summary>
+<summary><strong>Q9 · Senior</strong> · The feed now lives in a Redis sorted set scored by publish time. How do you page through it, and what breaks when scores tie?</summary>
 
-A **timestamp cursor** (`published_at < cursor`) fixes drift but misses articles sharing the cursor's exact timestamp, common with batch imports. A **composite cursor** `(published_at, article_id)` with a composite index gives total ordering, at the cost of encoding and parsing complexity. The simplest is a **monotonic ID** such as a ULID or auto-increment, where `article_id < cursor` is a single indexed column. The cost is planning IDs up front, and coordinating generation in distributed systems.
+Read the next page by score with an exclusive bound: `ZRANGE feed:US (<last_score> -inf BYSCORE REV LIMIT 0 20`, where `(` excludes the cursor's own score. When several articles share that timestamp, Redis orders them by member string, and the exclusive bound skips every one not yet returned. This is the same collision problem as a timestamp cursor in SQL. Fix it the same way: make the score unique and time-ordered (a numeric monotonic ID), or carry `(score, member)` in the cursor, re-read from the inclusive bound and drop what the client has already seen.
 
 </details>
 
 ### ⚡ Low Latency and Freshness
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Estimate load and explain how you reach 200ms.</summary>
+<summary><strong>Q10 · Senior</strong> · Estimate load and explain how you reach 200ms.</summary>
 
 100M DAU each refreshing 5-10 times a day is 500 million to 1 billion feed requests daily, an average of roughly 6k-12k per second with far higher peaks, and relatively few writes. Querying the database per request is too slow. Cache regional feeds in Redis sorted sets (`feed:US`) keyed by region, scored by timestamp, falling back to the database on a miss (cache-aside with a 30 minute TTL on the whole feed).
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · What are the problems with a 30-minute TTL cache, and how does the CDC design fix them?</summary>
+<summary><strong>Q11 · Senior</strong> · What are the problems with a 30-minute TTL cache, and how does the CDC design fix them?</summary>
 
 Users may not see new articles for up to 30 minutes, which breaks freshness, and when a regional feed expires, many requests hit the database at once (a thundering herd). The better design uses **change data capture**: new articles trigger CDC events, Feed Generation Workers add them to the right regional sorted set with `ZADD`, and `ZREMRANGEBYRANK` keeps only the latest 1,000-2,000 entries. Reads are fast (under 5ms) and fresh. The cost is a more complex pipeline to operate and monitor.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · Articles should appear within 30 minutes of publication, but you poll RSS every 3-6 hours. What do you do?</summary>
+<summary><strong>Q12 · Senior</strong> · A Feed Generation Worker crashes halfway through a batch of CDC events. How do you keep the regional feeds correct?</summary>
+
+Replay the batch. The worker commits its position in the event stream only after the Redis writes succeed, so after a restart it reprocesses from the last committed position. That is safe because `ZADD` of a member that already exists only updates its score, so a replayed article does not appear twice, and trimming to the newest N gives the same result however many times it runs. If a sorted set is lost or corrupted, rebuild it from the database with the newest N articles for that region, then resume the stream.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Senior</strong> · Articles should appear within 30 minutes of publication, but you poll RSS every 3-6 hours. What do you do?</summary>
 
 Use a hybrid. **Tiered RSS polling** (high priority 5-10 minutes, medium 30 minutes, low 2-3 hours) with ETags and last-modified headers. **Web scraping** for publishers without RSS, scraped every 10-15 minutes for big sites, as a fallback because it is brittle and has legal concerns. **Webhooks** (`POST /webhooks/article-published`) for push-based updates within seconds, but they need publisher buy-in and authentication. All three feed the same ingestion pipeline.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · What are the cost and risk of polling more often?</summary>
+<summary><strong>Q14 · Staff</strong> · What are the cost and risk of polling more often?</summary>
 
 With 10,000+ publishers and fast polling of the high-priority ones you reach 100,000+ HTTP requests per hour instead of 2,000-3,000. Costs rise and small publishers may block your IPs. It is also still reactive, with up to 5 minutes of delay even at a 5-minute interval, and some publishers have no RSS.
 
@@ -624,32 +661,39 @@ With 10,000+ publishers and fast polling of the high-priority ones you reach 100
 ### 🚀 Spikes and Extensions
 
 <details>
-<summary><strong>Q10 · Staff</strong> · Breaking news pushes 10M concurrent users into a region. How do you scale each layer?</summary>
+<summary><strong>Q15 · Staff</strong> · Breaking news pushes 10M concurrent users into a region. How do you scale each layer?</summary>
 
 News is regional, so build regional deployments that scale independently. The stateless Feed Service scales horizontally behind load balancers with auto scaling (one server handles 10,000-100,000 connections), and reads go to the cache, not the database. One Redis instance serves about 100k requests per second, so if each of 10M users makes about one request per second you need about 100 instances, as read replicas of the regional master with Sentinel for failover. The data is only about 2,000 articles per region, so the problem is read throughput, not size, and sharding is not needed. Since every user in a region gets the same first page, caching that response for a few seconds in the Feed Service or at the CDN removes most of those Redis reads.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · How do you add category feeds (Sports, Politics, ...)?</summary>
+<summary><strong>Q16 · Senior</strong> · How do you add category feeds (Sports, Politics, ...)?</summary>
 
 Three options. Filter in the database by `(region, category, published_at)`, which hits the database at every request and gets expensive. Pre-compute a sorted set per category and region such as `feed:sports:US` (250+ sets for 25 categories and 10 regions), which is fast but costs memory and complicates cache cleanup. The best fit stores the category in each cached article JSON in `feed:US`, reading the latest 1,000 and filtering in memory (about 10ms read plus 1-2ms filter), which duplicates nothing.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · How would you personalize the feed without breaking the latency target?</summary>
+<summary><strong>Q17 · Staff</strong> · How would you personalize the feed without breaking the latency target?</summary>
 
 Scoring articles per request against 100M profiles is too slow, and a cache per user is enormous (1,000 articles for 50M active users means 50 billion entries). A better design stores a lightweight preference vector (kilobytes) per user and assembles the feed on demand by mixing category feeds, such as 60% technology, 30% business and 10% trending. It boosts trending during breaking news. The cost is shallower personalization than a full recommender, plus tuning for diversity.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Mid</strong> · How does the click flow work, and how would you track clicks?</summary>
+<summary><strong>Q18 · Mid</strong> · How does the click flow work, and how would you track clicks?</summary>
 
 No API is needed: the browser follows the article `url` to the publisher. To track analytics, link to a tracking endpoint such as `GET /article/{article_id}` that logs the click and returns a 302 redirect to the publisher. Click tracking is usually out of scope for this problem.
 
 </details>
+
+### 📖 Sources
+
+- Markus Winand, [We need tool support for keyset pagination](https://use-the-index-luke.com/no-offset). Why `OFFSET` re-reads the skipped rows and drifts when rows are inserted, and how keyset pagination fixes both.
+- Redis, [Sorted sets](https://redis.io/docs/latest/develop/data-types/sorted-sets/) and [ZRANGE](https://redis.io/docs/latest/commands/zrange/). Score ordering, O(log N) updates, lexicographic order for equal scores, and exclusive score bounds.
+- Debezium, [Architecture](https://debezium.io/documentation/reference/stable/architecture.html). CDC connectors that read the MySQL binlog or a Postgres logical replication stream into Kafka.
+- RSS Advisory Board, [RSS 2.0 Specification](https://www.rssboard.org/rss-specification). The item `guid` and `pubDate`, and the channel `ttl`.
 
 ## 📚 Related Concepts
 

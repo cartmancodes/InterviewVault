@@ -329,95 +329,145 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧱 Requirements and Data Model
+### 🧱 Fundamentals
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the functional and non-functional requirements, and which one drives the hardest design choice?</summary>
+<summary><strong>Q1 · Mid</strong> · What is a geospatial index, and why is an ordinary B-tree index on latitude not enough to find nearby DCs?</summary>
+
+A B-tree sorts values along one dimension. An index on latitude finds every DC in a band such as 40.6 to 40.8 degrees, a strip that circles the globe, and the database must then filter that whole strip by longitude. A second index on longitude only adds a second strip. A **geospatial index** groups points that are close in both dimensions at once: a geohash or quadtree splits the map into cells, and an R-tree (the structure behind a PostGIS GiST index) nests bounding rectangles and runs the exact distance or containment test only on the candidates it returns. With 10k DCs, this design can scan an in-memory list instead, which is why the Nearby Service syncs the DC table into memory and prunes by radius.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · A customer orders A, B and C just as B sells out. What should happen, and which database property makes it happen?</summary>
+
+The whole order is rejected. **Atomicity**, the A in ACID, means the steps of one transaction (check stock, mark the inventory "ordered", insert the order and order items) commit together or not at all. A partial order might make no sense, such as a device without its battery, and a crash halfway through leaves no half-written order behind. The user should get a clear error that names the missing item.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What does <code>SERIALIZABLE</code> isolation guarantee, and what must the application do in return?</summary>
+
+It guarantees that concurrent transactions that commit have the same effect as if they had run **one at a time** in some order. So two orders that both read "1 left" cannot both commit: Postgres detects the conflict and aborts one with a serialization failure (SQLSTATE `40001`). The application must catch that error and retry the whole transaction. On the retry it sees the item gone and rejects the order. The cost is retries under contention and some tracking overhead, which is why a weaker level with explicit row locks is a common alternative.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is a read replica, and why can availability reads use one when orders cannot?</summary>
+
+A **read replica** is a copy of the database that replays the leader's write log and serves read-only queries. Replication is usually asynchronous, so a replica lags the leader and the same query on both can briefly return different results. The Postgres docs call the standby's data eventually consistent with the primary. That is fine for browsing, where a count a few seconds old commits to nothing. An order must check and change the current stock, so it goes to the leader.
+
+</details>
+
+### 📐 Requirements and Data Model
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What are the functional and non-functional requirements, and which one drives the hardest design choice?</summary>
 
 Functionally: query item availability deliverable within 1 hour by location (the union of nearby DC inventory), and order several items at once. Non-functionally: availability under 100ms, strongly consistent ordering, 10k DCs and 100k items, and O(10m) orders per day. The strong consistency on ordering (no two customers buy the same physical product) drives the transaction design, while the 100ms target drives the read-scaling work.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Why separate <code>Item</code> from <code>Inventory</code>?</summary>
+<summary><strong>Q6 · Mid</strong> · Why separate <code>Item</code> from <code>Inventory</code>?</summary>
 
 `Item` is the catalog type customers see (Cheetos). `Inventory` is a physical instance at a specific DC. Think class versus instance. Availability sums `Inventory` for an `Item` across the DCs near the user, and an order reserves actual `Inventory` rows.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Why does the order API also take the user's location?</summary>
+<summary><strong>Q7 · Mid</strong> · Why does the order API also take the user's location?</summary>
 
-Before processing, the backend must confirm the inventory is close enough to deliver within 1 hour. The Orders Service uses the Nearby Service just like availability does.
+Before processing, the backend must confirm the inventory is close enough to deliver within 1 hour. The browse result may be stale, or the user may have moved. The Orders Service uses the Nearby Service just like availability does.
 
 </details>
 
 ### 📍 Availability and Nearby DCs
 
 <details>
-<summary><strong>Q4 · Senior</strong> · How do you find the DCs that can deliver within an hour, and why not straight-line distance?</summary>
+<summary><strong>Q8 · Senior</strong> · How do you find the DCs that can deliver within an hour, and why not straight-line distance?</summary>
 
-Straight-line math (Euclidean or Haversine) ignores rivers, borders, roads and traffic, and may count several DCs in one city equally. The better design syncs the DC table into service memory every ~5 minutes since DCs rarely change, prunes candidates with a fixed radius (about 60 miles, the most optimistic distance in an hour), and sends only those candidates to an external travel-time service. Calling the travel-time service for every DC makes far too many external calls.
+Straight-line math (Euclidean or Haversine) ignores rivers, borders, roads and traffic, so a DC can be close in miles but far in drive time. The better design syncs the DC table into service memory every ~5 minutes since DCs rarely change, prunes candidates with a fixed radius (about 60 miles, the most optimistic distance in an hour), and sends only those candidates to an external travel-time service. Calling the travel-time service for every DC makes far too many external calls.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Estimate the availability query rate.</summary>
+<summary><strong>Q9 · Senior</strong> · Estimate the availability query rate.</summary>
 
 Work back from 10m orders per day. Assume each buyer views 10 pages before buying, and only 5% of shoppers buy. That gives `10M / 100k seconds * 10 / 0.05`, about 20k queries per second. That clearly needs caching and replicas, because reads vastly outnumber orders.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · How do you scale availability reads to 20k QPS within 100ms?</summary>
+<summary><strong>Q10 · Senior</strong> · How do you scale availability reads to 20k QPS within 100ms?</summary>
 
 Three layers. A **Redis cache** with a short TTL (about 1 minute), where the Order Service expires affected entries when it writes inventory. **Partitioning** inventory by a region ID made of the first 3 digits of the zip code, so a query touches mostly 1 or 2 partitions. And **read replicas** for availability, since small inconsistency is tolerable there.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · A customer sees an item as available, then the order fails. Is that a bug?</summary>
+<summary><strong>Q11 · Staff</strong> · A customer sees an item as available, then the order fails. Is that a bug?</summary>
 
 No, it is the designed trade-off. Availability reads use a cache with a ~1 minute TTL and read replicas, so they are slightly stale on purpose. The order path goes to the Postgres leader in a transaction and is the source of truth. The system should return a clear error on a failed order, and the cache invalidation by the Order Service narrows the window of staleness.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · The Order Service deletes the cache key on every commit, yet shoppers still see the old count for a full TTL. Why?</summary>
+
+The delete races the replica. The next read misses, refills the cache from a read replica that has not yet replayed the commit, and stores the stale count for another full TTL. Two concurrent refills can also land out of order. Fixes:
+
+- Refill from the leader for a short window after a write, or delete the key a second time once replication has caught up.
+- Reject a refill that started before the delete. Facebook's memcache **leases** do this: a delete invalidates the token the refill needs.
+
+The TTL caps the damage, and the order path re-checks stock, so this costs freshness, not correctness.
 
 </details>
 
 ### 🛒 Ordering and Consistency
 
 <details>
-<summary><strong>Q8 · Senior</strong> · How do you prevent two customers from buying the last item?</summary>
+<summary><strong>Q13 · Senior</strong> · How do you prevent two customers from buying the last item?</summary>
 
 Put orders and inventory in the same Postgres database and run check stock, mark inventory "ordered" and insert the order and order items in one transaction at `SERIALIZABLE` isolation on the leader. If two transactions race for the same item, Postgres aborts one with a serialization failure. The service retries it, the retry sees the item gone, and that customer is rejected. A common alternative is `SELECT ... FOR UPDATE` on the inventory rows at the default isolation, locking rows in a fixed order (for example by ID) so two orders cannot deadlock.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · Why not keep inventory in a key-value store and orders in a relational database with locks?</summary>
+<summary><strong>Q14 · Senior</strong> · Why not keep inventory in a key-value store and orders in a relational database with locks?</summary>
 
 You get the best store per workload, but the failure modes are nasty. A crash after creating the order but before decrementing inventory lets the next user buy what was promised, so you need sweeping to reverse it. Two orders needing A and B can **deadlock** if each holds one lock. Cross-store transactions are possible, but their complexity is not worth it when one database can hold both.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · One Postgres database holds both inventory and orders. When does that stop working, and how would you evolve it?</summary>
+<summary><strong>Q15 · Senior</strong> · The app times out on <code>POST /orders</code> and retries. How do you stop the order being placed twice?</summary>
+
+Make the request **idempotent**. The client generates an idempotency key, such as a UUID, once per checkout and sends it with every retry. The server stores the key with a unique constraint inside the same transaction that writes the order. A retry that finds the key returns the saved order instead of decrementing stock again. Stripe's API works this way: it saves the first result for a key and returns it on retries. Keys expire after a while (24 hours at Stripe), so the window must outlast any realistic retry.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Staff</strong> · One Postgres database holds both inventory and orders. When does that stop working, and how would you evolve it?</summary>
 
 Do the math first: 10m orders a day is about 100 order transactions per second, comfortable for one leader, while the heavy traffic is reads, which replicas and the cache absorb. The real costs are that inventory and orders scale together and you cannot pick the best store for each, which atomicity and simplicity pay for. If writes ever outgrow one leader, shard inventory and orders together by region, since an order only touches DCs near the customer, so most transactions stay on one shard. An order that spans DCs in two regions then needs a cross-shard transaction or a rule to fulfil it from one region.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Mid</strong> · A customer orders A, B and C and B just sold out. What happens?</summary>
-
-The whole transaction fails and the order is rejected. This is preferable to a partial order that might make no sense, such as a device without its battery. The user should get a meaningful error message.
-
-</details>
-
-<details>
-<summary><strong>Q12 · Staff</strong> · Every availability request depends on the external travel-time service. What happens when it is slow or down?</summary>
+<summary><strong>Q17 · Staff</strong> · Every availability request depends on the external travel-time service. What happens when it is slow or down?</summary>
 
 Without a plan, a slow dependency breaks the 100ms target and an outage breaks availability entirely. Put a tight timeout and a circuit breaker on the call. Cache travel times per small area and DC, since DCs never move and traffic changes slowly, so most requests skip the call. When the service is unavailable, fall back to the radius estimate with a tighter, conservative radius, so you show slightly fewer DCs rather than promise deliveries you cannot make. The order path should re-check reachability, so a stale estimate never becomes a broken promise.
 
 </details>
+
+### 📖 Sources
+
+- PostgreSQL, [Transaction Isolation](https://www.postgresql.org/docs/current/transaction-iso.html). Defines `SERIALIZABLE` as equivalent to running transactions one at a time, and says applications must retry on serialization failure.
+- PostgreSQL, [Hot Standby](https://www.postgresql.org/docs/current/hot-standby.html). Explains that a standby lags the primary, so a read replica's data is eventually consistent.
+- PostGIS workshop, [Spatial Indexing](https://postgis.net/workshops/postgis-intro/indexing.html). How an R-tree indexes bounding boxes instead of values, and runs the exact test only on the candidates.
+- Nishtala et al., [Scaling Memcache at Facebook](https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf). Stale sets, leases, and why refilling a cache from a lagging replica caches stale data.
+- Stripe, [Idempotent requests](https://docs.stripe.com/api/idempotent_requests). How an idempotency key makes a retried POST safe, and how long keys are kept.
 
 ## 📚 Related Concepts
 

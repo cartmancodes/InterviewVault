@@ -1378,82 +1378,119 @@ graph TB
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🌐 Protocols and Real-time
+### 🧱 Fundamentals: From a URL to the First Byte
 
 <details>
-<summary><strong>Q1 · Mid</strong> · When would you pick UDP over TCP, and what do you give up?</summary>
+<summary><strong>Q1 · Mid</strong> · What happens on the network between typing <code>https://example.com</code> and receiving the first byte of the page?</summary>
 
-Pick **UDP** when speed matters more than every packet arriving: live video, voice, gaming and DNS lookups. It has no handshake, no retransmission and no ordering, so a dropped packet is simply gone. **TCP** adds reliable, ordered delivery, error checking, and flow and congestion control, which is why HTTP, WebSockets, database connections and file transfers use it. The price of TCP is the handshake and the delay when it retransmits.
+Several steps, and most of them cost a full round trip before any page data moves:
+
+1. **DNS** turns the name into an IP address, often straight from a cache.
+2. The **TCP three-way handshake** (SYN, SYN-ACK, ACK) opens a connection and agrees on starting sequence numbers. One round trip.
+3. The **TLS handshake** agrees on keys and checks the server's certificate. TLS 1.3 needs one more round trip.
+4. The **HTTP request and response** take one more round trip.
+
+So a new HTTPS connection to a server 80ms away waits about three round trips, roughly 240ms, before the first byte. That is why connection reuse, CDNs and HTTP/3 matter.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · You are starting a new service. Which protocol do you default to, and why?</summary>
+<summary><strong>Q2 · Mid</strong> · What is the difference between TCP and UDP, and when would you pick UDP?</summary>
+
+**TCP** is connection-oriented. It opens with a handshake, then gives reliable, ordered delivery with retransmission, flow control and congestion control. **UDP** just sends datagrams: no handshake, no retransmission and no ordering, so a lost packet is simply gone. Pick UDP when a late packet is worthless anyway, as in live voice, video, games and most DNS lookups. Pick TCP for HTTP/1.1 and HTTP/2, WebSockets, database connections and file transfers. The price of TCP is the handshake and the stall while it retransmits. UDP is also a base to build on: QUIC adds its own reliability on top of it.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What does DNS do, and why doesn't a DNS change reach every user at once?</summary>
+
+**DNS** maps a name such as api.example.com to an IP address, so clients keep a stable name while the servers behind it change. A resolver walks the hierarchy to the domain's authoritative server and returns the record. Every record carries a **TTL**: how long resolvers and clients may cache it. Until that TTL runs out, caches keep handing out the old address. So lower the TTL well before you move a service to a new IP, and don't rely on DNS alone for fast failover.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What does a load balancer do, and what is the difference between a Layer 4 and a Layer 7 one?</summary>
+
+A load balancer spreads incoming connections or requests across a pool of servers and stops sending traffic to servers that fail health checks. A **Layer 4** balancer works at the TCP/UDP level and routes on IP, port or a connection hash, without reading the request. That makes it very fast and protocol-agnostic. A **Layer 7** balancer understands HTTP, so it can route by URL path, header, host or cookie, and it can terminate TLS. The trade-off is speed and simplicity versus content-aware flexibility.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · How does a WebSocket connection start, and why does it begin as an HTTP request?</summary>
+
+The client sends an ordinary HTTP/1.1 request with an `Upgrade: websocket` header. If the server agrees, it answers **101 Switching Protocols**, and from then on the same TCP connection carries WebSocket frames in both directions. Starting as HTTP lets WebSockets use ports 80 and 443 and pass through existing HTTP infrastructure. After the upgrade the connection stays open, which makes the server that holds it stateful. Either side can send Ping and Pong frames to check that the other end is still there.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · What is long polling, and how does it differ from regular polling and from SSE?</summary>
+
+With **regular polling**, the client asks "anything new?" on a timer, and most answers are empty. With **long polling**, the server holds the request open until it has data or a timeout passes, answers, and the client immediately asks again. Updates arrive almost at once over plain HTTP, at the cost of one request per update. **SSE** keeps a single HTTP response open and streams many events down it, and the browser reconnects by itself if it drops. A delivery-tracking page, for example, works fine with long polling or SSE and needs no WebSocket.
+
+</details>
+
+### 🌐 Protocols and Real-time
+
+<details>
+<summary><strong>Q7 · Mid</strong> · You are starting a new service. Which protocol do you default to, and why?</summary>
 
 Default to **HTTP over TCP**, usually REST. It is well understood, supported everywhere, stateless, and easy to scale horizontally, and it handles roughly 90% of use cases. The trade-off is higher latency for real-time needs. Move to WebSockets, SSE or gRPC only when a requirement forces it.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · A live score ticker and a chat app both need real-time updates. Which of WebSockets or SSE fits each?</summary>
+<summary><strong>Q8 · Mid</strong> · A live score ticker and a chat app both need real-time updates. Which of WebSockets or SSE fits each?</summary>
 
 The score ticker fits **SSE**, because data only flows server to client. SSE is simpler than WebSockets, works with standard HTTP infrastructure, and reconnects automatically. Chat fits **WebSockets**, because both sides send messages at any time. Choose the simplest option that covers the direction of data flow.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · A teammate proposes WebSockets for a notification feed. How do you respond?</summary>
+<summary><strong>Q9 · Senior</strong> · A teammate proposes WebSockets for a notification feed. How do you respond?</summary>
 
 Push back, because notifications are one-way and **SSE** (or even long polling) is enough. WebSockets add **stateful connections**: they need sticky sessions or a suitable load balancer, a server failure drops thousands of live connections, and each server is capped by how many connections it can hold. Proposing WebSockets when simpler options work is a common mistake. Reach for them only when clients must also send frequent messages back.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Why use gRPC between internal services but REST for public clients?</summary>
+<summary><strong>Q10 · Senior</strong> · Why use gRPC between internal services but REST for public clients?</summary>
 
 **gRPC** is a fast binary protocol with streaming support, built on HTTP/2, so it suits high-throughput service-to-service calls. Its weakness is limited browser support. **REST** over HTTP works with every client and tool, which matters for public and mobile APIs. Uber is an example: gRPC internally for dispatch and REST for mobile compatibility.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · A WebSocket server holding thousands of connections crashes. What happens, and how do you design for it?</summary>
+<summary><strong>Q11 · Senior</strong> · A WebSocket server holding thousands of connections crashes. What happens, and how do you design for it?</summary>
 
-Every client on that server loses its connection and must reconnect, and the load balancer sends it to a surviving server. To make that safe, keep no important state only in server memory, and put a **pub/sub bus** (Redis or Kafka) between the WebSocket servers so any server can deliver a message to any client. Detect dead connections quickly with keepalives. The trade-off is that you run extra infrastructure and must handle many clients reconnecting at once.
+Every client on that server loses its connection and must reconnect, and the load balancer sends it to a surviving server. To make that safe, keep no important state only in server memory, and put a **pub/sub bus** (Redis or Kafka) between the WebSocket servers so any server can deliver a message to any client. Detect dead connections quickly with heartbeats. Have clients reconnect with **exponential backoff and jitter**, so thousands of them do not hit the survivors in the same second. The trade-off is extra infrastructure and a reconnect storm you must plan capacity for.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · Discord holds 7M+ concurrent WebSocket connections. How would you size the fleet?</summary>
+<summary><strong>Q12 · Staff</strong> · Discord holds 7M+ concurrent WebSocket connections. How would you size the fleet?</summary>
 
-At an optimistic 1M connections per tuned WebSocket server, 7M connections needs at least seven servers on paper. Real capacity depends on memory per connection and kernel tuning, so you would measure it. Then add headroom: if one server dies, its connections land on the rest, so plan for at least one server of spare capacity and a reconnect burst. Cross-server delivery goes through the pub/sub layer, which becomes its own scaling concern.
+At an optimistic 1M connections per tuned WebSocket server, 7M connections needs at least seven servers on paper. A more typical planning figure is about 100k per server, which gives 70 or more. Real capacity depends on memory per connection and kernel tuning, so you would measure it. Then add headroom: if one server dies, its connections land on the rest, so plan for at least one server of spare capacity and a reconnect burst. Cross-server delivery goes through the pub/sub layer, which becomes its own scaling concern.
 
 </details>
 
 ### ⚖️ Load Balancing
 
 <details>
-<summary><strong>Q8 · Mid</strong> · What is the difference between a Layer 4 and a Layer 7 load balancer?</summary>
+<summary><strong>Q13 · Senior</strong> · Which balancer would you put in front of WebSocket servers, and is Layer 7 ruled out?</summary>
 
-A **Layer 4** balancer works at the TCP/UDP level and routes on IP, port or a connection hash, without inspecting packets. That makes it very fast and protocol-agnostic. A **Layer 7** balancer understands HTTP, so it can route by URL path, header, host or cookie, and can terminate SSL. The trade-off is speed and simplicity versus content-aware flexibility.
-
-</details>
-
-<details>
-<summary><strong>Q9 · Senior</strong> · Which balancer would you put in front of WebSocket servers, and is Layer 7 ruled out?</summary>
-
-Default to **Layer 4**: WebSockets are long-lived TCP connections, there is no need to inspect content, and L4 is fastest and handles persistent connections well. Layer 7 is not strictly ruled out, since many L7 balancers can proxy the WebSocket upgrade. Justify the choice by the need for persistent connections and low overhead, not by saying L7 cannot work. Use L7 for REST APIs where routing flexibility matters.
+Default to **Layer 4**: WebSockets are long-lived TCP connections, there is no need to inspect content, and L4 is fastest and handles persistent connections well. Layer 7 is not ruled out, since many L7 balancers can proxy the WebSocket upgrade. Justify the choice by the need for persistent connections and low overhead, not by saying L7 cannot work. Use L7 for REST APIs where routing flexibility matters.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · You must send <code>/api/*</code>, <code>/web/*</code> and <code>/admin/*</code> to different server pools and terminate TLS at the edge. What do you use?</summary>
+<summary><strong>Q14 · Senior</strong> · You must send <code>/api/*</code>, <code>/web/*</code> and <code>/admin/*</code> to different server pools and terminate TLS at the edge. What do you use?</summary>
 
 Use a **Layer 7** load balancer. Path-based routing needs the balancer to decrypt and read each HTTP request, which an L4 balancer never does: it sees only IPs and ports (some L4 balancers can terminate TLS, but none can route by URL path). L7 also gives header and host routing, cookie affinity and richer health checks. The cost is that it inspects every request, so it is slower than L4.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · What are the trade-offs of sticky sessions, and how do they differ between L7 and L4?</summary>
+<summary><strong>Q15 · Staff</strong> · What are the trade-offs of sticky sessions, and how do they differ between L7 and L4?</summary>
 
 L7 balancers can pin a client with a **cookie**, while L4 balancers pin by **source IP**. IP-based stickiness is coarser: many clients behind one NAT share an address, so they pile onto one server and load becomes uneven. In both cases, a server failure loses whatever session state lived only on it, and a hot server cannot shed its pinned clients. Prefer keeping state outside the server, and use stickiness only where a persistent connection genuinely requires it.
 
@@ -1462,28 +1499,28 @@ L7 balancers can pin a client with a **cookie**, while L4 balancers pin by **sou
 ### 🌍 Geography and Latency
 
 <details>
-<summary><strong>Q12 · Mid</strong> · A product manager wants under 50ms response times for London users, but all servers are in New York. Is that achievable?</summary>
+<summary><strong>Q16 · Mid</strong> · A product manager wants under 50ms response times for London users, but all servers are in New York. Is that achievable?</summary>
 
 No. A New York to London round trip is about 80ms in practice (typically 80-100ms transatlantic), before the server does any work. Physics alone sets the floor: about 5,600 km each way through fiber, where light travels about 200,000 km per second, is already roughly 56ms per round trip, and real cables are longer than the straight line. A new connection pays several round trips more for the TCP and TLS handshakes. The fix is to move content or data closer to users (a CDN or a European region), not to tune the server.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Mid</strong> · What does a CDN buy you, and what does it not solve?</summary>
+<summary><strong>Q17 · Mid</strong> · What does a CDN buy you, and what does it not solve?</summary>
 
 A **CDN** caches static assets (images, CSS, JS) at edge servers near users, so they load in about 5ms instead of 80ms or more from a distant origin. It does not help with dynamic or personalized data that must come from your database. For that you need regional deployments or accept the latency. Mention a CDN for static content in almost every global design.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Senior</strong> · Your users are global. How do you decide between one region plus a CDN and multi-region?</summary>
+<summary><strong>Q18 · Senior</strong> · Your users are global. How do you decide between one region plus a CDN and multi-region?</summary>
 
 Start from the content and the latency target. Static assets go on a CDN. For dynamic data with an SLA under about 50ms, you need **multi-region** deployment with replicated data and geo-routing. If under about 200ms is acceptable, a **single region plus a CDN** is simpler and cheaper, and works for many apps. Multi-region costs more in complexity and data replication, so only pay for it when the SLA demands it.
 
 </details>
 
 <details>
-<summary><strong>Q15 · Staff</strong> · You deploy to US, EU and APAC with the primary database in the US. What problems appear and how do you address them?</summary>
+<summary><strong>Q19 · Staff</strong> · You deploy to US, EU and APAC with the primary database in the US. What problems appear and how do you address them?</summary>
 
 Reads can be served from local replicas, but every write from EU or APAC still travels to the US primary, paying the 80-150ms cross-ocean cost. Replicas also lag the primary, so users can read stale data. You can partition data by geography so users write to their home region, at the cost of harder cross-region queries. The choice depends on how much stale reads and write latency matter for the product.
 
@@ -1492,39 +1529,93 @@ Reads can be served from local replicas, but every write from EU or APAC still t
 ### 🏭 Production Networking
 
 <details>
-<summary><strong>Q16 · Senior</strong> · Why use a connection pool like PgBouncer, and what does it change?</summary>
+<summary><strong>Q20 · Senior</strong> · Why use a connection pool like PgBouncer, and what does it change?</summary>
 
-Opening a database connection costs 50-100ms (TCP handshake, auth, session setup), which is crippling at thousands of requests per second, and PostgreSQL has a hard connection limit. A pool keeps a small set of real connections and hands them out: for example, 1000 client connections can share 20 real ones, and Shopify runs 50,000+ app connections through pools of about 500. In **transaction mode** the connection returns to the pool after each transaction, which is most efficient. The trade-off is that you cannot rely on session-level state across transactions.
+Opening a database connection costs 50-100ms (TCP handshake, auth, session setup), which is crippling at thousands of requests per second, and PostgreSQL has a hard connection limit. A pool keeps a small set of real connections and hands them out: for example, 1000 client connections can share 20 real ones. In **transaction mode** the connection returns to the pool after each transaction, which is most efficient. The trade-off is that you cannot rely on session-level state across transactions.
 
 </details>
 
 <details>
-<summary><strong>Q17 · Senior</strong> · Walk me through how a circuit breaker works and why it matters.</summary>
+<summary><strong>Q21 · Senior</strong> · Walk me through how a circuit breaker works and why it matters.</summary>
 
 Without one, a slow downstream service exhausts your thread pool and the failure cascades. A **circuit breaker** has three states. **Closed** passes calls through. When the error rate crosses a threshold (for example over 50% in a 10s window), it goes **open** and fails calls instantly with no network wait. After a recovery period (for example 30s) it goes **half-open** and allows one test call: success closes it, failure reopens it. Pair it with timeouts on every external call, as Netflix does.
 
 </details>
 
 <details>
-<summary><strong>Q18 · Staff</strong> · How do HTTP/2 and HTTP/3 differ, and when would you bring up HTTP/3?</summary>
+<summary><strong>Q22 · Senior</strong> · A call to a downstream service times out. Should the client retry, and how?</summary>
 
-**HTTP/2** multiplexes many requests over one TCP connection, with one TLS handshake and header compression, but a single lost packet stalls every stream (head-of-line blocking at the TCP level). **HTTP/3** runs on QUIC over UDP, so only the affected stream waits, it supports 0-RTT resumption, and it keeps a connection alive when a phone moves from WiFi to 4G. Mention it for mobile clients, lossy networks, video or global users. The trade-off is a newer stack and UDP handling in your infrastructure.
+Retry only transient failures, and only if the call is safe to repeat. A timeout does not tell you whether the side effect happened, so a write needs to be **idempotent**, for example with an idempotency token. Use **capped exponential backoff** with **jitter**, so failed clients do not all retry at the same moment, and cap the number of attempts. Retry at one layer of the stack only: five layers that each try three times hit a failing database with 243 times the load. Under overload retries make things worse, so limit them, for example with a token bucket.
 
 </details>
 
 <details>
-<summary><strong>Q19 · Staff</strong> · When would you adopt a service mesh instead of putting retries and timeouts in each service?</summary>
+<summary><strong>Q23 · Staff</strong> · How do HTTP/2 and HTTP/3 differ, and when would you bring up HTTP/3?</summary>
+
+**HTTP/2** multiplexes many requests over one TCP connection, with one TLS handshake and header compression, but a single lost packet stalls every stream (head-of-line blocking at the TCP level). **HTTP/3** runs on QUIC over UDP, so only the affected stream waits. It supports 0-RTT resumption and keeps a connection alive when a phone moves from WiFi to 4G. Mention it for mobile clients, lossy networks, video or global users. The trade-offs are a newer stack, UDP handling in your infrastructure, and 0-RTT data that an attacker can replay, so only idempotent requests belong in it.
+
+</details>
+
+<details>
+<summary><strong>Q24 · Staff</strong> · When would you adopt a service mesh instead of putting retries and timeouts in each service?</summary>
 
 Adopt a **service mesh** when many microservices all need consistent mTLS, retries, timeouts, circuit breaking, tracing and metrics. A sidecar proxy (such as Envoy), configured by a control plane (Istio or Linkerd), handles that outside application code, so every language behaves the same. The cost is operational complexity and an extra proxy hop on every call. For a handful of services, a shared library is usually enough.
 
 </details>
 
 <details>
-<summary><strong>Q20 · Staff</strong> · How does anycast give low-latency DNS and DDoS resistance?</summary>
+<summary><strong>Q25 · Staff</strong> · How does anycast give low-latency DNS and DDoS resistance?</summary>
 
-With **anycast**, the same IP is advertised from many locations and BGP routes each user to the nearest one, so Cloudflare's 1.1.1.1 is a few milliseconds away for most users. For DDoS, attack traffic is routed the same way, to the point of presence nearest each attacking machine. A botnet spread around the world is therefore split across hundreds of PoPs, each absorbing a slice, and an attack from one area is confined to the nearby PoPs while the rest serve normally. The trade-off is that routing is decided by BGP, not by you, and a route change can move a client mid-connection, so it suits short-lived or connectionless traffic such as DNS best.
+With **anycast**, the same IP is advertised from many locations and BGP routes each user to the nearest one, so Cloudflare's 1.1.1.1 is a few milliseconds away for most users. For DDoS, attack traffic is routed the same way, to the point of presence nearest each attacking machine. A botnet spread around the world is therefore split across many PoPs, each absorbing a slice, and if a whole site goes offline its traffic flows to the next closest one. The trade-off is that BGP, not you, picks the site. The operator must tune routes so traffic does not flap between locations, because a flap moves a client to a site that knows nothing about its TCP connection.
 
 </details>
+
+<details>
+<summary><strong>Q26 · Staff</strong> · Clients sometimes vanish without closing their connections. How does TCP keepalive find them, and how long does it take with <code>tcp_keepalive_time=60</code>, <code>intvl=10</code>, <code>probes=6</code>?</summary>
+
+After 60 seconds of idle time the kernel starts sending probes, 10 seconds apart, and drops the connection after 6 go unanswered. Detection takes about 60 + 6 × 10 = **120 seconds**, not 60. Keepalive runs only on sockets that set `SO_KEEPALIVE`, and the Linux default waits 2 hours of idle time before the first probe. Long-lived WebSocket servers therefore usually add an application heartbeat, such as WebSocket Ping and Pong frames, which they control per connection.
+
+</details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is a common networking misconception, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "HTTP/1.1 opens a new TCP connection for every request."</summary>
+
+That was the default in HTTP/1.0. In HTTP/1.1 connections are **persistent by default** and carry many requests one after another. The real limit is that a connection serves one request at a time, because browsers leave pipelining off, so browsers open about six connections per host. HTTP/2 removes the limit by multiplexing many requests over one connection.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "Lower <code>tcp_fin_timeout</code> to make sockets leave TIME_WAIT sooner."</summary>
+
+`tcp_fin_timeout` sets how long an orphaned connection stays in **FIN_WAIT_2**, not TIME_WAIT. On Linux the TIME_WAIT length is a fixed 60 seconds in the kernel source. To cope with many TIME_WAIT sockets, reuse connections (keep-alive and pooling), or enable `tcp_tw_reuse`, which lets new outgoing connections reuse a TIME_WAIT socket when it is safe.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "HTTP/3 is unreliable because QUIC runs on UDP."</summary>
+
+UDP only carries the packets. **QUIC** adds its own acknowledgements, loss recovery and congestion control, and it builds the TLS 1.3 handshake in, so every connection is encrypted. Each stream is reliable and ordered. Streams are just independent of one another, so a lost packet stalls only the stream it belongs to.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "DNS runs over UDP only."</summary>
+
+Most lookups use UDP, but every general-purpose DNS implementation must also support **TCP** (RFC 7766). When a response is too large for UDP, the server truncates it and sets the TC flag, and the client retries over TCP. Full zone transfers between DNS servers always use TCP.
+
+</details>
+
+### 📖 Sources
+
+- MDN Web Docs, [Connection management in HTTP/1.x](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Connection_management_in_HTTP_1.x). Persistent connections as the HTTP/1.1 default, why pipelining is off in browsers, and six connections per host.
+- Linux kernel documentation, [IP Sysctl](https://docs.kernel.org/networking/ip-sysctl.html). What `tcp_fin_timeout` controls (FIN_WAIT_2), the keepalive settings and their defaults, and `tcp_tw_reuse`.
+- AWS Builders' Library, [Timeouts, retries and backoff with jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/). Retry safety and idempotency, capped exponential backoff, jitter, and the 243x load from retrying at every layer.
+- Cloudflare blog, [A Brief Anycast Primer](https://blog.cloudflare.com/a-brief-anycast-primer/). One IP served from many data centers, failover to the next closest site, spreading a botnet's traffic, and avoiding route flaps.
+- IETF RFCs: [RFC 9000, QUIC](https://www.rfc-editor.org/rfc/rfc9000.html), [RFC 8446, TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446.html), [RFC 6455, WebSocket](https://www.rfc-editor.org/rfc/rfc6455.html), [RFC 7766, DNS over TCP](https://www.rfc-editor.org/rfc/rfc7766.html) and [RFC 1035, DNS](https://www.rfc-editor.org/rfc/rfc1035.html). QUIC streams, 0-RTT replay and connection migration, the 1-RTT TLS handshake, the WebSocket upgrade and Ping/Pong, DNS truncation and TCP fallback, and record TTLs.
 
 ---
 

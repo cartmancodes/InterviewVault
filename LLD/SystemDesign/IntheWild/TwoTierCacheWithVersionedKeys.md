@@ -427,31 +427,64 @@ The third is the one I would take anywhere. **Cache invalidation fails silently,
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: The Building Blocks
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is cache-aside, and what is a TTL for?</summary>
+
+**Cache-aside**, also called lazy loading, means the application checks the cache first. On a miss it reads the database, writes the result into the cache and returns it. Only data someone asks for gets cached, and a cache outage slows reads instead of breaking them. The costs are that every miss pays three trips (cache, database, cache write) and that entries go stale, because writes go to the database, not the cache. A **TTL** expires an entry after a fixed time, which bounds how stale it can get and clears entries nobody reads. Here a 6000-second TTL alone meant aggregates up to 1.7 hours old after an upload, which is why a TTL is a backstop, not an invalidation strategy.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What does Redis do when it reaches <code>maxmemory</code>, and how do the eviction policies differ?</summary>
+
+It applies the configured `maxmemory-policy`. With `noeviction`, the default in the reference `redis.conf`, nothing is evicted: commands that would add data return errors, while reads keep working. `allkeys-lru` and `allkeys-lfu` evict from every key. `volatile-lru` and the other `volatile-*` policies evict only keys that have a TTL, and behave like `noeviction` when none do. Redis's LRU is an **approximation**: it samples a few keys and evicts the best candidate instead of tracking exact order. A cache that never deletes keys, like this one, depends on that choice, because orphaned entries must be evictable or the instance fills and writes fail.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is a cache stampede, and what are the standard defences?</summary>
+
+A **stampede** happens when a hot entry expires or is invalidated and many concurrent requests miss at once, each recomputing the same value against the origin. With a query that takes over 100 seconds, every request arriving in that window adds another copy of the load. Two standard defences:
+
+- **Request coalescing** (single-flight): one caller recomputes and the rest wait for its result. Here a per-worker lock plus a Redis `SET NX` lock does this across the fleet.
+- **Stale-while-revalidate**: keep serving the old value while one refresh runs in the background. HTTP standardised it in RFC 5861, where `max-age=600, stale-while-revalidate=30` means fresh for 600 seconds and servable stale for up to 30 more while revalidation runs.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What delivery guarantee does Redis pub/sub give, and what does that mean for cache invalidation?</summary>
+
+**At most once.** A message goes only to clients subscribed at that moment and is never sent again, so a subscriber that is disconnected or fails to handle it loses it for good. That makes pub/sub a fast path for invalidation, not a reliable one. This design backs it with a 5-minute L1 TTL and a periodic L2 re-poll, and counts each recovery in a metric so message loss becomes visible. If you need at-least-once delivery, Redis Streams persist messages and support it.
+
+</details>
+
 ### 🔑 Versioned Keys
 
 <details>
-<summary><strong>Q1 · Mid</strong> · A per-worker in-memory cache sits behind several replicas. What two distinct problems does it have?</summary>
+<summary><strong>Q5 · Mid</strong> · A per-worker in-memory cache sits behind several replicas. What two distinct problems does it have?</summary>
 
 First, **cross-replica staleness**: each worker holds its own dictionary, so a write on replica A clears only A's copy and the others serve old data until their TTL runs out. Second, **no invalidation on write**: here only one entity type cleared keys on mutation, so everything else rode a 6000-second TTL and could show pre-upload numbers for up to 1.7 hours. A shared Redis fixes the first, so replicas agree, but not the second, because they would agree on something not current. Tuning the TTL only trades staleness against load.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What is a versioned key, and why does it make invalidation cheap?</summary>
+<summary><strong>Q6 · Mid</strong> · What is a versioned key, and why does it make invalidation cheap?</summary>
 
 Each entity family has a counter in Redis, and a cached read appends the values of the counters it depends on to its key. A writer runs `INCR` on the counter, and the next reader composes a different key, misses, and refills. One `INCR` invalidates every cached variant of every dependent query (all pagination offsets and filters, across every replica), so cost does not grow with cache size. The writer never enumerates what is cached. The old entries are simply never asked for again.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · Why keep the version suffix as literal text instead of hashing it to shorten keys?</summary>
+<summary><strong>Q7 · Senior</strong> · Why keep the version suffix as literal text instead of hashing it to shorten keys?</summary>
 
 A 32-bit truncated hash reaches birthday collisions at roughly 65,000 keys, and a collision means two different queries share one cached body: wrong data that looks like a working cache. Redis allows keys up to 512 MB, so there is no pressure to shorten them. Most important, a literal suffix is debuggable. A `redis-cli --scan` shows the version pairs, so you can tell whether a bump landed. This mechanism's failure mode is silence, and a hash would hide the artifact that exposes it.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · If you never delete keys, what is the cost, and what hidden configuration does the design depend on?</summary>
+<summary><strong>Q8 · Senior</strong> · If you never delete keys, what is the cost, and what hidden configuration does the design depend on?</summary>
 
 Orphaned entries pile up in Redis until their TTL expires or memory pressure evicts them. Steady-state overhead is bounded by write rate times TTL, which is small here but real on a 1 GB instance. The hidden dependency is `maxmemory-policy`, which must be `allkeys-lru`. With the default `noeviction`, a full instance stops accepting writes, turning a cache-space problem into a write-path outage. Nothing in the application code mentions it, so treat it like a database migration and watch `evicted_keys`. One further caution: `allkeys-lru` may also evict a version counter, which restarts its count and can make old entries reachable again, so if every cache entry carries a TTL, a `volatile-*` policy that spares the counters is worth considering.
 
@@ -460,35 +493,35 @@ Orphaned entries pile up in Redis until their TTL expires or memory pressure evi
 ### 🏎️ Tiers and Stale-While-Revalidate
 
 <details>
-<summary><strong>Q5 · Mid</strong> · Why have an in-process L1 in front of Redis, and how does it stay correct?</summary>
+<summary><strong>Q9 · Mid</strong> · Why have an in-process L1 in front of Redis, and how does it stay correct?</summary>
 
 L1 serves hot reads with zero network IO. It is keyed by the **base key**, not the composed key, because composing the key would need the version counters, which means a Redis round trip and defeats the tier. The cost is that L1 cannot self-invalidate when a counter changes. So every bump publishes on a pub/sub channel, and each replica wipes the matching L1 entries within milliseconds. The 5-minute L1 TTL is only the backstop for a lost message, so it is not the staleness guarantee.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Mid</strong> · A query takes over 100 seconds cold and the TTL is 24 hours. What does stale-while-revalidate fix?</summary>
+<summary><strong>Q10 · Mid</strong> · A query takes over 100 seconds cold and the TTL is 24 hours. What does stale-while-revalidate fix?</summary>
 
 With a plain TTL, once a day a user waits 100 seconds, and every request arriving meanwhile piles onto the same cold key. SWR separates **when a value stops being fresh** from **when it stops being available**. Logical expiry is embedded in the value, and the Redis TTL is logical plus a grace window. Inside the grace window, a stale read is served immediately while exactly one worker in the fleet recomputes it.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Why must a stale body served from L2 not be written into L1?</summary>
+<summary><strong>Q11 · Senior</strong> · Why must a stale body served from L2 not be written into L1?</summary>
 
 L1 has its own 5-minute TTL and no concept of logical expiry. Seeding it with a stale body would keep that body alive on this worker for five more minutes, even after the background refresh updated L2. The fast tier would become systematically the wrong one. So the stale body goes to the caller only. The next request on that worker misses L1, hits L2, and by then the refresh has usually landed.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · On a cold miss with many concurrent requests, how do you avoid a stampede, and what race exists in the waiting step?</summary>
+<summary><strong>Q12 · Senior</strong> · On a cold miss with many concurrent requests, how do you avoid a stampede, and what race exists in the waiting step?</summary>
 
 Two layers. An in-process single-flight lock collapses concurrent requests on one worker to a single candidate. A Redis `SETNX` lock then collapses the surviving candidates across the fleet to one winner, who computes, writes with compare-and-set, and publishes. Losers wait on pub/sub. The race: if a loser reads L2 and then subscribes, the winner may publish in between and the loser misses it and waits until timeout. **Subscribe first, then re-read.** Keep a periodic L2 re-poll as a safety net, since pub/sub has no delivery guarantee.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · The winner's origin query raises an error while many losers wait. What goes wrong without explicit handling, and what protects the origin afterwards?</summary>
+<summary><strong>Q13 · Staff</strong> · The winner's origin query raises an error while many losers wait. What goes wrong without explicit handling, and what protects the origin afterwards?</summary>
 
 If the winner does not publish on failure, every loser blocks for the full 600-second wait timeout, turning one failed query into a ten-minute fleet-wide latency event. The fix is publishing a status of `err` in a `finally` block, so losers fall through immediately. To avoid a retry storm, a failed refresh also sets a 60-second `swrbackoff` key, and stale reads skip refresh while it exists. Without it, a down origin gets a lock, call, failure, and release on every stale read.
 
@@ -497,28 +530,35 @@ If the winner does not publish on failure, every loser blocks for the full 600-s
 ### ✍️ Write Path and Correctness
 
 <details>
-<summary><strong>Q10 · Senior</strong> · In a write, do you bump the version counters before or after the database commit, and what if the bump fails?</summary>
+<summary><strong>Q14 · Senior</strong> · In a write, do you bump the version counters before or after the database commit, and what if the bump fails?</summary>
 
 Commit first, then bump. If the bump fails, the data is durable and the cache is stale, which is recoverable and bounded by the TTL. In the reverse order, a failed commit after a successful bump throws away a good cache for a write that never happened, which is pure loss. Failed bumps go on a bounded in-process retry queue with a background drainer. It is capped at 10,000 entries and drops the oldest, because an unbounded queue during a long Redis outage would leak memory in the process trying to degrade gracefully.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · Which multi-step Redis operations in this cache must be atomic, and what goes wrong if they are not?</summary>
+<summary><strong>Q15 · Senior</strong> · With plain cache-aside and delete-on-write, how can a stale value end up cached after the delete, and how does this design prevent it?</summary>
+
+A reader misses, reads the old row and starts computing. A writer commits and deletes the key. The reader then writes its old result back, so the cache holds stale data until the TTL, even though the delete happened. The slower the read, the wider the window, and here reads take over 100 seconds. This design closes it twice. The writer's `INCR` changes the key readers compose, so new readers never look at the old entry. And the compare-and-set write-back re-checks every version counter inside Redis and refuses the write if any changed while the query ran.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Staff</strong> · Which multi-step Redis operations in this cache must be atomic, and what goes wrong if they are not?</summary>
 
 Three, each run as one Lua script. **Fused `INCR` plus `PUBLISH`**: issued separately, a crash between them leaves L2 invalidated but sibling L1 caches never told. **Compare-and-set on write-back**: a recompute that took 100 seconds may have raced a writer, so the script re-checks all counters server-side and refuses to cache a result that is already stale under the new key. A rejection is normal, not an error. **Token-checked release**: a holder slower than its lock TTL could delete a lock another worker now owns, so release only deletes if the token matches.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Senior</strong> · Cache invalidation bugs are silent. How would you catch them before production?</summary>
+<summary><strong>Q17 · Senior</strong> · Cache invalidation bugs are silent. How would you catch them before production?</summary>
 
 Declare the dependency graph as data: which cached readers gate on which version-key families, and which writers bump them. Then test that the halves agree. Every reader dependency needs a writer, so there are no orphan readers that never invalidate. Every writer bump should feed a reader, otherwise it is drift. Entries must reference real attributes. A domain rule such as per-city score writes also bumping the global counter is asserted. This catches drift between declarations, not between declaration and reality, and it cannot see readers deliberately outside the registry.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · Which timing invariants must hold between the lock TTL, wait timeout, and SWR grace, and what breaks if they do not?</summary>
+<summary><strong>Q18 · Staff</strong> · Which timing invariants must hold between the lock TTL, wait timeout, and SWR grace, and what breaks if they do not?</summary>
 
 `wait_timeout ≤ lock_ttl`, because once the lock can expire there is no live winner to wait for. `lock_ttl` must comfortably exceed the slowest legitimate origin call, since an expiry mid-recompute lets a second worker start a second recompute and recreates the stampede at the worst moment. With `read_city` above 100 seconds, 600 gives about 6x headroom. And `swr_grace` must exceed the origin duration, otherwise stale serving ends before the refresh can finish.
 
@@ -527,18 +567,26 @@ Declare the dependency graph as data: which cached readers gate on which version
 ### ⚠️ Operations and Scaling
 
 <details>
-<summary><strong>Q14 · Staff</strong> · A cache warmer wraps each database query in <code>asyncio.wait_for</code>, logs success every run, yet the logs fill with leaked-connection errors. What is happening, and how do you fix it?</summary>
+<summary><strong>Q19 · Staff</strong> · A cache warmer wraps each database query in <code>asyncio.wait_for</code>, logs success every run, yet the logs fill with leaked-connection errors. What is happening, and how do you fix it?</summary>
 
 A cancellation spiral with four links. The pool was starved (15 connections against up to about 25 concurrent sessions). Timeouts used `asyncio.wait_for`, which cancels the coroutine. Cancelling mid-query orphans the asyncpg connection, which starves the pool further and causes more timeouts, a self-reinforcing spiral. And the runner swallowed the timeouts and reported success. The key fix is to push the timeout into the driver (`command_timeout` of 120 seconds), where it is an ordinary exception and the connection stays reusable. Also size the pool to the fan-out, use `return_exceptions=True`, and report a `degraded` state.
 
 </details>
 
 <details>
-<summary><strong>Q15 · Staff</strong> · Your Redis is hitting its limit and someone suggests moving to Redis Cluster. What is the risk for this design?</summary>
+<summary><strong>Q20 · Staff</strong> · Your Redis is hitting its limit and someone suggests moving to Redis Cluster. What is the risk for this design?</summary>
 
-`PUBLISH` on a cluster only reaches subscribers on nodes holding the channel's slot, unless you use sharded pub/sub. L1 invalidation would silently degrade on replicas that stopped receiving messages, falling back to the 5-minute TTL. So scaling Redis out changes correctness, not just capacity. Before doing it, plan for sharded pub/sub, and alert on `publish_loss_recovered` and `cold_miss_fallback`, which are early signals that pub/sub is dropping messages.
+The main risk is multi-key work, not pub/sub reach. The `MGET` of version counters, the fused bump script and the compare-and-set script each touch several keys, and a cluster runs a multi-key command or script only when every key hashes to the same slot. Making that hold needs **hash tags**, which can pull most keys into one slot and undo the point of sharding. Global `PUBLISH` still reaches every subscriber, because a cluster forwards each message to every node, so invalidation keeps working but every message crosses the whole cluster bus. Sharded pub/sub (`SPUBLISH`, Redis 7.0) keeps a channel's traffic inside the shard that owns its slot, and subscribers must then subscribe on that shard. So scaling Redis out is a correctness change here, not just a capacity one. Keep alerting on `publish_loss_recovered` and `cold_miss_fallback` through any move.
 
 </details>
+
+### 📖 Sources
+
+- Redis, [Key eviction](https://redis.io/docs/latest/develop/reference/eviction/) and the [reference redis.conf](https://raw.githubusercontent.com/redis/redis/unstable/redis.conf). The eviction policies, what `noeviction` does when memory is full, why `volatile-*` policies need keys with a TTL, the approximated LRU, and `noeviction` as the default.
+- Redis, [Redis Pub/sub](https://redis.io/docs/latest/develop/pubsub/) and [Redis cluster specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/). At-most-once delivery, global versus sharded pub/sub in a cluster, and why multi-key operations need every key in one hash slot.
+- Redis, [SET](https://redis.io/docs/latest/commands/set/), [INCR](https://redis.io/docs/latest/commands/incr/) and [Scripting with Lua](https://redis.io/docs/latest/develop/programmability/eval-intro/). `SET NX` locks with a token-checked release script, atomic counters, and why a Lua script runs atomically.
+- AWS, [Caching strategies for Memcached](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html). Lazy loading, its miss penalty and stale data, write-through, and adding a TTL.
+- IETF, [RFC 5861: HTTP Cache-Control Extensions for Stale Content](https://www.rfc-editor.org/rfc/rfc5861.html). The original definition of stale-while-revalidate.
 
 ## 📚 Related Concepts
 

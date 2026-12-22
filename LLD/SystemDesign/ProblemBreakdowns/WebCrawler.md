@@ -433,54 +433,84 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: The Building Blocks
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Crawling is a graph traversal. What are the nodes, the edges and the frontier, and why crawl breadth-first?</summary>
+
+Pages are the **nodes** and hyperlinks are the **edges**. The **frontier** is the set of URLs discovered but not yet fetched, starting with the seeds. Taking URLs from a FIFO queue gives **breadth-first** order: everything one link from the seeds, then everything two links away, and so on. That spreads the crawl across many sites before it goes deep into any one. Depth-first order would dive down one site's link chain, which is slow to cover the web and walks straight into crawler traps. Example: from a news homepage, breadth-first fetches all its section pages before any article three clicks deep.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What does a queue's visibility timeout do, and what goes wrong if you set it too short or too long?</summary>
+
+When a consumer receives an SQS message, the message stays in the queue but is hidden from other consumers for the **visibility timeout** (30 seconds by default, at most 12 hours). If the consumer deletes it in that window, it is gone for good. If not, it becomes visible again and another consumer gets it. **Too short**, and a slow fetch is still running when the URL reappears, so a second crawler fetches the same page and the site is hit twice. **Too long**, and a URL whose crawler died stays hidden for the whole timeout before anyone retries it. So set it a little above a normal fetch, and extend it with `ChangeMessageVisibility` for slow ones. Example: with a 30 second timeout, a page that takes 45 seconds to download is fetched by two crawlers.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is <code>robots.txt</code>, and what does a polite crawler do with it?</summary>
+
+`robots.txt` is a file at the root of a site that tells crawlers which paths they may fetch. It is standardized as the Robots Exclusion Protocol (RFC 9309). It holds groups of rules, each starting with a `User-agent` line, followed by `Allow` and `Disallow` paths. A polite crawler fetches it before anything else on a host, obeys the group that names its user agent (or the `*` group), and refreshes its cached copy at least daily. Example: `Disallow: /private/` means skip every URL under `/private/`. It is advisory, not access control: nothing stops a rude crawler, which is why sites also block by IP.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is a hash fingerprint, and why does a crawler store fingerprints instead of the URLs or pages themselves?</summary>
+
+A **fingerprint** is a short fixed-size hash, such as 64 bits, computed from a URL or a page's contents. Two identical inputs always get the same fingerprint, and different inputs almost never collide. Comparing and storing 8 bytes is far cheaper than storing whole URLs or pages, so a "have I seen this?" set stays small enough to search fast. The Mercator crawler kept a 64-bit checksum for each downloaded document and a fixed-size checksum for each URL. The limit: change one byte, such as a timestamp in a footer, and the fingerprint changes completely, so exact fingerprints catch only exact copies.
+
+</details>
+
 ### 🧭 Scope and Estimation
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What is the system interface and data flow of this crawler, and what is in scope?</summary>
+<summary><strong>Q5 · Mid</strong> · What is the system interface and data flow of this crawler, and what is in scope?</summary>
 
 The input is seed URLs and the output is extracted text, for example to train an LLM. The flow is: take a URL from the frontier, resolve its IP through DNS, fetch the HTML, extract text, store it, extract linked URLs and add them back to the frontier, then repeat. Out of scope are processing the text, non-text data, JavaScript-rendered pages and login-required pages. Note that you cannot reach literally every page on the web.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What are the core non-functional requirements, and what scale do you assume?</summary>
+<summary><strong>Q6 · Mid</strong> · What are the core non-functional requirements, and what scale do you assume?</summary>
 
-Fault tolerance (resume without losing progress), politeness (obey `robots.txt` and do not overload sites), efficiency (crawl in under 5 days) and scalability (10B pages). Assume 10B pages at about 2MB each as a worst-case planning figure for bandwidth. The HTML alone is typically much smaller, at about 30KB.
+Fault tolerance (resume without losing progress), politeness (obey `robots.txt` and do not overload sites), efficiency (crawl in under 5 days) and scalability (10B pages). Assume 10B pages at about 2MB each as a worst-case planning figure for bandwidth, since that is the whole page with its images and scripts. The HTML alone is far smaller: the HTTP Archive measured a median of about 18KB of HTML per page in 2024.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · Estimate how many machines you need to crawl 10B pages in under 5 days.</summary>
+<summary><strong>Q7 · Senior</strong> · Estimate how many machines you need to crawl 10B pages in under 5 days.</summary>
 
 A network-optimized instance with 200 Gbps moves about 200 / 8 / 2MB, or about 12,500 pages a second. Assume you use 30% of it, giving about 3,750 pages a second. 10B pages divided by 3,750 is about 2.67M seconds, or about 30.9 days on one machine. With 8 machines it is about 3.9 days. The numbers are rough assumptions, and real planning needs load testing.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · How can you do thousands of pages a second when each domain allows only about 1 request a second?</summary>
+<summary><strong>Q8 · Senior</strong> · How can you do thousands of pages a second when each domain allows only about 1 request a second?</summary>
 
 Throughput comes from breadth. You crawl millions of different domains in parallel, and each crawler keeps thousands of concurrent connections to different sites. Any single domain still sees at most about one request a second. Bandwidth, not per-domain speed, is the bottleneck.
 
 </details>
 
-### 🧱 Fault Tolerance
+### 🛡️ Fault Tolerance
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Why split the crawler into pipelined stages, and what state do you add?</summary>
+<summary><strong>Q9 · Senior</strong> · Why split the crawler into pipelined stages, and what state do you add?</summary>
 
 One service doing DNS, fetching, extraction and queueing is hard to make fault tolerant, since a failure can lose progress, and the stages scale differently. Split into a URL Fetcher that stores raw HTML in blob storage and a Text and URL Extraction stage. Each stage can be retried and scaled on its own. A Metadata DB (DynamoDB works) records the blob links for each URL. This also lets the ML team change text extraction later and rerun it on stored HTML.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Staff</strong> · A fetch fails. How do you retry, and why SQS rather than Kafka for the frontier?</summary>
+<summary><strong>Q10 · Staff</strong> · A fetch fails. How do you retry, and why SQS rather than Kafka for the frontier?</summary>
 
-An in-memory timer is lost if the crawler dies, and a few seconds is too short anyway, so use exponential backoff. Kafka has no built-in retries, so you would build a retry topic and store the next fetch time in messages, which is complex. With **SQS**, a message stays hidden for its visibility timeout, and you call `ChangeMessageVisibility` using `ApproximateReceiveCount` to grow the delay. After `maxReceiveCount` failures (5 retries here, treating the site as offline) it moves to a dead-letter queue.
+An in-memory timer is lost if the crawler dies, and a few seconds is too short anyway, so use exponential backoff. Kafka has no per-message delay, and only its newer share groups redeliver a single failed message, so for backoff you would build a retry topic and store the next fetch time in messages, which is complex. With **SQS**, a message stays hidden for its visibility timeout, and you call `ChangeMessageVisibility` using `ApproximateReceiveCount` to grow the delay. After `maxReceiveCount` failures (5 retries here, treating the site as offline) it moves to a dead-letter queue.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Mid</strong> · A crawler dies halfway through a URL. How is the URL not lost?</summary>
+<summary><strong>Q11 · Mid</strong> · A crawler dies halfway through a URL. How is the URL not lost?</summary>
 
 The URL stays in the queue until the HTML is confirmed stored in blob storage. With SQS the message is deleted only after success, so when the crawler fails, the visibility timeout expires and another crawler picks it up. With Kafka the offset is not advanced until the URL is processed. The same applies to the parsing workers.
 
@@ -489,14 +519,21 @@ The URL stays in the queue until the HTML is confirmed stored in blob storage. W
 ### 🤝 Politeness
 
 <details>
-<summary><strong>Q8 · Senior</strong> · How do you enforce <code>robots.txt</code> and crawl delay across many crawlers?</summary>
+<summary><strong>Q12 · Senior</strong> · How do you enforce <code>robots.txt</code> and crawl delay across many crawlers?</summary>
 
-Fetch and store each domain's `robots.txt` in the Metadata DB. When a URL is pulled, check `Disallow` and, if disallowed, ack the message and move on. For `Crawl-delay`, a Domain table holds the last crawl time, and if the delay has not passed, the crawler extends the message's visibility with `ChangeMessageVisibility`. Two crawlers could read a stale last-crawl time, so take an atomic per-domain lock first, for example Redis `SET` with `NX` and a TTL matching the delay. Note that `Crawl-delay` is non-standard and Googlebot ignores it, but honoring it is good etiquette.
+Fetch and store each domain's `robots.txt` in the Metadata DB. When a URL is pulled, check `Disallow` and, if disallowed, ack the message and move on. For `Crawl-delay`, a Domain table holds the last crawl time, and if the delay has not passed, the crawler extends the message's visibility with `ChangeMessageVisibility`. Two crawlers could read a stale last-crawl time, so take an atomic per-domain lock first, for example Redis `SET` with `NX` and a TTL matching the delay. Note that `Crawl-delay` is not part of the standard and Google's crawlers ignore it, but honoring it is good etiquette.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · How would you rate limit per domain across N crawlers, and what is the synchronization problem?</summary>
+<summary><strong>Q13 · Senior</strong> · Fetching <code>robots.txt</code> returns 404 on one site and 503 on another. What does the crawler do, and how long may it cache the rules?</summary>
+
+RFC 9309 treats them differently. A 4xx means the file is **unavailable**, and the crawler may fetch anything on the site. A 5xx or a network failure means it is **unreachable**, and the crawler must assume everything is disallowed, because the site may be overloaded or the rules may exist. If a site stays unreachable for a long time, such as 30 days, the crawler may then treat the file as unavailable or keep using a cached copy. A cached file should not be used for more than 24 hours unless the site is unreachable, so a one-time download is not enough for a 5-day crawl.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · How would you rate limit per domain across N crawlers, and what is the synchronization problem?</summary>
 
 Use a central store such as Redis to track requests per domain per second with a sliding window, with a limit of about one request a second. If the limit is hit, the crawler waits. The problem is synchronized behavior: crawlers that wait all retry when the window resets, and only one succeeds, repeatedly. Add **jitter**, a small random delay, so retries spread out. A design that avoids the shared counter is to partition the frontier by domain (for example a Kafka key on the host), so each domain belongs to one crawler that paces it locally. The cost is skew, since a few huge domains load their owners unevenly.
 
@@ -505,32 +542,47 @@ Use a central store such as Redis to track requests per domain per second with a
 ### 📈 Scale and Efficiency
 
 <details>
-<summary><strong>Q10 · Senior</strong> · Where could DNS become a bottleneck, and what do you do about it?</summary>
+<summary><strong>Q15 · Senior</strong> · Where could DNS become a bottleneck, and what do you do about it?</summary>
 
-At thousands of requests a second across millions of domains, each new domain needs several round trips through the DNS hierarchy, and third-party providers have rate limits. Cache lookups in the crawlers so all URLs on a domain reuse one lookup, and round-robin across multiple DNS providers to spread load and avoid rate limits. Paying to raise provider limits is also an option.
+At thousands of requests a second across millions of domains, each new domain needs several round trips through the DNS hierarchy, and third-party providers have rate limits. The Mercator crawler measured DNS lookups at 87% of each thread's elapsed time until it built its own resolver that ran lookups in parallel, which cut that to 25%. Cache lookups in the crawlers so all URLs on a domain reuse one lookup, and round-robin across multiple DNS providers to spread load and avoid rate limits. Paying to raise provider limits is also an option.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · How do you avoid crawling the same content twice?</summary>
+<summary><strong>Q16 · Senior</strong> · How do you avoid crawling the same content twice?</summary>
 
 Two layers. URL-level dedup checks the Metadata DB before enqueueing a URL. Content-level dedup hashes the page and checks an indexed hash column, which catches different URLs serving identical content such as `http://example.com` and `http://www.example.com`. A Bloom filter, for example Redis with RedisBloom, is an alternative with no false negatives but some false positives, meaning some pages are wrongly skipped. The indexed hash is simpler and more practical.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Mid</strong> · What is a crawler trap and how do you prevent it?</summary>
+<summary><strong>Q17 · Staff</strong> · Many pages differ only in an ad or a timestamp, so their exact hashes differ. How would you catch these near-duplicates?</summary>
+
+Use a **similarity-preserving fingerprint** such as **SimHash**. Each feature of the page (for example each word) is hashed, and the hashes vote on every bit of a 64-bit result, so similar pages get fingerprints that differ in only a few bits. Two pages are near-duplicates when their fingerprints differ in at most k bits. Google's crawler work found 64-bit fingerprints with k = 3 reasonable for 8 billion pages. The hard part is the lookup: finding every stored fingerprint within 3 bits of a new one. Keep a few copies of the table, each sorted on a different slice of the bits, and do exact lookups on those slices.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Mid</strong> · What is a crawler trap and how do you prevent it?</summary>
 
 A trap is a set of pages that keeps a crawler on a site indefinitely, for example a page that links to itself or generates endless links. The fix is a maximum link depth, counting link hops from a seed (seed is depth 0). Store a `depth` field in the URL table, increment it for extracted links and skip URLs past the limit.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · How would you size parser workers, and extend the design for re-crawls and priorities?</summary>
+<summary><strong>Q19 · Staff</strong> · How would you size parser workers, and extend the design for re-crawls and priorities?</summary>
 
 Parsers download HTML from blob storage, extract text and store it back. Rather than estimating, autoscale them on the depth of the Further Processing Queue. For continual updates, add a **URL Scheduler** to decide when to recrawl. For priority crawling, use multiple SQS queues with crawlers polling high priority first. Kafka has no native priority consumption, so use separate topics per priority.
 
 </details>
+
+### 📖 Sources
+
+- Allan Heydon and Marc Najork, [Mercator: A Scalable, Extensible Web Crawler](https://webpages.charlotte.edu/sakella/courses/cloud09/papers/Mercator.pdf). The FIFO frontier with one subqueue per host, the URL-seen and content-seen tests built on fixed-size fingerprints, robots rule caching, and the DNS measurements.
+- IETF, [RFC 9309: Robots Exclusion Protocol](https://www.rfc-editor.org/rfc/rfc9309.html), and Google Search Central, [How Google interprets the robots.txt specification](https://developers.google.com/search/docs/crawling-indexing/robots/robots_txt). Groups and rules, 4xx versus 5xx handling, the 24-hour cache limit, and that `crawl-delay` is not supported by Google.
+- AWS, [Amazon SQS visibility timeout](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html). The 30-second default, the 12-hour maximum and `ChangeMessageVisibility`.
+- Gurmeet Singh Manku, Arvind Jain and Anish Das Sarma (Google), [Detecting Near-Duplicates for Web Crawling](https://static.googleusercontent.com/media/research.google.com/en//pubs/archive/33026.pdf). SimHash, 64-bit fingerprints with k = 3 for 8B pages, and the permuted-table lookup.
+- HTTP Archive, [Web Almanac 2024: Page Weight](https://almanac.httparchive.org/en/2024/page-weight). Median page weight of about 2.3 to 2.7 MB and median HTML of about 18 KB.
 
 ## 📚 Related Concepts
 

@@ -180,47 +180,81 @@ That assembly was fairly novel in 2017. Today, few teams of scale would start wi
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🔥 The Outage
+### 🧱 Fundamentals: Queues, Memory and Logs
 
 <details>
-<summary><strong>Q1 · Mid</strong> · Walk through why Slack's Redis job queue locked up when the database slowed down.</summary>
+<summary><strong>Q1 · Mid</strong> · What happens when Redis reaches its <code>maxmemory</code> limit?</summary>
 
-Slower database work made jobs run slower, so they accumulated in Redis until it hit its configured maximum memory. Enqueues started failing, and with them every feature that depended on the queue. Dequeuing then failed too, because pulling a job moves it onto an in-flight list and that move needs free memory a full Redis does not have. So the queue stayed stuck even after the database recovered, and needed manual intervention.
+It depends on the **eviction policy**. A cache usually picks a policy that evicts keys, such as least recently used. A queue must not drop jobs, so it should run with **noeviction**: Redis evicts nothing and returns an error for any command that would store new data, while reads still work. So a full queue stops accepting work. Persistence (RDB snapshots or the append-only file) does not change this, because it writes a copy of the in-memory dataset to disk. The whole dataset still has to fit in RAM.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What was the underlying structural flaw, and how would you describe it in one sentence?</summary>
+<summary><strong>Q2 · Mid</strong> · How does a Redis job queue avoid losing a job when a worker crashes mid-task?</summary>
+
+It uses the **reliable queue** pattern. A plain pop removes the job, so a worker that crashes before finishing loses it. Instead the worker atomically moves the job from the pending list onto a **processing (in-flight) list** with `RPOPLPUSH` or its successor `LMOVE`. When the job finishes, the worker removes it from the processing list with `LREM`. A separate monitor re-queues jobs that sit in the processing list too long. Slack's workers also moved each job onto an in-flight list, which is why a dequeue was itself a write that needed free memory.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is Kafka, and why can a backlog in Kafka not exhaust memory the way a Redis backlog can?</summary>
+
+Kafka is a distributed **append-only log** split into partitions. Producers append records to the end of a partition. Consumers read in order and track their position as an **offset**. The log lives on disk and is trimmed by a **retention** limit (two days at Slack), not by RAM. So a burst of enqueues just makes the log longer, and consumers catch up later. The trade-off is that an offset is one number per partition, not a state per job, so acknowledgments, retries and dedup for single jobs must be built elsewhere.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What do at-most-once, at-least-once and exactly-once delivery mean, and what decides which one a consumer gets?</summary>
+
+- **At-most-once:** a message is never redelivered, so a crash can lose it.
+- **At-least-once:** a message is never lost, but a crash can deliver it twice.
+- **Exactly-once:** each message takes effect once. In practice that means at-least-once plus deduplication or idempotent writes.
+
+For a consumer, the order of "do the work" and "record progress" decides it. Committing the offset before the work gives at-most-once. Committing after gives at-least-once. JQRelay commits only after the Redis write succeeds, so its hop is at-least-once.
+
+</details>
+
+### 🔥 The Outage
+
+<details>
+<summary><strong>Q5 · Mid</strong> · Walk through why Slack's Redis job queue locked up when the database slowed down.</summary>
+
+Slower database work made jobs run slower, so they accumulated in Redis until it hit its configured maximum memory. Enqueues started failing, and with them every feature that depended on the queue. Dequeuing then failed too, because pulling a job moves it onto an in-flight list and that move needs free memory a full Redis does not have. So the queue stayed stuck even after the database recovered, and needed extensive manual intervention.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · What was the underlying structural flaw, and how would you describe it in one sentence?</summary>
 
 The **burst buffer** and the **dispatch workspace** shared one bounded pool of RAM. The backlog, the dedup index, and the in-flight bookkeeping all competed for the same memory with no durable backstop. Overload therefore ended in lockup rather than lag, because draining needed the very resource the backlog had consumed.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · Workers cannot keep up with a Redis-backed queue. Why might adding more workers make things worse?</summary>
+<summary><strong>Q7 · Senior</strong> · Workers cannot keep up with a Redis-backed queue. Why might adding more workers make things worse?</summary>
 
-Workers poll Redis, so each added worker adds polling load to a Redis that is already overloaded, and execution capacity cannot scale independently of the queue. Every client also connected to every Redis instance, a complete bipartite graph of connections. If dequeue cost grows with queue length, as Slack saw (likely a scan such as `LREM` per dequeue, though the post does not say), draining is slowest exactly when the backlog is largest. The fix is to protect Redis: pace what enters it, as JQRelay does, and cut connection fan-out through a gateway, as Kafkagate did for enqueues.
+Workers poll Redis, so each added worker adds polling load to a Redis that is already overloaded, and execution capacity cannot scale independently of the queue. Every client also connected to every Redis instance, a complete bipartite graph of connections. Slack also found that dequeuing cost grew with queue length, so draining is slowest exactly when the backlog is largest. The post does not name the cause, but a scan such as `LREM` on each dequeue would produce it. The fix is to protect Redis: pace what enters it, as JQRelay does, and cut connection fan-out through a gateway, as Kafkagate did for enqueues.
 
 </details>
 
 ### 🧭 Design Alternatives
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Why put Kafka in front of Redis instead of replacing Redis with Kafka?</summary>
+<summary><strong>Q8 · Senior</strong> · Why put Kafka in front of Redis instead of replacing Redis with Kafka?</summary>
 
-Kafka is a disk-backed log bounded by retention, not RAM, but an offset is a position in a partition, not per-job state. Per-job acknowledgment, retries, dedup, and in-flight tracking would have to be rebuilt on top. Slack already had those semantics in Redis, with years of application code depending on them, so a Kafka-only design would turn a narrow availability fix into a rewrite. Slack made the "minimum viable change" instead, keeping Redis for the short dispatch window.
-
-</details>
-
-<details>
-<summary><strong>Q5 · Senior</strong> · Why would turning on Redis persistence, or switching to RabbitMQ, SQS, or beanstalkd, not have been the answer?</summary>
-
-Redis persistence does not help because the dataset must still fit in RAM, and the outage was a capacity problem, not a durability one. RabbitMQ, SQS, and beanstalkd all persist to disk, but each has its own delivery semantics, so adopting one meant the same rewrite against a different API. Keeping Redis alone was the design that had just failed.
+Kafka is a disk-backed log bounded by retention, not RAM, but an offset is a position in a partition, not per-job state. Per-job acknowledgment, retries, dedup, and in-flight tracking would have to be rebuilt on top. Slack found that replacing Redis outright would need significant changes to the application logic for scheduling, executing and de-duping jobs. So it made the "minimum viable change" instead: Kafka absorbs the backlog, Redis keeps the short dispatch window, and the enqueue and dequeue interfaces stay the same.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Staff</strong> · How would you decide today whether to build this Kafka-plus-relay assembly or use a managed alternative?</summary>
+<summary><strong>Q9 · Senior</strong> · Why would turning on Redis persistence, or switching to RabbitMQ, SQS, or beanstalkd, not have been the answer?</summary>
+
+This is design reasoning, because Slack's post only weighs Kafka. Redis persistence does not help because the dataset must still fit in RAM, and the outage was a capacity problem, not a durability one. RabbitMQ, SQS, and beanstalkd can all keep jobs on disk, but each has its own delivery semantics, so adopting one meant the same rewrite of scheduling, dedup and retries against a different API. Keeping Redis alone was the design that had just failed.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · How would you decide today whether to build this Kafka-plus-relay assembly or use a managed alternative?</summary>
 
 The lesson is that the pattern outlived the architecture: keep the backlog where it cannot run out of memory and let the fast layer hold only what is in flight. Modern tools absorb that separation. Kafka with consumer groups can run job systems directly, and SQS bundles durable buffering with acknowledgment, retries, and dead-letter handling, though scheduling, priority, and dedup may still live elsewhere. Durable-execution engines like Temporal persist every step of a job. Build a bridge only if existing semantics make a rewrite too costly, as at Slack.
 
@@ -229,32 +263,53 @@ The lesson is that the pattern outlived the architecture: keep the backlog where
 ### 🔁 Delivery and Correctness
 
 <details>
-<summary><strong>Q7 · Mid</strong> · Sketch the smallest change that puts a durable buffer in front of an existing Redis job queue without touching producers or workers.</summary>
+<summary><strong>Q11 · Mid</strong> · Sketch the smallest change that puts a durable buffer in front of an existing Redis job queue without touching producers or workers.</summary>
 
-Add two stateless services. An enqueue gateway (Slack's **Kafkagate**) takes the web app's HTTP POST, writes the job synchronously to Kafka, and returns a positive ack or an error. A relay (Slack's **JQRelay**) consumes one Kafka topic and writes jobs into the matching Redis cluster at a rate operators control through Consul. The backlog now grows on disk in Kafka, Redis holds only the short dispatch window, and the enqueue interface and the worker side do not change.
+Add two stateless services. An enqueue gateway (Slack's **Kafkagate**) takes the web app's HTTP POST, writes the job synchronously to Kafka, and returns a positive ack or an error. A relay (Slack's **JQRelay**) consumes one Kafka topic and writes jobs into the matching Redis cluster at a rate operators control through Consul. The backlog now grows on disk in Kafka, Redis holds only the short dispatch window, and the enqueue interface and the worker side do not change. During a buildup, operators turn the relay's rate down to match workers, or pause it.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · Kafkagate waits only for the partition leader's ack. What is the trade-off, and what does the relay's offset handling guarantee?</summary>
+<summary><strong>Q12 · Senior</strong> · Kafkagate waits only for the partition leader's ack. What is the trade-off, and what does the relay's offset handling guarantee?</summary>
 
 Leader-only acknowledgment gives the lowest latency but can lose a job if a broker dies before replicating it, and the unclean leader election Slack enabled adds a similar risk. Slack judged that acceptable for most jobs, so the pipeline is not loss-free end to end. On the drain side, JQRelay commits a partition offset only after the Redis write succeeds, so the Kafka-to-Redis hop is **at-least-once**: the relay never drops a job, but a crash between write and commit replays it. Erroring jobs are re-enqueued to Kafka, and a Redis outage just means retries while the log absorbs new work. Handlers therefore need to tolerate duplicates.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · How do you make sure only one relay drains each Kafka topic, and what happens if that guarantee slips?</summary>
+<summary><strong>Q13 · Senior</strong> · Some jobs, such as billing, must never be lost. What would you change in Slack's Kafka setup for them?</summary>
+
+Make the write wait for replication and stop Kafka from electing a stale leader:
+
+- Produce with `acks=all`, so the leader acknowledges only once the in-sync replicas have the record.
+- Set `min.insync.replicas` (for example 2 with replication factor 3), so a write fails instead of landing on a single replica.
+- Disable unclean leader election, so a replica that missed writes cannot become leader. The partition stays unavailable instead.
+
+The cost is higher enqueue latency and less availability during broker failures. Slack's post says it was considering an option in Kafkagate for critical jobs to wait for stronger guarantees.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · How do you make sure only one relay drains each Kafka topic, and what happens if that guarantee slips?</summary>
 
 Each instance must win a **Consul distributed lock** for a topic before relaying all of its partitions, and if it ever loses the lock it releases everything and restarts so another instance, including auto-scaling replacements, can take over. That gives one relay per topic with failover. The post does not cover the edge case where a relay stalls (a long pause or network blip) and does not notice its lock expired, so two relays briefly overlap. The damage is duplicate jobs in Redis, which at-least-once handlers must tolerate anyway. A fencing token checked on each write would be the stricter fix.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · How would you migrate a live, business-critical job queue onto a new path without user impact?</summary>
+<summary><strong>Q15 · Staff</strong> · How would you migrate a live, business-critical job queue onto a new path without user impact?</summary>
 
-Slack used double writes to both the old and new paths, with JQRelay in shadow mode reading from Kafka and dropping jobs, so real traffic exercised every new component with no user impact. It counted jobs at each hop and ran heartbeat canaries, one per partition per minute across all 1,600 partitions (50 topics of 32). It served Slack internally for a few weeks, then rolled out per job type. Expect surprises at runtime boundaries. Slack's was JSON encoding: Go escapes `<`, `>`, and `&` while PHP escapes `/`, so the same data produced different bytes in each runtime.
+Slack first load-tested Kafka at expected production rates and drilled failures: killing one broker, two brokers in one zone, and all three brokers of a partition to force an unclean leader election, plus a full cluster restart. Then it double-wrote to both paths, with JQRelay in shadow mode reading from Kafka and dropping jobs, so real traffic exercised every new component with no user impact. It counted jobs at each hop and ran heartbeat canaries, one per partition per minute across all 1,600 partitions (50 topics of 32). It served Slack internally for a few weeks, then rolled out per job type. Expect surprises at runtime boundaries: Go escapes `<`, `>`, and `&` while PHP escapes `/`, so the same job produced different JSON bytes in each runtime.
 
 </details>
+
+### 📖 Sources
+
+- Slack Engineering, [Scaling Slack's Job Queue](https://slack.engineering/scaling-slacks-job-queue/). The primary source: the outage, the architectural problems, Kafkagate and JQRelay, the Kafka cluster settings, failure testing and the rollout.
+- Redis, [Key eviction](https://redis.io/docs/latest/develop/reference/eviction/). The `maxmemory` limit and the `noeviction` policy that rejects writes when memory is full.
+- Redis, [LMOVE](https://redis.io/docs/latest/commands/lmove/). The reliable queue pattern: move a job to a processing list, remove it with `LREM` when done, re-queue it if it stays too long.
+- Redis, [Persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/). RDB snapshots and the append-only file, which copy the in-memory dataset to disk rather than move it out of RAM.
+- Apache Kafka, [Design](https://kafka.apache.org/44/design/design/). The log, offsets, delivery semantics, `acks` and `min.insync.replicas`, and the availability versus durability choice behind unclean leader election.
 
 ## 📚 Related Concepts
 

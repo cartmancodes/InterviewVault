@@ -573,68 +573,82 @@ But be careful. You don't want to jump to ZooKeeper in your next system design i
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧱 The Model and the Problem It Solves
+### 🧱 Fundamentals
 
 <details>
-<summary><strong>Q1 · Mid</strong> · Servers in a chat app need to know which server each user is connected to. Why not just use a database, a cache or broadcasts?</summary>
+<summary><strong>Q1 · Mid</strong> · What is ZooKeeper, and what problem does it exist to solve?</summary>
+
+ZooKeeper is a **coordination service**: a small, replicated tree of data nodes that every server in a cluster sees in the same order. It exists so each distributed system doesn't have to build its own consensus for shared facts such as who is alive, who the leader is and what the current config is. It gives you a few primitives (nodes, sessions, watches) and you build recipes on top. For example, HBase and older Kafka versions used it to register live servers and elect one coordinator. It is not a general database: data is small and writes are comparatively slow.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Servers in a chat app need to know which server each user is connected to. Why not just use a database, a cache or broadcasts?</summary>
 
 Each one fails in a specific way. A database is a **single point of failure** and adds a lookup to every message, and it gets hammered at scale. Caches go stale, so a user who reconnects to another server loses messages. Broadcasting changes means every server connects to every other server, which is n squared connections. Heartbeats fall to network partitions, where some servers see a node as alive and others as dead. ZooKeeper provides one consistent source of truth plus notifications and automatic failure detection.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What are the three kinds of ZNodes and when do you use each?</summary>
+<summary><strong>Q3 · Mid</strong> · What are the three kinds of ZNodes and when do you use each?</summary>
 
 **Persistent** nodes stay until explicitly deleted and suit configuration such as a maximum message size. **Ephemeral** nodes are deleted when the creating session ends, which suits tracking live servers and online users. **Sequential** nodes get an increasing counter appended to their name, which is the basis of ordering, leader election and distributed locks. Every kind holds small coordination data (under 1 MB per node), never bulk data such as images or documents.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · The chat app has millions of users online. Do you create one ZNode per user?</summary>
+<summary><strong>Q4 · Mid</strong> · What does a watch give you, and what are its limits?</summary>
 
-No. Millions of ZNodes would be a poor fit, because ZooKeeper holds its data in memory and is meant for small coordination data. Instead, only the **servers** register ephemeral nodes, and users are mapped to servers with **consistent hashing** on user ID. ZooKeeper then tracks just the servers while still giving fast failure detection through their ephemeral nodes.
+A **watch** pushes a notification when a ZNode changes, so servers don't poll and don't need server-to-server broadcasts. Servers keep a local cache and refresh it when notified, so a routing lookup doesn't touch ZooKeeper. Two limits matter. A standard watch is a **one-time trigger**: after it fires you must read again and set a new watch, and changes in between arrive as a single later read, not as separate events. And the kind matters: `getData` and `exists` set data watches, while `getChildren` fires only when children are added or removed, not when a child's data changes.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Mid</strong> · What do watches give you, and why do servers keep a local cache of ZooKeeper state?</summary>
+<summary><strong>Q5 · Mid</strong> · Why do ZooKeeper ensembles have 3, 5 or 7 servers, and how many failures can each tolerate?</summary>
 
-A **watch** pushes a notification when a ZNode changes, so servers don't poll and don't need server-to-server broadcasts. Servers keep a local cache and update it when notified, so a routing lookup doesn't touch ZooKeeper. Without that, thousands of messages per second would each query ZooKeeper and make it a bottleneck. That is why ZooKeeper is a **coordination service**, designed to notify about changes rather than serve high-volume reads.
+The ensemble needs a **majority (quorum)** to keep working, so an ensemble of 2f+1 servers tolerates f failures: 3 servers tolerate 1, 5 tolerate 2 and 7 tolerate 3. An even size buys nothing, since 4 servers still need 3 for a majority and so tolerate only 1 failure, the same as 3. Running a single server would be a single point of failure. More voting servers add fault tolerance but make each write wait for a larger quorum.
 
 </details>
 
 ### ⚖️ Consensus, Consistency and Failures
 
 <details>
-<summary><strong>Q5 · Mid</strong> · Why do ZooKeeper ensembles have 3, 5 or 7 servers, and how many failures can each tolerate?</summary>
-
-The ensemble needs a **majority (quorum)** to keep working, so an ensemble of 2f+1 servers tolerates f failures: 3 servers tolerate 1, 5 tolerate 2 and 7 tolerate 3. An even size buys nothing, since 4 servers still need 3 for a majority and so tolerate only 1 failure, the same as 3. Running a single server would be a single point of failure. More servers add fault tolerance but make each write wait for a larger quorum.
-
-</details>
-
-<details>
 <summary><strong>Q6 · Senior</strong> · Walk me through what happens on a write and a read, and where stale data can come from.</summary>
 
-All writes go to the **leader**, which broadcasts the change to followers using **ZAB**. A write succeeds only when a majority has persisted it to its transaction log, which gives total ordering, atomicity and durability but makes writes more expensive. Any server can answer reads from its in-memory copy, which is fast, but a follower that hasn't caught up can return stale data. For the strongest consistency, a client calls `sync` before reading.
+All writes go to the **leader**, which stamps each one with a **zxid** (a total order) and broadcasts it to followers using **ZAB**. A write succeeds only when a majority has persisted it to its transaction log, which gives ordering, atomicity and durability but makes writes more expensive. Any server can answer reads from its in-memory copy, which is fast, but a follower that hasn't caught up can return stale data. For the strongest consistency, a client calls `sync` before reading.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · The network partitions the ensemble. What happens to writes, and why is that desirable?</summary>
+<summary><strong>Q7 · Staff</strong> · Is ZooKeeper linearizable? State exactly what it guarantees.</summary>
+
+Writes are, reads are not by default. The ZooKeeper paper gives two guarantees: **linearizable writes** (all updates are applied in one order that respects real time) and **FIFO client order** (each client's requests run in the order it sent them). Reads are served locally by whichever server the client is on, so two clients can see different values at the same moment. A client never goes back in time, even after failing over to another server. If client A writes and then tells client B to read, B must call `sync` first to be sure it sees A's write.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · The network partitions the ensemble. What happens to writes, and why is that desirable?</summary>
 
 If no group has a majority, ZooKeeper does not process writes until the partition heals. That prevents **split-brain**, where different parts of the system accept conflicting updates and disagree about the state. In CAP terms, it chooses consistency over availability. The side with a quorum can continue, so a 5-server ensemble split 3 and 2 keeps working on the 3-server side, while servers on the 2-server side stop serving their clients (unless read-only mode is enabled), and those clients reconnect to the majority side.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Staff</strong> · How would you set the session timeout, and what happens when a session expires?</summary>
+<summary><strong>Q9 · Staff</strong> · How would you set the session timeout, and what happens when a session expires?</summary>
 
 A session stays alive through client heartbeats. The client requests a timeout and the server clamps it between 2 and 20 tick times by default (4 to 40 seconds with the default 2-second tick), so you pick a value in that band for your failure-detection needs. Too short, and brief network issues expire sessions and cause needless failovers. Too long, and real failures are detected slowly, so a crashed server's users stay marked online until its ephemeral nodes expire. When a session expires, all its ephemeral nodes are deleted and its watches are removed. A client that reconnects to another server before the timeout keeps its session.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · Why is ZooKeeper not a good fit for high write throughput or large data, and what operational pitfalls come with it?</summary>
+<summary><strong>Q10 · Senior</strong> · Thousands of clients read from ZooKeeper and you want more read capacity. Why not add more voting servers, and what do you add instead?</summary>
+
+Every write needs agreement from a majority of voters, so each voter you add makes writes slower. Add **observers** instead. An observer holds a full copy and serves reads locally, and it forwards writes to the leader like a follower, but it doesn't vote. You can add many observers without slowing writes, and losing one doesn't affect availability. They also suit a remote data center, where a voting member would put a slow link on every write's path.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · Why is ZooKeeper not a good fit for high write throughput or large data, and what operational pitfalls come with it?</summary>
 
 Writes funnel through the leader and need a quorum to persist them, and the transaction log must be synced to media before a response is returned, so a dedicated log device matters for steady performance. Data lives in memory, so keep ZNodes under 1 MB and the dataset within RAM. Operations are ordered, so swapping delays every queued request, which makes heap sizing important. It is designed for read-dominant workloads of roughly 10 reads per write. It is simple to use but complex to operate.
 
@@ -643,32 +657,93 @@ Writes funnel through the leader and need a quorum to persist them, and the tran
 ### 🧭 Patterns and Choosing ZooKeeper
 
 <details>
-<summary><strong>Q10 · Senior</strong> · Walk me through leader election with ZooKeeper. Why does each contender watch only the next-lower node?</summary>
+<summary><strong>Q12 · Senior</strong> · The chat app has millions of users online. Do you create one ZNode per user?</summary>
 
-Each server creates a **sequential ephemeral** node under an election path, and the lowest sequence number is the leader. Every other server watches only the node just below its own. If the leader's session ends, its node disappears and exactly one server is notified and becomes leader. Watching only the predecessor means a failure triggers one notification instead of waking every contender at once.
-
-</details>
-
-<details>
-<summary><strong>Q11 · Senior</strong> · When would you pick ZooKeeper locks over Redis locks?</summary>
-
-ZooKeeper locks use sequential ephemeral nodes: create one, the lowest holds the lock, and each client watches its predecessor, so a crashed holder's node disappears automatically. Choose them when correctness beats performance, such as financial operations, for long-lived locks (hours) where ephemeral-node failure detection is more robust than Redis timeouts and heartbeats, and for hierarchical locks. Avoid them for high-frequency locking (hundreds per second), where Redis locks or database transactions fit better.
+No. Millions of ZNodes would be a poor fit, because ZooKeeper holds its data in memory and is meant for small coordination data. Instead, only the **servers** register ephemeral nodes, and users are mapped to servers with **consistent hashing** on user ID. ZooKeeper then tracks just the servers while still giving fast failure detection through their ephemeral nodes.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · Many clients all watch the same ZNode, for example millions of users coming online at once. What breaks?</summary>
+<summary><strong>Q13 · Senior</strong> · Walk me through leader election with ZooKeeper. Why does each contender watch only the next-lower node?</summary>
+
+Each server creates a **sequential ephemeral** node under an election path, and the lowest sequence number is the leader. Every other server watches only the node just below its own. If the leader's session ends, its node disappears and exactly one server is notified and becomes leader. Watching only the predecessor avoids the **herd effect**, where one deletion wakes every contender at once.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Senior</strong> · When would you pick ZooKeeper locks over Redis locks?</summary>
+
+ZooKeeper locks use sequential ephemeral nodes: create one, the lowest holds the lock, and each client watches its predecessor, so a crashed holder's node disappears automatically. Choose them when correctness beats performance, such as financial operations, for long-lived locks (hours) where ephemeral-node failure detection is more robust than Redis timeouts and heartbeats, and for hierarchical locks. Avoid them for high-frequency locking (hundreds per second), where Redis locks or database transactions fit better. Either way, the follow-up is fencing.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Staff</strong> · A lock holder pauses for a long garbage collection, its session expires and another client takes the lock. Is your ZooKeeper lock still safe?</summary>
+
+No. When the first client wakes up it may still believe it holds the lock and write to the shared resource, so two holders act at once. ZooKeeper deletes the ephemeral node, but it can't stop a paused process. The fix is a **fencing token**: pass a number that grows with each lock grant, such as the lock node's zxid or version, with every write, and have the storage layer reject a token older than the last one it saw. ZooKeeper gives you that number, while a plain Redis lock does not.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Staff</strong> · Many clients all watch the same ZNode, for example millions of users coming online at once. What breaks?</summary>
 
 This is **hot spotting**: notifications for a popular node overwhelm the servers, and the node becomes a bottleneck. The remedies are design choices: avoid a ZNode per user, use patterns where each client watches a different node (like the predecessor in elections and locks), and keep local caches updated by watches instead of reading ZooKeeper per request. Writes are also expensive because they pass through the leader and quorum, so avoid putting high-churn data in ZooKeeper.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · The interviewer asks whether to use ZooKeeper for coordination in your design. How do you answer?</summary>
+<summary><strong>Q17 · Staff</strong> · The interviewer asks whether to use ZooKeeper for coordination in your design. How do you answer?</summary>
 
-Rarely first, since it is old (2008) and many systems now ship their own consensus: Kafka moved to **KRaft**, and **etcd**, Consul and cloud-native services cover configuration and service discovery. Use it in deep infrastructure designs such as a distributed message queue or task scheduler, where it holds broker registration, topic metadata, partition leader election, group membership and failure detection. Also consider it for durable, hierarchical locks. For ordinary service discovery or config, prefer etcd, Consul, Kubernetes services or the cloud provider's managed option, with less operational burden.
+Rarely first, since it is old (2008) and many systems now ship their own consensus: Kafka moved to **KRaft**, and **etcd**, Consul and cloud-native services cover configuration and service discovery. Use it in deep infrastructure designs such as a distributed message queue or task scheduler, where it holds broker registration, topic metadata, controller election, group membership and failure detection. Also consider it for durable, hierarchical locks. For ordinary service discovery or config, prefer etcd, Consul, Kubernetes services or the cloud provider's managed option, with less operational burden.
 
 </details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is a common shortcut about ZooKeeper, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "When the ZooKeeper leader fails, the follower with the highest server ID takes over."</summary>
+
+The new leader must have seen the **highest zxid**, the most up-to-date transaction history. Server ID only breaks ties between servers with equally recent histories. Electing a server that lacked committed writes would lose them.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "ZooKeeper is strongly consistent, so every read returns the latest write."</summary>
+
+Writes are linearizable, but reads are served locally by the server a client is connected to, which may lag the leader. The docs warn that two clients can see different values at the same time. Call `sync` before a read that must see the latest write.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "Set a watch once and you're told about every change to that node."</summary>
+
+A standard watch is a one-time trigger. It fires once, and you must read again to set a new one, so several quick changes reach you as one notification and one fresh read. Newer versions add opt-in persistent watches through `addWatch`.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "A <code>getChildren</code> watch on <code>/chat-app/users</code> tells you when any user's data changes."</summary>
+
+A child watch fires only when a child is created or deleted. Changing a child's data with `setData` fires data watches on that child, which you set with `getData` or `exists` on the child itself.
+
+</details>
+
+<details>
+<summary><strong>M5</strong> · "Kafka used ZooKeeper sequential nodes to elect the leader of every partition."</summary>
+
+Kafka used ZooKeeper to store metadata and to elect one broker as the **controller**. The controller then chose partition leaders and pushed those decisions to the other brokers. KRaft has since replaced ZooKeeper with a Raft quorum of controllers.
+
+</details>
+
+### 📖 Sources
+
+- Hunt, Konar, Junqueira and Reed, [ZooKeeper: Wait-free coordination for Internet-scale systems](https://www.usenix.org/legacy/event/usenix10/tech/full_papers/Hunt.pdf). Covers linearizable writes, FIFO client order, `sync`, and the lock recipe that avoids the herd effect.
+- Apache ZooKeeper, [Programmer's Guide](https://zookeeper.apache.org/doc/r3.9.4/zookeeperProgrammers.html). Covers one-time watches, data vs child watches, persistent watches, session timeout limits and the missing cross-client consistency guarantee.
+- Apache ZooKeeper, [Internals](https://zookeeper.apache.org/doc/r3.9.4/zookeeperInternals.html) and [Observers](https://zookeeper.apache.org/doc/r3.9.4/zookeeperObservers.html). Covers zxids, quorums of n/2+1, why the new leader must have the highest zxid, and non-voting observers.
+- Martin Kleppmann, [How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html). Covers process pauses and using the zxid or znode version as a fencing token.
+- Apache Kafka, [KIP-500: Replace ZooKeeper with a Self-Managed Metadata Quorum](https://cwiki.apache.org/confluence/display/KAFKA/KIP-500%3A+Replace+ZooKeeper+with+a+Self-Managed+Metadata+Quorum). Covers how Kafka used ZooKeeper to elect its controller, the problems with one-shot watches, and the Raft controller quorum.
 
 ## 📚 Related Concepts
 

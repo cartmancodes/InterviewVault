@@ -592,31 +592,61 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: The Building Blocks
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is a geospatial index, and why is a plain index on latitude not enough to find people nearby?</summary>
+
+A **geospatial index** groups points by area, so "everyone within 10 km" reads a few nearby cells instead of the whole table. A B-tree on latitude narrows the search to one band of latitude, but that band circles the planet, and the longitude condition is then checked row by row. A **geohash** fixes this by interleaving the bits of latitude and longitude into one sortable key, so a range of that key is a box on the map. Redis geo sets work this way: each point is a 52-bit interleaved score, and a radius search reads the point's cell plus its 8 neighbors, then drops points outside the circle. Example: a user with a 10 km limit reads a handful of cells, not every user between two latitudes.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is a check-then-act race, and what does it mean for an operation to be atomic?</summary>
+
+A **check-then-act race** happens when two requests each read some state, decide on what they read, then write, and neither sees the other's write. An **atomic** operation runs as one indivisible step, so nothing can slip in between its read and its write. A database transaction, a conditional write (compare-and-set) or a Redis Lua script, which blocks all other commands while it runs, each give you that. Example: two buyers both read "1 seat left", both book it, and the seat is sold twice. A single conditional write, "book it only if it is still free", lets exactly one of them win.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is a Bloom filter, and why is "no false negatives" the property that matters for hiding swiped profiles?</summary>
+
+A **Bloom filter** is a bit array plus several hash functions. Adding an item sets the bits its hashes point to, and a lookup checks those bits. If any bit is 0, the item was definitely never added. If all are 1, it was probably added. So it can give **false positives** but never **false negatives**. At a 1% false-positive rate it needs about 9.6 bits per item, far less than storing the IDs. Example: a filter of a user's swiped IDs never lets a swiped profile back into the stack, and the price is that about 1 in 100 unseen profiles is hidden by mistake.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · In Cassandra, what does the partition key decide, and why does the choice matter for swipes?</summary>
+
+The **partition key** is hashed to choose the nodes that store a row, and all rows with the same partition key are stored together, sorted by the clustering columns. Reads are fast only when they name the partition key. Atomicity is scoped to one partition as well: updates within one partition key are applied atomically and in isolation, and conditional writes (lightweight transactions) carry a real cost because they run Paxos. Example: keyed by `swiping_user_id`, "who did A swipe on" is one read, but A's swipe on B and B's swipe on A sit in different partitions. Keyed by a sorted `user_pair`, both directions share one partition.
+
+</details>
+
 ### 🧭 Requirements and Data Model
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the core requirements, and which non-functional one drives the hardest problem?</summary>
+<summary><strong>Q5 · Mid</strong> · What are the core requirements, and which non-functional one drives the hardest problem?</summary>
 
 Core features are profile with preferences, a stack of nearby matching profiles, swiping yes or no, and a match notification on mutual yes. The non-functional needs are strong consistency for swiping, 20M daily actives with about 100 swipes per user per day, a stack that loads under 300ms, and never re-showing swiped profiles. Strong consistency on swipes is what makes match detection hard.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Estimate the swipe write volume, and say what it implies for the design.</summary>
+<summary><strong>Q6 · Mid</strong> · Estimate the swipe write volume, and say what it implies for the design.</summary>
 
 20M daily users at about 100 swipes a day is about 2B swipes a day. That is far too much for one database partition, and swipes are far more frequent than profile edits. So swipes get their own service and their own store, which scales independently and is partitioned. (Some estimates use 200 swipes a day and 4B for the same math. Use the figure you stated up front and stay consistent.)
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · A user swipes right on someone who swiped right on them weeks ago. Who gets notified, and how?</summary>
+<summary><strong>Q7 · Mid</strong> · A user swipes right on someone who swiped right on them weeks ago. Who gets notified, and how?</summary>
 
 The second swiper (Person B) is told immediately, since the swipe request finds the inverse swipe and returns a match, and the app shows "You matched!". The first swiper (Person A) may be offline, so they get a **push notification** through APNS or FCM. The design assumes an external service handles push delivery, which is worth confirming with the interviewer.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Why a database like Cassandra for swipes, and what key would you partition on in the first design?</summary>
+<summary><strong>Q8 · Senior</strong> · Why a database like Cassandra for swipes, and what key would you partition on in the first design?</summary>
 
 Swipes are a huge, write-heavy dataset, and Cassandra handles massive writes through its write-optimized storage. In the first design, swipes are partitioned by `swiping_user_id`, so the question "did A swipe on B" hits one partition. That key works for lookups but does not put A's swipe on B and B's swipe on A in the same place, which is the root of the consistency problem.
 
@@ -625,69 +655,90 @@ Swipes are a huge, write-heavy dataset, and Cassandra handles massive writes thr
 ### 💞 Swipe Consistency
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Two users swipe right on each other at nearly the same time. What goes wrong with a naive design?</summary>
+<summary><strong>Q9 · Senior</strong> · Two users swipe right on each other at nearly the same time. What goes wrong with a naive design?</summary>
 
 Both requests check for an inverse swipe and find nothing, then both swipes are saved. The match is missed and neither user is told, so they may never learn they matched. Because the last swiper must be notified immediately, the check and the write must be atomic. A reconciliation job could repair missed matches later and send both users a notice, which is a valid fallback if consistency is relaxed.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Why do polling and Cassandra lightweight transactions both fall short for match detection?</summary>
+<summary><strong>Q10 · Senior</strong> · Why do polling and Cassandra lightweight transactions both fall short for match detection?</summary>
 
 Polling for reciprocal swipes cannot notify the swiper immediately, so it fails the requirement. LWTs use Paxos for linearizable operations, but only within one partition, with high overhead, and with no multi-partition atomicity. At 2B swipes a day, reciprocal swipes for a pair land in different partitions when partitioned by user, so LWTs cannot cover them.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · How do you put both swipes of a pair in one place, and what are the costs?</summary>
+<summary><strong>Q11 · Staff</strong> · How do you put both swipes of a pair in one place, and what are the costs?</summary>
 
 Build a pair key by sorting the two user IDs, such as `smaller_id:larger_id`, and use it as the partition key. Both directions of a pair then share a partition. That alone does not make "write my swipe, read theirs" atomic: a CQL batch can only hold writes, so a `SELECT` inside a batch is not valid CQL. Once the pair lives in one partition, a **lightweight transaction** works, because LWTs are limited to a single partition. Another option is to write your swipe and then read the partition, both at `QUORUM`: a later reader always sees the earlier write, so a match is never missed, though both sides may detect it, so match creation must be idempotent. The costs are partitions that grow as histories accumulate and hot partitions for very active users.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Staff</strong> · Why add Redis in front of Cassandra for swipes, and what happens if Redis loses data?</summary>
+<summary><strong>Q12 · Staff</strong> · Why add Redis in front of Cassandra for swipes, and what happens if Redis loses data?</summary>
 
 The same sorted-pair idea gives a key like `swipes:123:456` holding both users' decisions in a hash. A **Lua script** runs the write and the read of the other user's swipe as one atomic step, in memory and so with low latency. Cassandra remains the durable store and Redis holds only recent swipes. Two details matter. If the other user's swipe is not in Redis because it is old, fall back to Cassandra. That is safe, because the race only involves near-simultaneous swipes, and both of those are in Redis. And if swipes reach Cassandra only by a periodic flush, a Redis node failure loses the unflushed swipes themselves, not just match detection, so also write each swipe durably (to Cassandra or a log) before acknowledging it. The operational cost is managing the cluster and rebalancing.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · The design calls Redis strongly consistent. What does Redis Cluster actually promise when a primary fails?</summary>
+
+Less than the label suggests. A Lua script is atomic on its node, but replication to replicas is **asynchronous**. A primary can acknowledge a swipe and die before any replica has it, and the promoted replica then lacks that swipe. The Redis Cluster spec says plainly that small windows exist where acknowledged writes are lost. `WAIT` can make the client wait for replica copies, which narrows the window but does not make Redis a consensus store. So keep the durable swipe write and a reconciliation job that finds reciprocal YES pairs with no match. Also note that Redis Cluster places keys by `CRC16(key) mod 16384` hash slots, not a consistent-hashing ring. The sorted pair key is what keeps both directions together.
 
 </details>
 
 ### 🃏 Feed Generation
 
 <details>
-<summary><strong>Q9 · Mid</strong> · Why is the simple SQL query for the feed too slow, and what is the first improvement?</summary>
+<summary><strong>Q14 · Mid</strong> · Why is the simple SQL query for the feed too slow, and what is the first improvement?</summary>
 
-It filters on age, preference and a latitude and longitude box on every request, so location searches scan too much data even with basic indexes. The first improvement is an indexed or search-optimized database, such as Elasticsearch or OpenSearch with a geospatial index, which returns filtered results in real time. A change data capture pipeline keeps it synced with the primary database.
+It filters on age, preference and a latitude and longitude box on every request. An ordinary index can serve only one of those ranges, so the database still scans many rows per request. The first improvement is an indexed or search-optimized database, such as Elasticsearch or OpenSearch with a geospatial index, which returns filtered results in real time. A change data capture pipeline keeps it synced with the primary database.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · Compare querying a search index per request, pre-computing feeds, and the hybrid. Which would you choose?</summary>
+<summary><strong>Q15 · Senior</strong> · Compare querying a search index per request, pre-computing feeds, and the hybrid. Which would you choose?</summary>
 
 Real-time index queries are fresh but heavy per request. Pre-computed, cached feeds open instantly, but active users can exhaust them, and the cached profiles can go stale. The hybrid serves the cached feed first, then falls back to Elasticsearch when the cache runs low, and triggers a refresh when a few profiles remain so the stack seems endless. The hybrid keeps latency low throughout a session.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · A cached feed contains a profile that moved away or changed interests. How do you handle stale feeds?</summary>
+<summary><strong>Q16 · Senior</strong> · A cached feed contains a profile that moved away or changed interests. How do you handle stale feeds?</summary>
 
 Use a strict TTL under an hour and recompute with a background job on a schedule. Pre-compute only for truly active users. Also refresh in the background when the user changes filters or moves significantly, so the new feed is ready when they start swiping. Keep these parameters tunable, so operators can adjust them without changing the system's logic.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Senior</strong> · How do you avoid re-showing profiles the user already swiped on?</summary>
+<summary><strong>Q17 · Senior</strong> · A user changes location and then changes it back a moment later. How do you keep the location index from ending up wrong?</summary>
+
+When the index is sharded by area, a move is two writes: add the user to the new cell's shard and remove them from the old one. Those writes are not atomic, so two quick moves processed out of order can leave the user listed in the wrong place. Tinder hit exactly this and fixed it by sending every update for one user to the same **Kafka partition**, so updates apply in order. Consumers checkpoint their position so processing resumes after a crash. The trade-off is that one slow partition delays all users on it.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Senior</strong> · How do you avoid re-showing profiles the user already swiped on?</summary>
 
 Filter the feed against the swipe database using a contains check, which is efficient when swipes are partitioned by `swiping_user_id`. If you re-keyed swipes by user pair for match detection, "everyone A swiped on" is no longer one partition, so keep a second table keyed by swiping user for this read. Two problems follow. Replicas may lag, so recent swipes can be missed, and large histories make the check slow. The fix for lag is a client-side cache of the K most recent swipes, which works because the user is assumed to use one device. The client also filters newly fetched feeds.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · The user has a very large swipe history. When would you use a Bloom filter, and what are its trade-offs?</summary>
+<summary><strong>Q19 · Staff</strong> · The user has a very large swipe history. When would you use a Bloom filter, and what are its trade-offs?</summary>
 
-For users with swipe histories too large for a cache or contains check, store a **Bloom filter** of swiped IDs. It may report a false positive, so you might hide a profile the user never swiped on. It never produces a false negative, so a swiped profile is never shown again. The cost is managing it. It must be updated, and rebuilding it from swipe data after a cache outage is expensive at scale. It is somewhat over-engineered but valid.
+For users with swipe histories too large for a cache or contains check, store a **Bloom filter** of swiped IDs. It may report a false positive, so you might hide a profile the user never swiped on. It never produces a false negative, so a swiped profile is never shown again. The cost is managing it. It must be updated, and rebuilding it from swipe data after a cache outage is expensive at scale. A filter sized for N items also degrades past N: its false-positive rate climbs unless it is rebuilt larger or a new filter is stacked on top. It is somewhat over-engineered but valid.
 
 </details>
+
+### 📖 Sources
+
+- Redis, [Scripting with Lua](https://redis.io/docs/latest/develop/programmability/eval-intro/), [Redis Cluster specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/), [Bloom filter](https://redis.io/docs/latest/develop/data-types/probabilistic/bloom-filter/) and [GEOADD](https://redis.io/docs/latest/commands/geoadd/). Script atomicity, hash slots and the asynchronous replication that can lose acknowledged writes, Bloom filter sizing, and geohash-scored geo sets.
+- Apache Cassandra, [Data manipulation](https://cassandra.apache.org/doc/latest/cassandra/developing/cql/dml.html) and [Storage engine](https://cassandra.apache.org/doc/latest/cassandra/architecture/storage-engine.html). Per-partition atomicity, the Paxos cost of conditional writes, what a batch may contain, and the write path.
+- Neo Kim, The System Design Newsletter, [How Tinder Scaled to 1.6 Billion Swipes per Day](https://newsletter.systemdesign.one/p/tinder-architecture). Tinder's S2 geosharding and its use of Kafka partitions to apply location updates in order.
+- Wikipedia, [Geohash](https://en.wikipedia.org/wiki/Geohash). How a geohash interleaves bits, and why nearby points can fall in cells with no shared prefix.
 
 ## 📚 Related Concepts
 

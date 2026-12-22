@@ -516,24 +516,53 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧱 Scale and Data Model
+### 🧱 Fundamentals
 
 <details>
-<summary><strong>Q1 · Mid</strong> · Estimate the ingestion load for 500k servers.</summary>
+<summary><strong>Q1 · Mid</strong> · What is a series, and why is "cardinality explosion" the central scaling challenge?</summary>
 
-If each server emits 100 data points every 10 seconds, that is **5 million metrics per second**. At roughly 100-200 bytes per point, it is about **1GB per second** of raw ingestion. That volume is the crux of the problem and drives the use of agents, Kafka and a time-series database.
+A **series** is one unique combination of metric name plus labels tracked over time. 500k servers reporting `cpu_usage` with a `host` label is 500k series, and adding a `core` label means millions. Each series has overhead (indexes, metadata, in-memory tracking), and aggregating over huge numbers of series is slow. A new label only multiplies series when it creates new unique combinations. That is why the Prometheus naming guide says never to use unbounded values such as user IDs or email addresses as labels.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What is a series, and why is "cardinality explosion" the central scaling challenge?</summary>
+<summary><strong>Q2 · Mid</strong> · What makes a time-series database a better fit than a general-purpose database for metrics?</summary>
 
-A **series** is one unique combination of metric name plus labels tracked over time. 500k servers reporting `cpu_usage` with a `host` label is 500k series, and adding a `core` label means millions. Each series has overhead (indexes, metadata, in-memory tracking), and aggregating over huge numbers of series is slow. A new label only multiplies series when it creates new unique combinations.
+Metrics arrive in time order, are almost never updated, and are read as aggregates over time ranges. A TSDB is built around that shape:
+
+- **Append-only** writes into time-ordered blocks, which keeps writes sequential and fast.
+- **Time-based partitioning**, so "last 6 hours" reads only recent blocks and retention drops a whole old block instead of deleting rows one by one.
+- **Compression** that exploits regular timestamps and slowly changing values. Facebook's Gorilla shrinks a 16-byte point to about 1.37 bytes.
+
+The trade-off is weak support for updates, joins and transactions, which is why alert rules and dashboards still live in Postgres.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Why does the alert requirement allow up to a minute instead of firing instantly?</summary>
+<summary><strong>Q3 · Mid</strong> · What is backpressure, and how does a Kafka buffer between ingestion and storage provide it?</summary>
+
+**Backpressure** is how a system copes when producers send faster than consumers can process. Without a buffer, the only choices are to reject writes or fall over. Kafka is a durable, replicated log: the ingestion service appends and moves on, and storage consumers read at their own pace, tracking their offset. A slow or offline database becomes growing **consumer lag** instead of lost metrics, and data can be replayed after a failure while it is still within retention. The cost is another system to run, some added latency, and at-least-once delivery, so writes must tolerate duplicates.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is a rollup, and what does it cost you?</summary>
+
+A **rollup** (downsampling) stores a lower-resolution summary of a series, for example one point per hour holding the average, minimum, maximum and count of the raw 10-second points. A 30-day panel then reads 720 hourly points per series instead of 259,200 raw ones. The cost is detail. A short spike vanishes into the hourly average, and a percentile cannot be rebuilt from averaged values, so percentile metrics need histograms or sketches stored at each level.
+
+</details>
+
+### 📐 Scale and Data Model
+
+<details>
+<summary><strong>Q5 · Mid</strong> · Estimate the ingestion load for 500k servers.</summary>
+
+If each server emits 100 data points every 10 seconds, that is **5 million metrics per second**. At roughly 100-200 bytes per point, it is 0.5 to 1GB per second of raw ingestion, which the page rounds to **1GB per second**. That volume is the crux of the problem and drives the use of agents, Kafka and a time-series database.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · Why does the alert requirement allow up to a minute instead of firing instantly?</summary>
 
 Alerts are usually set on moving averages or trends, so you must accumulate enough data before you can see an event. That lets alerts be built on the same query path as dashboards instead of a separate streaming system. Instant alerting needs specially constructed metrics, such as time since the last order.
 
@@ -542,51 +571,58 @@ Alerts are usually set on moving averages or trends, so you must accumulate enou
 ### 📥 Ingestion and Storage
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Servers POST straight to an ingestion service that writes to the database. What breaks at 5M metrics/s, and what do you do?</summary>
+<summary><strong>Q7 · Senior</strong> · Servers POST straight to an ingestion service that writes to the database. What breaks at 5M metrics/s, and what do you do?</summary>
 
 Adding instances behind a load balancer moves the bottleneck, since 50 instances still write 5M writes per second into the database, with no buffer, backpressure or replay. The fix is **Kafka** between ingestion and storage (partitioned by metric name or a hash of name plus labels) for backpressure, durability and parallel consumers. Cost: operational complexity, 10-50ms latency, and at-least-once handling.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Why run an agent on every server?</summary>
+<summary><strong>Q8 · Senior</strong> · Why run an agent on every server?</summary>
 
 The agent collects locally at high frequency, buffers and batches, and flushes periodically. Instead of 5M requests per second hitting ingestion, it sees about 50k. Agents can also aggregate locally, such as computing percentiles. The cost is deployment complexity: managing versions, configs and failures across 500k servers. The Datadog Agent and OpenTelemetry collectors work this way. Prometheus instead pulls (scrapes) metrics from exporters on each host, and push versus pull is a trade-off interviewers like to probe.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Why not just use Postgres for the metrics?</summary>
+<summary><strong>Q9 · Senior</strong> · Why not just use Postgres for the metrics?</summary>
 
 It works for a few hundred servers and weeks of retention. At 5M writes per second it cannot keep up, sharding breaks cross-shard queries, reads degrade as data grows, and retention `DELETE`s cause write amplification and vacuum pressure. A **time-series database** (InfluxDB, TimescaleDB, VictoriaMetrics) offers append-only writes, time-based partitioning, columnar compression and built-in rollups.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · Kafka was down for 5 minutes. What happens when it returns, and what is the trade-off?</summary>
+<summary><strong>Q10 · Staff</strong> · Kafka was down for 5 minutes. What happens when it returns, and what is the trade-off?</summary>
 
 You must catch up on 5 minutes of metrics before real time. If normal load is 50% of capacity, catching up takes about 5 minutes. At 75% it takes about 15. You either run with lots of headroom or choose to drop data. For most monitoring systems it is better to lose some data than to run permanently behind.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · Kafka delivers at least once and agents retry. How do you stop a retried batch from creating duplicate points?</summary>
+
+Make the write **idempotent** by identity. A sample is identified by its series (metric name plus labels) and its timestamp, so writing it a second time should overwrite the same sample, not add another. InfluxDB, for example, treats points with the same measurement, tag set and timestamp as one point and keeps the newer field values. That makes replay after a consumer crash safe. It breaks if the agent stamps the time when it sends instead of when it collects, because a retry then carries a new timestamp.
 
 </details>
 
 ### 📊 Dashboards and Alerts
 
 <details>
-<summary><strong>Q8 · Senior</strong> · A 30-day dashboard query is slow. Walk through your fixes.</summary>
+<summary><strong>Q12 · Senior</strong> · A 30-day dashboard query is slow. Walk through your fixes.</summary>
 
 At 10-second raw data, 30 days is 259,200 points per series, so 1,000 pods means about 259 million rows (~25GB) per panel, taking minutes. First, **rollups** at several resolutions so a 30-day query uses hourly data (720 points per series). Rollups are lossy, so percentiles need histograms or sketches. Second, a **Redis cache** with query splitting (recent ~2 hours straight from the database, history from cache), precomputed popular queries and result caching. Invalidation after backfills is the tricky part.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · How are alerts evaluated, and when would you use Flink?</summary>
+<summary><strong>Q13 · Senior</strong> · How are alerts evaluated, and when would you use Flink?</summary>
 
-The default is polling: an evaluator reads rules from Postgres and queries the time-series database each interval (about a minute, as Prometheus does), reusing the dashboard query path. To go faster you can poll every 15-30s (10,000 rules at 15s is ~670 queries per second, competing with dashboards and writes) or add **Flink** as a second Kafka consumer holding windowed state, with no database query. Flink needs checkpointing and rule translation. Only use it when asked, and keep polling for most rules.
+The default is polling: an evaluator reads rules from Postgres and queries the time-series database each interval, reusing the dashboard query path. In Prometheus the server evaluates rules every `evaluation_interval` (1 minute by default) and Alertmanager only receives the resulting alerts, then groups, deduplicates, silences and routes them. To go faster you can poll every 15-30s (10,000 rules at 15s is ~670 queries per second, competing with dashboards and writes) or add **Flink** as a second Kafka consumer holding windowed state, with no database query. Flink needs checkpointing and rule translation. Only use it when asked, and keep polling for most rules.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · Why a separate notification service, and what does it do?</summary>
+<summary><strong>Q14 · Senior</strong> · Why a separate notification service, and what does it do?</summary>
 
 Calling Slack or PagerDuty straight from the evaluator risks losing an alert if the provider is flaky, and would send 100 pages when 100 servers breach together. The Notification Service does **deduplication** (notify only on transitions between firing and resolved), grouping (labels like cluster within about a 30s window), silencing and escalation. It mirrors Prometheus Alertmanager and keeps evaluation and delivery as separate concerns.
 
@@ -595,32 +631,40 @@ Calling Slack or PagerDuty straight from the evaluator risks losing an alert if 
 ### 🛡️ Reliability and Cardinality
 
 <details>
-<summary><strong>Q11 · Staff</strong> · How do you keep the monitoring system available during an incident?</summary>
+<summary><strong>Q15 · Staff</strong> · How do you keep the monitoring system available during an incident?</summary>
 
 Make each stage redundant (ingestion behind a load balancer, replicated Kafka, replicated database, Flink consumers in a group) and keep every step resumable: agents buffer and retry, writes are idempotent, alert state is checkpointed, and alert events go to Kafka before external notifications, with retries and a secondary channel. The design degrades freshness, not correctness. Redundancy cannot save you if Kafka retention expires while lagging.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · How would you monitor the monitoring system?</summary>
+<summary><strong>Q16 · Staff</strong> · How would you monitor the monitoring system?</summary>
 
 Not with itself. If it goes down, you are blind exactly when you need it. Use meta-monitoring on an independent path, clear SLOs per path, and a watchdog that proactively tells clients when data or alerts may be delayed.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · Design cardinality controls.</summary>
+<summary><strong>Q17 · Staff</strong> · Design cardinality controls.</summary>
 
 Add an enforcement step in the ingestion service before the Kafka publish. A **policy store** (Postgres) holds allowed label keys and a series cap per metric (for example 500k for `http_requests`). A **cardinality tracker** (Redis) keeps a set of series per metric. Strip disallowed labels, hash the rest into a series ID, accept if it exists, otherwise check the cap, and if over it drop the point, increment a `dropped_metrics` counter and alert. The risks are poorly tuned policies and the extra Redis lookup at 5M/s, which a local bloom filter or batching can reduce.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Senior</strong> · How would you size the cardinality risk of a metric like <code>http_requests{host, region, endpoint, status_code, method}</code>?</summary>
+<summary><strong>Q18 · Senior</strong> · How would you size the cardinality risk of a metric like <code>http_requests{host, region, endpoint, status_code, method}</code>?</summary>
 
 Multiply the label value counts: 1,000 hosts times 5 regions, 200 endpoints, 10 status codes and 5 methods is up to 50 million series in theory. In practice fewer exist, but it grows fast and unpredictably, hurting write performance and memory and making large aggregations slow. That is why you allowlist labels and cap series per metric.
 
 </details>
+
+### 📖 Sources
+
+- Pelkonen et al. (Facebook), [Gorilla: A Fast, Scalable, In-Memory Time Series Database](https://www.vldb.org/pvldb/vol8/p1816-teller.pdf). Delta-of-delta timestamps, XOR value compression, and 16-byte points cut to about 1.37 bytes.
+- Prometheus, [Metric and label naming](https://prometheus.io/docs/practices/naming/). Why labels such as user IDs create unbounded series.
+- Prometheus, [Histograms and summaries](https://prometheus.io/docs/practices/histograms/). Why precomputed quantiles cannot be aggregated while histogram buckets can.
+- Prometheus, [Configuration](https://prometheus.io/docs/prometheus/latest/configuration/configuration/) and [Alertmanager](https://prometheus.io/docs/alerting/latest/alertmanager/). The server evaluates rules every `evaluation_interval` (1 minute by default), and Alertmanager handles deduplication, grouping, inhibition and silences.
+- InfluxData, [Handle duplicate data points](https://docs.influxdata.com/influxdb/v2/write-data/best-practices/duplicate-points/). Points with the same series and timestamp are one point, so a replayed write overwrites instead of duplicating.
 
 ## 📚 Related Concepts
 

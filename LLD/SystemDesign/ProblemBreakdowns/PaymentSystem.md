@@ -680,91 +680,132 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧱 Requirements and Data Model
+### 🧱 Fundamentals
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What is the difference between a PaymentIntent and a Transaction?</summary>
+<summary><strong>Q1 · Mid</strong> · What does it mean for an API call to be idempotent, and what is an idempotency key?</summary>
+
+A request is **idempotent** if sending it twice has the same effect as sending it once. HTTP defines GET, PUT and DELETE that way, but a `POST` that creates a charge makes a new charge every time. An **idempotency key** makes such a POST safe to retry. The client generates a unique value, such as a UUID, and sends it with the request. The server stores the first result under that key, and a retry with the same key gets the stored result instead of a second charge. Stripe, for example, saves the status code and body of the first request, returns them on retries (even a 500), and rejects a reused key whose parameters differ.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What are authorization, capture and settlement in a card payment?</summary>
+
+- **Authorization** asks the customer's bank to approve the amount and hold it on the card. The money has not moved yet, but the customer cannot spend it.
+- **Capture** tells the processor to actually take the held amount, either immediately or later.
+- **Settlement** is the later transfer of the funds through the networks to the processor and then to the merchant.
+
+They are separate because the merchant may only know the final amount later: a hotel authorizes before the stay and captures at checkout. A hold does not last forever. Stripe documents about 7 days for most online card payments, after which an uncaptured authorization is released.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is change data capture, and how does log-based CDC work?</summary>
+
+**Change data capture (CDC)** turns every committed insert, update and delete in a database into an event that other systems can consume. Log-based CDC reads the database's own **write-ahead log** (WAL) instead of relying on application code or triggers. Debezium, for example, uses Postgres logical decoding, which hands out only committed changes, and publishes one event per row change to Kafka. Each event carries the new row, and the old row too when the table's `REPLICA IDENTITY` is `FULL` (the default gives only the old primary key). Application code cannot forget to publish, and a rolled-back transaction publishes nothing. Delivery is at-least-once: after a crash, Debezium can emit some events again, so consumers must deduplicate.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is an HMAC, and what does a valid signature prove?</summary>
+
+An **HMAC** is a hash computed over a message mixed with a secret key, for example HMAC-SHA256. Only a holder of the key can produce the right value. A matching signature therefore proves the message came from a key holder (**authenticity**) and was not changed on the way (**integrity**). It does not hide the message: confidentiality comes from TLS. A captured signed message can be sent again, so signed requests also carry a timestamp, and here a nonce, which the receiver checks against a time window. Example: Stripe signs each webhook over a timestamp plus the raw body, and its libraries reject timestamps more than 5 minutes old by default.
+
+</details>
+
+### 📋 Requirements and Data Model
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What is the difference between a PaymentIntent and a Transaction?</summary>
 
 A **PaymentIntent** is the merchant's intention to collect an amount, and it owns the lifecycle state machine and idempotency. A **Transaction** is a money-movement record (charge, refund, dispute, payout) linked to one intent. It is one-to-many: a failed attempt retried on the same intent creates a new Transaction, and a refund is a new Transaction with a negative amount. Merchants only see the intent.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What are the core non-functional requirements?</summary>
+<summary><strong>Q6 · Mid</strong> · What are the core non-functional requirements?</summary>
 
 High security, durability and auditability (no transaction data lost), transaction safety and financial integrity despite asynchronous payment networks, and scale to 10,000+ TPS with bursts such as holiday sales.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Why does the merchant poll <code>GET /payment-intents/{id}</code> and what is the better alternative?</summary>
+<summary><strong>Q7 · Mid</strong> · Why does the merchant poll <code>GET /payment-intents/{id}</code> and what is the better alternative?</summary>
 
-Polling is simple but wasteful and slow. **Webhooks** push status changes to the merchant's callback URL, which is how Stripe-style systems work. Webhooks are server-to-server, not WebSockets or SSE. Deliveries are signed, retried with exponential backoff (for example 5s, 25s, 125s up to about 1 hour), and merchants return 2xx to acknowledge.
+Polling is simple but wasteful and slow. **Webhooks** push status changes to the merchant's callback URL, which is how Stripe-style systems work. Webhooks are server-to-server, not WebSockets or SSE. Deliveries are signed, retried with exponential backoff (for example 5s, 25s, 125s up to about 1 hour), and merchants return 2xx to acknowledge. Retries mean the same event can arrive more than once (Stripe retries for up to three days in live mode), so the merchant must deduplicate by event ID.
 
 </details>
 
 ### 🔒 Security, Durability and Audit
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Static API keys versus signed requests: what is the difference?</summary>
+<summary><strong>Q8 · Senior</strong> · Static API keys versus signed requests: what is the difference?</summary>
 
 Static keys are replayable if intercepted, and often leak into repos or client code. **Request signing** pairs a public API key with a secret key that stays on the merchant's server. The merchant sends an HMAC-SHA256 signature over method, path, body, a timestamp and a nonce. The gateway recomputes it, checks the timestamp window (typically 5-15 minutes), and rejects reused nonces, giving authenticity, integrity and replay protection.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · How do you keep raw card data off the merchant's servers?</summary>
+<summary><strong>Q9 · Senior</strong> · How do you keep raw card data off the merchant's servers?</summary>
 
-If merchants collect card data on their own servers, every merchant server becomes an attack target and carries PCI liability. Better: a JavaScript SDK loads an **iframe from your domain**, which the same-origin policy keeps out of the merchant's code. The most secure option also encrypts the card data in the browser with your public key before it leaves the device, and the private key lives in HSMs. If the iframe or HTTPS layer fails, the data is still protected.
+If merchants collect card data on their own servers, every merchant server becomes an attack target and carries PCI liability. Better: a JavaScript SDK loads an **iframe from your domain**, which the same-origin policy keeps out of the merchant's code. The most secure option also encrypts the card data in the browser with your public key before it leaves the device, and the private key lives in HSMs. If the iframe or HTTPS layer fails, the data is still protected. The merchant then works only with a token or the PaymentIntent ID, never the card number.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Compare in-place updates, audit tables and CDC with an event stream for auditability.</summary>
+<summary><strong>Q10 · Senior</strong> · Compare in-place updates, audit tables and CDC with an event stream for auditability.</summary>
 
 In-place updates destroy history, so a bad deploy silently corrupts data, and they fail audits. Audit tables written in the same transaction preserve history, but code can forget the audit insert, and the busy 10k TPS database also stores years of audit rows. **CDC** reads the database's write-ahead log and publishes every committed change to Kafka keyed by `payment_intent_id`, with before and after state. It cannot be forgotten by application code, and audit, analytics, reconciliation and webhooks consume independently. Events are replicated 3x and archived to S3.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · Isn't CDC a single point of failure?</summary>
+<summary><strong>Q11 · Staff</strong> · Isn't CDC a single point of failure?</summary>
 
-Yes, if it stops, events stop flowing even though writes continue. Mitigations: multiple independent CDC instances reading the same database into different Kafka clusters, alerting within seconds on CDC lag, recovery procedures that replay missed events from database logs, and possibly application-level fallbacks that write directly to Kafka when CDC has not confirmed an event in time.
+Yes, if it stops, events stop flowing even though writes continue. Mitigations: multiple independent CDC instances reading the same database into different Kafka clusters, alerting within seconds on CDC lag, recovery procedures that replay missed events from database logs, and possibly application-level fallbacks that write directly to Kafka when CDC has not confirmed an event in time. With Debezium on Postgres, a replication slot keeps every WAL segment the connector still needs, so an outage loses nothing, but the WAL piles up on the database's disk. Monitor slot lag.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · Why record money movements in a double-entry ledger instead of updating balances?</summary>
+
+Every movement is written as at least two entries that balance: a $50 charge debits one account and credits another by the same amount. Balances are sums of entries, not overwritten fields, so a bug or crash that writes only one side shows up as a ledger that no longer balances, instead of money silently appearing or vanishing. Corrections are new reversing entries, never edits, which keeps the audit trail. Write all legs of a posting in one database transaction. A row-level `CHECK` constraint cannot see other rows, so the ledger service rejects an unbalanced posting before it commits, and a reconciliation job re-checks the totals.
 
 </details>
 
 ### ⚖️ Asynchronous Networks and Idempotency
 
 <details>
-<summary><strong>Q8 · Senior</strong> · A call to the bank times out after 30 seconds. What status do you record, and why not "failed"?</summary>
+<summary><strong>Q13 · Senior</strong> · A call to the bank times out after 30 seconds. What status do you record, and why not "failed"?</summary>
 
 A timeout is uncertainty, not failure. The bank may have approved and debited while the response was lost. Marking it failed lets the merchant retry and charge the customer twice (a $200 charge becomes $400). Record the attempt as `timeout` (or `pending_verification`) and resolve the true outcome through reconciliation.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · How do you prevent a retried request from charging twice?</summary>
+<summary><strong>Q14 · Senior</strong> · How do you prevent a retried request from charging twice?</summary>
 
-Require an **idempotency key** with a unique constraint on merchant ID plus key. A retry with the same key returns the existing payment instead of creating a new charge. Combined with recording each attempt and its network reference ID, you can tell retries from new charges.
+Require an **idempotency key** with a unique constraint on merchant ID plus key. A retry with the same key returns the existing payment instead of creating a new charge. Store a hash of the request with the key, so a reused key with a different amount is rejected rather than silently answered with the old result. Apply the same idea one hop down: record each attempt with its network reference ID before calling out, so your own retry to the network can be recognized as a retry, not a new charge.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · Walk through the robust flow for calling a payment network.</summary>
+<summary><strong>Q15 · Staff</strong> · Walk through the robust flow for calling a payment network.</summary>
 
 1. Write an attempt record (network, reference ID, intent) before calling, producing a CDC event of your intention. 2. Call the network with a timeout. 3. Update the attempt as `succeeded`, `timeout` or `failed`, each emitting an event. 4. A **reconciliation service** consumes timeout events, queries the network by reference ID for real-time status, and also processes the network's daily or hourly settlement files, the authoritative record. Every step is an immutable event, so the history is complete.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · Why is the "pending_verification plus manual review" approach weaker than event-driven reconciliation?</summary>
+<summary><strong>Q16 · Staff</strong> · Why is the "pending_verification plus manual review" approach weaker than event-driven reconciliation?</summary>
 
 It treats reconciliation as an exception bolted on to a synchronous design. Finance reviews stuck payments by hand (thousands on busy days like Black Friday), and the operational database carries the reconciliation lookups, degrading performance at peak. The event-driven version automates this and moves load to the consumers of the stream.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · The service writes the payment to the database and also publishes to Kafka. What goes wrong, and how do you keep the two consistent?</summary>
+<summary><strong>Q17 · Staff</strong> · The service writes the payment to the database and also publishes to Kafka. What goes wrong, and how do you keep the two consistent?</summary>
 
 That is a **dual write**: if the process crashes between the two, the database and the event stream disagree, so a payment exists with no event or an event describes a payment that never committed. Avoid it by publishing only from the database: CDC tails the write-ahead log, so an event exists exactly when the commit happened (a transactional outbox table gives the same guarantee). Delivery is still at-least-once, since CDC and consumers can replay after a failure, so every consumer (ledger, webhooks, reconciliation) must be idempotent.
 
@@ -775,25 +816,33 @@ Remembering only the last processed event ID is not enough. Process capture A, t
 ### 📈 Scale
 
 <details>
-<summary><strong>Q13 · Senior</strong> · How do you size and partition Kafka for 10k TPS?</summary>
+<summary><strong>Q18 · Senior</strong> · How do you size and partition Kafka for 10k TPS?</summary>
 
-A single partition typically handles about 5,000-10,000 messages per second, so use multiple partitions, likely 3-5, with replication factor 3. Partition by `payment_intent_id` so one intent's transitions stay ordered while different intents run in parallel. Services run as consumer groups, and a group can run at most one consumer per partition, so many teams provision extra partitions for consumer parallelism. Note that consumer groups scale consumption but do not by themselves give exactly-once semantics.
+A single partition typically handles about 5,000-10,000 messages per second, so use multiple partitions, likely 3-5, with replication factor 3. Partition by `payment_intent_id` so one intent's transitions stay ordered while different intents run in parallel. Services run as consumer groups, and each partition is read by only one consumer in a group at a time, so many teams provision extra partitions for consumer parallelism. Note that consumer groups scale consumption but do not by themselves give exactly-once semantics: Kafka's default is at-least-once.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Senior</strong> · Estimate the database write load and storage, and say how you would scale it.</summary>
+<summary><strong>Q19 · Senior</strong> · Estimate the database write load and storage, and say how you would scale it.</summary>
 
 About 10k TPS means about 10k writes per second, right on the edge of a well-optimized Postgres. At roughly 500 bytes per row that is 5MB per second, about 500GB per day and about 180TB per year. Shard by `merchant_id` (a very large merchant can become a hot shard and may need its own), add read replicas and a Redis or Memcached layer for recent statuses, and move transactions older than 3-6 months to cold storage such as S3, kept available for audits.
 
 </details>
 
 <details>
-<summary><strong>Q15 · Staff</strong> · What are the trade-offs of putting card handling and network access in one Transaction Service?</summary>
+<summary><strong>Q20 · Staff</strong> · What are the trade-offs of putting card handling and network access in one Transaction Service?</summary>
 
 It gives one point of responsibility, fewer network hops and keeps PCI scope in one place. The cost is mixing concerns (transaction records plus network protocols) in a single service that also touches sensitive data. Payment networks are reached over private, specially certified connections (HSMs, ISO 8583, mutual TLS), which is rarely asked in depth.
 
 </details>
+
+### 📖 Sources
+
+- Stripe, [Idempotent requests](https://docs.stripe.com/api/idempotent_requests), [Place a hold on a payment method](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method) and [Webhooks](https://docs.stripe.com/webhooks). How idempotency keys store the first response, authorization versus capture and when a hold expires, and webhook signatures, the 5-minute timestamp tolerance, retries for up to three days and duplicate events.
+- IETF, [RFC 9110: HTTP Semantics](https://www.rfc-editor.org/rfc/rfc9110.html) and [RFC 2104: HMAC](https://www.rfc-editor.org/rfc/rfc2104). Which HTTP methods are idempotent, and how a keyed-hash message authentication code works.
+- Debezium, [PostgreSQL connector](https://debezium.io/documentation/reference/stable/connectors/postgresql.html). Log-based CDC through Postgres logical decoding of committed changes, and at-least-once delivery after failures.
+- Modern Treasury, [Accounting for Developers, Part I](https://www.moderntreasury.com/journal/accounting-for-developers-part-i). Accounts, entries and why a transaction's entries keep a double-entry ledger balanced.
+- Apache Kafka, [Design](https://kafka.apache.org/44/design/design/). One consumer per partition within a group, and at-least-once delivery as the default.
 
 ## 📚 Related Concepts
 

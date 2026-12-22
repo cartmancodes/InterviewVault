@@ -243,81 +243,133 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🌐 Networking and Data Basics
+### 🧱 Fundamentals: The Vocabulary Interviewers Assume
 
 <details>
-<summary><strong>Q1 · Mid</strong> · The problem says 'real-time'. When do you choose SSE over WebSockets, and why not default to WebSockets?</summary>
+<summary><strong>Q1 · Mid</strong> · What is a database index, and what does it cost you?</summary>
 
-Choose **SSE** when the server only pushes data down (live scores, notifications). The client opens a normal HTTP request and the server streams over it. It is simpler and fits standard HTTP infrastructure. Choose **WebSockets** only when the client needs to send data back often (chat, live collaboration). Both are stateful connections, so you cannot just drop them behind a standard load balancer, and you must plan for what happens when a server holding thousands of connections dies. Proposing WebSockets just because 'real-time' appears is a common mistake, since HTTP long polling or SSE often works.
+An index is a separate sorted structure that points to rows, so the database can jump to matches instead of scanning the table. Without one, finding a user by email in a 10-million-row table means checking 10 million rows. The default is a **B-tree**, which handles exact lookups and range queries such as orders between two dates. A **hash index** handles only equality. The cost is that every insert and update must also update each index, and each index takes storage, so index the columns your queries actually filter on.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Do you model data normalized or denormalized, and when do you change your mind?</summary>
+<summary><strong>Q2 · Mid</strong> · Walk me through cache-aside and what a cache hit buys you.</summary>
+
+On a read, check the cache first. On a hit, return it. On a miss, query the database, **store the result with a TTL**, and return it. A Redis hit takes about 0.5-1ms including the network. A simple indexed read takes roughly 1-5ms, so the large speedups come from caching expensive queries (tens of milliseconds or more), and the cache also takes read load off the database so it can handle more writes. It is the default for most read-heavy systems. Cache only data that is read often and changes rarely.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Do you model data normalized or denormalized, and when do you change your mind?</summary>
 
 Start with a **normalized relational model**. It avoids duplication, so updating a product name once updates it everywhere, at the cost of joins that get expensive on huge tables. **Denormalize specific hot paths** only after you identify a read performance problem. Duplicating a username into each order avoids a join, but renaming a user then means updating every copy. It pays off for read-heavy data that rarely changes. Do not propose denormalization upfront without a clear reason.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Walk me through cache-aside and what a cache hit buys you.</summary>
+<summary><strong>Q4 · Mid</strong> · What is the difference between replication and sharding?</summary>
 
-On a read, check the cache first. On a hit, return it. On a miss, query the database, **store the result with a TTL**, and return it. A Redis hit takes about 0.5-1ms including the network. A simple indexed read takes roughly 1-5ms, so the large speedups come from caching expensive queries (tens of milliseconds or more), and the cache also takes read load off the database so it can handle more writes. It is the default for most read-heavy systems. Cache only data that is read often and changes rarely.
+**Replication** keeps full copies of the same data on several machines. It adds read capacity and survives a machine failure, but every copy still holds all the data and every write still lands on each copy. **Sharding** splits the data so each machine holds a different part, chosen by a shard key. It raises write throughput and storage, at the cost of queries and transactions that span shards. Real systems usually do both: each shard is replicated. For example, an app sharded by `user_id` keeps each user's rows on one shard, and that shard has replicas.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What does the CAP theorem say, and what do "consistency" and "availability" mean in it?</summary>
+
+When the network between nodes fails (a **partition**), a replicated system must choose: refuse some requests to stay consistent, or answer them and risk stale data. Partitions happen in any real network, so the real choice is between C and A during one. The words are narrow. **Consistency** means every read sees the latest write, as if there were one copy. It is not the C in ACID. **Availability** means every request to a node that is still running gets a non-error response. A booking system refuses to sell a seat it cannot confirm. A social feed keeps serving slightly old posts.
+
+</details>
+
+### 🌐 Networking and Data Basics
+
+<details>
+<summary><strong>Q6 · Mid</strong> · The problem says 'real-time'. When do you choose SSE over WebSockets, and why not default to WebSockets?</summary>
+
+Choose **SSE** when the server only pushes data down (live scores, notifications). The client opens a normal HTTP request and the server streams over it. It is simpler and fits standard HTTP infrastructure. Choose **WebSockets** only when the client needs to send data back often (chat, live collaboration). Both hold a connection open for a long time, so load balancers and proxies must allow long-lived connections, and you must plan for what happens when a server holding thousands of connections dies. Proposing WebSockets just because 'real-time' appears is a common mistake, since HTTP long polling or SSE often works.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Do WebSockets need a Layer 4 load balancer?</summary>
+
+No. That is a preference, not a requirement. A WebSocket starts as an HTTP request with an `Upgrade` header, and Layer 7 proxies such as NGINX pass the upgrade through and then relay the connection. **L4** is simpler because it just forwards TCP and never looks inside. **L7** lets you route by path and terminate TLS at the balancer. Either way, watch **idle timeouts**: by default NGINX closes the connection if the backend sends nothing for 60 seconds, so raise `proxy_read_timeout` or have the backend send ping frames.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Your feed API pages with <code>OFFSET 10000 LIMIT 20</code>. What goes wrong, and what do you use instead?</summary>
+
+The database still reads and sorts the 10,000 skipped rows before it returns 20, so deep pages get slower. New posts also shift every page, so users see duplicates or miss items. Use **cursor (keyset) pagination**: return the last item's sort key, and fetch the next page with `WHERE id < :last_seen ORDER BY id DESC LIMIT 20`. With an index on the sort key, every page costs the same. The trade-off is that you cannot jump to page 500, which a feed rarely needs.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · You need "events in San Francisco on December 25th". You add an index on <code>(city, date)</code>. Which queries can use it well?</summary>
+
+A multicolumn B-tree is sorted by the first column, then by the second within it. It serves queries that constrain the **leading column**: `city = 'SF'`, and `city = 'SF' AND date = ...` or a date range within that city. A query on `date` alone cannot narrow the scan the same way, because dates are scattered across every city. Current PostgreSQL can sometimes **skip scan**, probing each city in turn, but only pays off when there are few distinct cities. So order the columns by how you query: equality columns first, then the range column. If you often query by date alone, add a second index.
 
 </details>
 
 ### ⚡ Caching and Sharding Under Pressure
 
 <details>
-<summary><strong>Q4 · Senior</strong> · A hot cache entry expires and your database falls over. What happened, and how do you prevent it?</summary>
+<summary><strong>Q10 · Senior</strong> · A hot cache entry expires and your database falls over. What happened, and how do you prevent it?</summary>
 
 That is a **cache stampede**. Many concurrent requests miss at once and pile onto the database to regenerate the same entry. Prevent it with **locking** so one request regenerates while the rest wait, **early recomputation** that refreshes before expiry, or **staggered TTLs** so entries do not all expire together. A related but distinct failure is a full cache outage, where every request hits the database. Defend with a small in-process fallback cache, circuit breakers to shed load, or graceful degradation until the cache recovers.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · A user edits their profile but still sees the old one. How do you keep the cache correct?</summary>
+<summary><strong>Q11 · Senior</strong> · A user edits their profile but still sees the old one. How do you keep the cache correct?</summary>
 
-Invalidation is the hardest part of caching. You can **invalidate the entry immediately after writes**, use **short TTLs** and accept some staleness, or combine both. The right mix depends on how fresh the data must be. Immediate invalidation gives fresher reads but couples every write path to the cache. Short TTLs are simple but let staleness live up to the TTL. For data that changes on every request, caching only adds latency and complexity.
+Invalidation is the hardest part of caching. You can **invalidate the entry immediately after writes**, use **short TTLs** and accept some staleness, or combine both. Update the database first and then delete the cache entry. Deleting first leaves a window where another request reloads the old value. Immediate invalidation gives fresher reads but couples every write path to the cache. Short TTLs are simple but let staleness live up to the TTL. For data that changes on every request, caching only adds latency and complexity.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · You are asked to shard the database for an Instagram-like app. How do you choose the shard key, and what does it cost?</summary>
+<summary><strong>Q12 · Senior</strong> · You are asked to shard the database for an Instagram-like app. How do you choose the shard key, and what does it cost?</summary>
 
 Choose the key from the **access pattern**. Sharding by `user_id` keeps a user's posts, likes, and comments on one shard, so user-scoped queries hit a single shard. The cost is that global queries such as trending posts must hit every shard and aggregate. Hash-based sharding spreads data evenly (though one celebrity user can still overload their shard), range-based risks hot spots when one range is busy, and directory-based adds a dependency and latency to every request. First justify sharding with numbers. At 10K writes per second and 100GB of data you do not need it yet.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Your cache cluster uses <code>hash(key) % N</code>, and you add one server. What goes wrong, and what do you use instead?</summary>
+<summary><strong>Q13 · Senior</strong> · Your cache cluster uses <code>hash(key) % N</code>, and you add one server. What goes wrong, and what do you use instead?</summary>
 
-Changing N remaps **almost every key** to a different server, so most of your data must move. With 10 servers, adding one means moving roughly 90% of the data. **Consistent hashing** places servers and keys on a ring. A key belongs to the next server clockwise, so adding or removing a server moves only the keys in the affected range (about 10% in the same example). This is what makes elastic scaling of cache nodes or shards practical. Memcached client libraries, Cassandra and DynamoDB, some load balancers, and CDNs use it, while Redis Cluster gets the same effect by moving fixed hash slots between nodes.
+Changing N remaps **almost every key** to a different server, so most of your data must move. With 10 servers, adding one means moving roughly 90% of the data. **Consistent hashing** places servers and keys on a ring. A key belongs to the next server clockwise, so adding or removing a server moves only the keys in the affected range (about 10% in the same example). This is what makes elastic scaling of cache nodes or shards practical. Memcached client libraries, Cassandra, Amazon's original Dynamo store, some load balancers and CDNs use it. DynamoDB and Redis Cluster get the same effect differently: DynamoDB maps hashed keys to key-range partitions through a metadata service, and Redis Cluster moves some of its 16,384 fixed hash slots between nodes.
 
 </details>
 
 ### ⚖️ Consistency, Numbers and Hard Limits
 
 <details>
-<summary><strong>Q8 · Staff</strong> · How do you apply CAP in a real design, and why is 'we pick consistency or availability' too simple?</summary>
+<summary><strong>Q14 · Staff</strong> · How do you apply CAP in a real design, and why is 'we pick consistency or availability' too simple?</summary>
 
 Pick **per feature, not per system**. In e-commerce, product descriptions and reviews can be eventually consistent, while inventory counts and order processing need strong consistency to prevent overselling. Default to availability unless the problem involves money, inventory, or limited bookings. CAP also only describes behavior during network partitions, which are relatively rare. **PACELC** covers normal operation: even when the network is healthy, strong consistency adds latency because nodes must coordinate before responding. Say that when you mention replication.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · How do you use numbers to decide whether to add a cache or shard, without doing upfront back-of-the-envelope math?</summary>
+<summary><strong>Q15 · Staff</strong> · How do you use numbers to decide whether to add a cache or shard, without doing upfront back-of-the-envelope math?</summary>
 
 Do the math **when a decision needs it**, not at the start. A well-tuned database handles tens of thousands of queries per second and a single Redis hundreds of thousands of operations per second, so 2010-era numbers make you propose sharding and caching far too early. Then use the scale triggers: consider scaling the database (replicas, a cache in front, or eventually sharding) when write throughput exceeds 10k TPS or uncached read latency exceeds 5ms. Scale or retune an existing cache when its hit rate drops below 80% or memory use passes 80%. Add app servers when CPU is above 70%. For sizing, state it plainly: 50K requests per second at about 5K per server means around 10 servers plus headroom.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · You shard a banking app by account. A transfer needs accounts on two shards, one shard is hot, and you must add a shard. What do you say?</summary>
+<summary><strong>Q16 · Staff</strong> · You shard a banking app by account. A transfer needs accounts on two shards, one shard is hot, and you must add a shard. What do you say?</summary>
 
 **Cross-shard transactions** become nearly impossible, so design shard boundaries to avoid them. If unavoidable, you need distributed transactions or sagas, which are complex and slow. **Hot spots** appear when one shard gets disproportionate traffic (think one huge merchant account). Hash-based keys spread many keys evenly, but no hash function splits a single hot key, so that key needs its own fix: split it into sub-keys, cache its reads, or give it dedicated capacity. **Resharding** is painful because you cannot add a shard without moving massive amounts of data, which is where consistent hashing helps. Sharding too early is the biggest mistake, so confirm the capacity math first.
 
 </details>
+
+### 📖 Sources
+
+- Martin Kleppmann, [Please stop calling databases CP or AP](https://martin.kleppmann.com/2015/05/11/please-stop-calling-databases-cp-or-ap.html). Gives the precise CAP definitions: consistency as linearizability, availability as a non-error answer from every running node.
+- PostgreSQL, [Index Types](https://www.postgresql.org/docs/current/indexes-types.html) and [Multicolumn Indexes](https://www.postgresql.org/docs/current/indexes-multicolumn.html). Cover B-tree range support, equality-only hash indexes, the leading-column rule and skip scan.
+- Markus Winand (Use The Index, Luke), [We need tool support for keyset pagination](https://use-the-index-luke.com/no-offset). Explains why `OFFSET` slows down and drifts, and how keyset pagination fixes it.
+- NGINX, [WebSocket proxying](https://nginx.org/en/docs/http/websocket.html). Shows an HTTP-level proxy passing the `Upgrade` handshake and the 60-second idle timeout.
+- Redis, [Redis Cluster specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/). Describes the 16,384 hash slots that Redis Cluster moves between nodes instead of using a hash ring.
 
 ## 📚 Related Concepts
 

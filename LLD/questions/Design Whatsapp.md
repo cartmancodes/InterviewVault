@@ -1239,160 +1239,215 @@ The design evolves from a simple single-host solution to a distributed system ca
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: What the Design Stands On
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Polling, long polling, server-sent events or WebSockets: which fits a chat app, and why?</summary>
+
+**WebSockets**, because chat traffic flows both ways all the time.
+
+- **Polling** asks "anything new?" on a timer. It is either slow or wasteful, and every check pays for a full HTTP request.
+- **Long polling** holds each request open until there is news, which cuts the waste, but every message still costs a new request.
+- **Server-sent events** stream from server to client over one connection, but they are one-way, so sends still need separate requests.
+- **WebSockets** give one TCP connection that carries frames in both directions, so `sendMessage` and `newMessage` share it.
+
+The cost is that the server must hold millions of open connections.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is the difference between an L4 and an L7 load balancer, and which fits long-lived WebSocket connections?</summary>
+
+An **L4** load balancer routes on transport-layer facts, the source and destination IP addresses and ports, and passes the TCP stream through without reading it. An **L7** load balancer reads the application protocol, such as HTTP paths, headers or cookies, and can route on them. A chat socket is opened once and then stays on its server, so there is nothing for L7 to route on after the handshake. L4 is enough and does less work per connection. Modern L7 balancers can carry WebSockets too, so L7 is not wrong, just not needed.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · How is pub/sub different from a message queue?</summary>
+
+A **message queue** stores each message until one consumer processes it and deletes it, so it spreads work across workers. **Pub/sub** copies each message to every current subscriber of a topic, and the publisher does not know who they are. Chat routing is a pub/sub problem: "whoever holds User B's socket, here is a message for B." The choice also decides durability. A queue keeps messages until they are handled, while a lightweight pub/sub such as Redis Pub/Sub keeps nothing, which is why the Inbox has to be the durable copy.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What does a DynamoDB global secondary index give you, and what does it cost?</summary>
+
+A **GSI** is a second copy of a table's items keyed differently, so you can query by an attribute that is not the table's key. In this design, `ChatParticipant` is keyed by `chatId`, and a GSI keyed by `participantId` answers "all chats for this user." DynamoDB updates the index asynchronously, so GSI reads are only eventually consistent: a user just added to a chat may not see it in their chat list for a moment. Every table write that touches the index also uses index write capacity, and if the index runs short, writes to the base table are throttled.
+
+</details>
+
 ### 🎯 Requirements and Estimates
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What requirements would you commit to for a WhatsApp-style chat, and what is out of scope?</summary>
+<summary><strong>Q5 · Mid</strong> · What requirements would you commit to for a WhatsApp-style chat, and what is out of scope?</summary>
 
 Core functional: group chats of 2 to 100 participants, send and receive messages, receive messages sent while offline (up to 30 days), and send and receive media. Non-functional: delivery under 500 ms to available users, guaranteed deliverability, billions of users at high throughput, no longer central storage than necessary, and resilience to single-component failures. Audio and video calls, business interactions, registration and profiles, exhaustive security and spam prevention are below the line. Offline delivery is the requirement many candidates miss, and it drives the Inbox design.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Why a WebSocket instead of REST, and why does the load balancer need to be L4?</summary>
+<summary><strong>Q6 · Senior</strong> · Do the capacity math for 1B users. How many chat servers do you need?</summary>
 
-Chat has high-frequency updates in both directions, so a bi-directional socket opened when the app starts beats polling. Commands such as `sendMessage` and server pushes such as `newMessage` travel over it, and the client acks each push. A plain TLS connection would also work. An L4 load balancer fits because it just forwards TCP, so millions of long-lived connections cost it little and it does not need to understand the WebSocket upgrade. L7 balancers can carry WebSockets too, but they terminate and track every connection, which is extra cost for no benefit here.
-
-</details>
-
-<details>
-<summary><strong>Q3 · Senior</strong> · Do the capacity math for 1B users. How many chat servers do you need?</summary>
-
-Assume about 200M of 1B users are connected at once. WhatsApp famously served 1 to 2M connections per host, so you need hundreds of chat servers. The interesting consequence is routing: the sender and recipients will usually be on different hosts. Do these estimates just in time, at the moment you hit the scaling bottleneck, rather than up front.
+Assume about 200M of 1B users are connected at once. WhatsApp reached 1M connections on one server in 2011 and over 2M in 2012, so plan on 1 to 2M per host and you need hundreds of chat servers. The interesting consequence is routing: the sender and recipients will usually be on different hosts. Do these estimates just in time, at the moment you hit the scaling bottleneck, rather than up front.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · How does end-to-end encryption change the design?</summary>
+<summary><strong>Q7 · Senior</strong> · How does end-to-end encryption change the design?</summary>
 
-Messages are scrambled on the sender's phone with keys only the participants hold, so the server stores and relays ciphertext it cannot read. The architecture (Inbox, pub/sub, 30-day retention) is unchanged, because it moves opaque payloads. Each device has its own keys, so for 1:1 chats the sender encrypts once per recipient device, which fits the per-client Inbox. For groups, a per-sender group key (Sender Keys) means one encryption per message, with that key distributed pairwise to each device. The cost is features that need to read content, such as server-side search, which has to move to the client. Exhaustive security is out of scope here, so mention it and move on unless the interviewer asks.
+The server stores and relays ciphertext it cannot read, so the Inbox, pub/sub and 30-day retention are unchanged. They move opaque payloads. What changes:
+
+- **1:1 chats:** each device has its own identity key, and the sender encrypts the message once per device, for the recipient's devices and the sender's own other devices. This is why a per-client Inbox fits.
+- **Groups:** each sender shares a **Sender Key** with every member device once, then encrypts each message once, and the server fans that single ciphertext out. When a member leaves, everyone discards their Sender Key and starts over.
+- **Media:** the device encrypts the file with a random key, uploads the ciphertext to blob storage, and puts the key and a hash in the message.
+
+The cost is that features which read content, such as server-side search, move to the client.
 
 </details>
 
 ### 🗄️ Data Model, Core Flow and Delivery
 
 <details>
-<summary><strong>Q5 · Mid</strong> · What are the core entities and tables, and how do you query "all chats for a user"?</summary>
+<summary><strong>Q8 · Mid</strong> · What are the core entities and tables, and how do you query "all chats for a user"?</summary>
 
 Entities are User, Client (a user's device), Chat, ChatParticipant, Message, Attachment and Inbox. In DynamoDB, `Chat` has `chatId` as key, and `ChatParticipant` has a composite key of `chatId` plus `participantId`, so a range query on `chatId` returns every participant. A **GSI** with `participantId` as partition key and `chatId` as sort key answers "all chats for a user", and DynamoDB keeps it in sync with the base table.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Why model 1:1 chats as a special case of group chats?</summary>
+<summary><strong>Q9 · Senior</strong> · Why model 1:1 chats as a special case of group chats?</summary>
 
 A 1:1 chat is just a chat with 2 participants, so one model, one fan-out path and one delivery path serve both and there is nothing special to maintain. The group limit of 100 bounds fan-out per message. The trade-off is that 1:1 inherits the group machinery, which is fine at this scale.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Walk me through sending a message end to end.</summary>
+<summary><strong>Q10 · Senior</strong> · Walk me through sending a message end to end.</summary>
 
 Upload any attachment first and get an `attachmentId`. The client sends `sendMessage` over its WebSocket. The chat server looks up participants, then writes the Message row and an Inbox entry per recipient client (one transaction for small chats), and returns SUCCESS with the message ID only after those writes are durable. It then publishes to each recipient user's pub/sub topic, and the chat servers subscribed to those topics push `newMessage` to connected clients. Each client acks, and that client's Inbox entry is deleted. Offline clients keep their entry until they reconnect.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Mid</strong> · A user was offline for three days. What happens when they reconnect?</summary>
+<summary><strong>Q11 · Mid</strong> · A user was offline for three days. What happens when they reconnect?</summary>
 
 On connect, the chat server reads the user's Inbox for undelivered message IDs, loads each message from the Message table, pushes it with `newMessage`, waits for the client ack, then deletes that Inbox entry. When the Inbox is drained the client is in sync. Entries and messages older than 30 days are removed by cleanup.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · Why must clients acknowledge messages?</summary>
+<summary><strong>Q12 · Senior</strong> · Why must clients acknowledge messages?</summary>
 
-The ack is the only proof that a message reached the device, so the server deletes the Inbox entry only after it. If the connection drops before the ack, the entry stays and the message is redelivered on reconnect, which gives at-least-once delivery. Because redelivery is possible, clients should treat `messageId` as idempotent so a retry does not show twice.
-
-</details>
-
-<details>
-<summary><strong>Q10 · Senior</strong> · Why does the Inbox hold message IDs while content lives in the Message table, and why is cleanup a requirement?</summary>
-
-Content is stored once in the Message table and each recipient client gets only a small Inbox pointer, so a group message is not copied per recipient. The reconnect loop looks each ID up in the Message table. The "stored no longer than necessary" requirement is enforced by a cron job deleting messages and inbox entries older than 30 days. Without it both tables grow without bound and user data is held too long.
+The ack is the only proof that a message reached the device, so the server deletes the Inbox entry only after it. If the connection drops before the ack, the entry stays and the message is redelivered on reconnect, which gives **at-least-once** delivery. Because redelivery is possible, clients should treat `messageId` as an idempotency key and ignore a message they already hold, so a retry does not show twice.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · Where can a message get lost, and how does the design cover each spot?</summary>
+<summary><strong>Q13 · Senior</strong> · Why does the Inbox hold message IDs while content lives in the Message table, and why is cleanup a requirement?</summary>
+
+Content is stored once in the Message table and each recipient client gets only a small Inbox pointer, so a group message is not copied per recipient. The reconnect loop looks each ID up in the Message table. The "stored no longer than necessary" requirement is enforced by a cron job deleting messages and inbox entries older than 30 days. Without it both tables grow without bound and user data is held too long. DynamoDB TTL is a cheaper alternative, but it deletes expired items only within a few days of expiry, so reads must still skip expired rows.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · Where can a message get lost, and how does the design cover each spot?</summary>
 
 Before the commit, the sender gets FAILURE, not SUCCESS, so it can retry. After the commit, the message and Inbox entries are durable. If delivery to an offline client fails, the entry remains until reconnect. The residual gap is a lost pub/sub notification to a client that is online: the Inbox still holds the entry, but nothing pushes it until the client reconnects or fetches. Close it by re-pushing Inbox entries that stay unacked past a timeout, or by having connected clients periodically sync their Inbox.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Senior</strong> · Why not send attachments through the chat server or store them in the database?</summary>
+<summary><strong>Q15 · Senior</strong> · Why not send attachments through the chat server or store them in the database?</summary>
 
-Storing media in the database is slow and expensive, and sending it through the chat server loads a real-time tier with bandwidth and storage work. The better design, and how WhatsApp works, is a separate HTTP attachment service backed by S3 with presigned URLs. The sender uploads directly to S3 and gets an `attachmentId`, the chat message carries only that reference, and the receiver asks for a presigned download URL. This decouples media from real-time messaging.
+Storing media in the database is slow and expensive, and sending it through the chat server loads a real-time tier with bandwidth and storage work. The better design, and how WhatsApp works, is a separate HTTP upload path backed by object storage such as S3 with presigned URLs. The sender uploads directly to S3 and gets an `attachmentId`, the chat message carries only that reference, and the receiver asks for a presigned download URL. This decouples media from real-time messaging.
 
 </details>
 
 ### 🌐 Routing and Presence at Scale
 
 <details>
-<summary><strong>Q13 · Mid</strong> · Why does simply adding more chat servers not work?</summary>
+<summary><strong>Q16 · Mid</strong> · Why does simply adding more chat servers not work?</summary>
 
 Each user holds a socket to one server, so the sender and recipients may sit on different servers with no way to reach each other. A server only knows the connections in its own hash map of `userId` to WebSocket. Adding hosts without a routing mechanism means messages do not reach users connected elsewhere.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Senior</strong> · Compare a Kafka topic per user, consistent hashing with ZooKeeper, and pub/sub for routing.</summary>
+<summary><strong>Q17 · Senior</strong> · Compare a Kafka topic per user, consistent hashing with ZooKeeper, and pub/sub for routing.</summary>
 
-A Kafka topic per user means billions of topics, which Kafka is not designed for, with unmanageable overhead. Consistent hashing pins each user to a server and ZooKeeper tracks the mapping so servers can forward messages. It works but needs complex coordination. The best option offloads routing to a pub/sub system where a topic per user is cheap (Redis Pub/Sub or an SNS and SQS style service): each chat server subscribes for the users connected to it, and a sender publishes to the recipient's topic. It decouples routing from server coordination, scales horizontally and handles server failures gracefully.
+- **Kafka topic per user:** billions of topics, each with its own partition files and metadata. Kafka is not designed for that.
+- **Consistent hashing:** pins each user to a server, and ZooKeeper tracks the mapping so servers can forward messages to each other. It works but needs complex coordination and careful rebalancing.
+- **Pub/sub with a channel per user:** each chat server subscribes for the users connected to it, and a sender publishes to the recipient's channel.
+
+Pub/sub wins, but only with a system where a channel is nearly free, such as **Redis Pub/Sub**, whose channels are just lists of subscriber connections. Managed topic services do not fit one topic per user: Amazon SNS defaults to 100,000 standard topics per account.
 
 </details>
 
 <details>
-<summary><strong>Q15 · Staff</strong> · Describe the pub/sub routing in detail, including what changes when a user connects or disconnects.</summary>
+<summary><strong>Q18 · Staff</strong> · Describe the pub/sub routing in detail, including what changes when a user connects or disconnects.</summary>
 
 When User B connects to Chat Server 1, that server subscribes to B's topic. User A, on Chat Server 2, sends to B and C: Server 2 publishes to topics B and C, Server 1 and Server 3 receive them and push over WebSocket, and clients ack. When B disconnects, the server unsubscribes, and later messages stay in B's Inbox. The coordination burden of consistent hashing disappears because the subscription itself is the routing table. The trade-off is that routing is only as reliable as the pub/sub layer, so the Inbox, not pub/sub, remains the source of truth for delivery.
 
 </details>
 
 <details>
-<summary><strong>Q16 · Staff</strong> · A chat server holding 1 to 2M connections crashes. What happens to users and messages?</summary>
+<summary><strong>Q19 · Staff</strong> · A chat server holding 1 to 2M connections crashes. What happens to users and messages?</summary>
 
-Clients lose their sockets, reconnect through the L4 load balancer to other servers, and those servers subscribe to their topics. Messages sent during the gap were already written to each client's Inbox before delivery, so nothing is lost, and the reconnect flow drains them. Messages are never stored only on a chat server, which is what makes the tier stateless and resilient. The cost is a reconnect burst across the remaining servers, so keep headroom.
+Clients lose their sockets, reconnect through the L4 load balancer to other servers, and those servers subscribe to their topics. Messages sent during the gap were already written to each client's Inbox before delivery, so nothing is lost, and the reconnect flow drains them. Messages are never stored only on a chat server, which is what makes the tier stateless and resilient. The cost is a reconnect burst across the remaining servers, so keep headroom and have clients reconnect with jittered backoff.
 
 </details>
 
 <details>
-<summary><strong>Q17 · Staff</strong> · How would you add online presence and "last seen" without overloading the system?</summary>
+<summary><strong>Q20 · Staff</strong> · How would you add online presence and "last seen" without overloading the system?</summary>
 
-Never broadcast every status change to every contact: with billions of users that write and fan-out cost dwarfs messaging. Have the client heartbeat over its existing WebSocket, and let the chat server refresh a presence key with a short TTL (a few heartbeat intervals) in an in-memory store such as Redis, and a missed TTL means offline. Push presence only to users who currently have that chat open, by subscribing when the chat screen opens, and fetch "last seen" lazily on open. Debounce flapping connections and honour the user's privacy setting before revealing anything. The trade-off is that presence is approximate and seconds stale, which users accept.
+Never broadcast every status change to every contact: with billions of users that write and fan-out cost dwarfs messaging. Have the client heartbeat over its existing WebSocket, and let the chat server refresh a presence key with a short TTL (a few heartbeat intervals) in an in-memory store such as Redis, and a missed TTL means offline. Refreshing a key on every heartbeat is millions of small writes a second at this scale, so keep it in the in-memory store only, and write the durable "last seen" timestamp once, on disconnect. Push presence only to users who currently have that chat open, by subscribing when the chat screen opens, and fetch "last seen" lazily on open. Debounce flapping connections and honour the user's privacy setting before revealing anything. The trade-off is that presence is approximate and seconds stale, which users accept.
+
+</details>
+
+<details>
+<summary><strong>Q21 · Senior</strong> · Messages can reach the server out of order. How do all clients show a chat in the same order?</summary>
+
+Let the server decide the order, not the senders' phone clocks, which can be wrong. Stamp each message when the server accepts it, using NTP-synced server time or a per-chat sequence number, and have every client sort by that value. All clients then agree, even if messages arrive at a device in a different order. The trade-off is that a message can occasionally appear above one the user sent slightly later. Guaranteeing true send order would need buffering for late messages, which adds the delay chat users mind most.
 
 </details>
 
 ### 📱 Multi-Device and Fan-Out
 
 <details>
-<summary><strong>Q18 · Senior</strong> · How does the design change to support a user's phone, laptop and tablet?</summary>
+<summary><strong>Q22 · Senior</strong> · How does the design change to support a user's phone, laptop and tablet?</summary>
 
 The per-user Inbox no longer works, because the laptop may be off while the phone has the message. Add a **Clients table** keyed by user, make the Inbox **per-client**, look up all of a user's clients when sending, and write one Inbox entry per client. The pub/sub side does not change, because chat servers still subscribe by `userId`. Each client then drains its own Inbox independently, so an ack removes only that client's entry.
 
 </details>
 
 <details>
-<summary><strong>Q19 · Staff</strong> · What is the cost of per-client inboxes, and how do you control it?</summary>
+<summary><strong>Q23 · Staff</strong> · What is the cost of per-client inboxes, and how do you control it?</summary>
 
-Every message is multiplied by the client count, so unbounded devices directly inflate storage and delivery fan-out. Limit clients per account (for example 3) and deactivate dead clients so you are not storing messages for devices that no longer exist. The Clients table also needs a lifecycle for removal.
+Every message is multiplied by the client count, so unbounded devices directly inflate storage and delivery fan-out. Limit clients per account (the design uses 3, and real WhatsApp allows a phone plus up to four companion devices) and deactivate dead clients so you are not storing messages for devices that no longer exist. The Clients table also needs a lifecycle for removal.
 
 </details>
 
 <details>
-<summary><strong>Q20 · Mid</strong> · Walk me through creating a group chat and the commands the client and server exchange.</summary>
+<summary><strong>Q24 · Mid</strong> · Walk me through creating a group chat and the commands the client and server exchange.</summary>
 
 The client sends `createChat` with the participants and a name over its WebSocket. The chat server, inside a transaction, inserts the `Chat` row and one `ChatParticipant` row per user, then returns the `chatId`. Other commands are `sendMessage`, `createAttachment` and `modifyChatParticipants` (ADD or REMOVE). The server pushes `chatUpdate` and `newMessage`, and the client answers each push with `RECEIVED`. DynamoDB is chosen here for fast key/value performance and scalability.
 
 </details>
 
 <details>
-<summary><strong>Q21 · Staff</strong> · One message goes to a 100-person group where everyone has 3 devices. What does the write path cost?</summary>
+<summary><strong>Q25 · Staff</strong> · One message goes to a 100-person group where everyone has 3 devices. What does the write path cost?</summary>
 
 One Message row, up to 300 Inbox entries (100 users times 3 clients, fewer for the sender if you skip it), and 100 pub/sub publishes, one per recipient user topic. That is why chats are capped at 100 and clients at 3. That cannot be one DynamoDB transaction, which is capped at 100 items. Write the Message row first, then the Inbox entries in idempotent batches keyed by (client, message ID), and return SUCCESS only after all of them land, so a retry after a partial failure just rewrites the same entries. Delivery then happens in parallel across the chat servers that hold the subscriptions.
 
 </details>
+
+### 📖 Sources
+
+- MDN, [The WebSocket API](https://developer.mozilla.org/en-US/docs/Web/API/WebSockets_API) and [Using server-sent events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events). Two-way sockets compared with one-way event streams.
+- F5, [What Is Layer 4 Load Balancing?](https://www.f5.com/glossary/layer-4-load-balancing). L4 routing on IP addresses and ports compared with L7 routing on HTTP content.
+- AWS, [What is Pub/Sub Messaging?](https://aws.amazon.com/what-is/pub-sub-messaging/), [Global secondary indexes in DynamoDB](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.html) and [Amazon SNS quotas](https://docs.aws.amazon.com/general/latest/gr/sns.html). Pub/sub against queues, eventually consistent GSI updates and their write capacity, and the 100,000 standard topics per account default.
+- WhatsApp, [WhatsApp Encryption Overview](https://www.whatsapp.com/security/WhatsApp-Security-Whitepaper.pdf), and Engineering at Meta, [How WhatsApp enables multi-device capability](https://engineering.fb.com/2021/07/14/security/whatsapp-multi-device/). Per-device keys, client fan-out for 1:1 chats, Sender Keys with server fan-out for groups, encrypted media in a blob store, and the phone plus four companion devices.
+- High Scalability, [The WhatsApp Architecture Facebook Bought For $19 Billion](https://highscalability.com/the-whatsapp-architecture-facebook-bought-for-19-billion/). 1M connections per server in 2011, over 2M in 2012, and media uploaded to an HTTP server.
 
 ---
 

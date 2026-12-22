@@ -508,24 +508,54 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: The Building Blocks
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is a CDN, and what happens when a user asks for a photo the nearest edge does not have yet?</summary>
+
+A **CDN** is a network of edge servers (points of presence) that keep cached copies of content close to users. DNS sends the request to the nearest edge. On a **hit**, the edge returns the file at once. On a **miss**, it fetches the file from the origin (here an S3 bucket), streams it to the user and keeps a copy for the next request. So the first viewer in Singapore of a photo stored in us-east-1 pays the long trip, and the viewers after them get it from the Singapore edge. Photos suit this well because they never change once uploaded.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is a pre-signed URL, and why do clients upload media through one instead of through your API?</summary>
+
+A **pre-signed URL** is a link your backend signs with its own credentials. It lets whoever holds it perform one specific action, such as a `PUT` to one object key, until it expires. The client sends the bytes straight to S3, so app servers only hand out the URL and record metadata. They never carry gigabytes of video. The URL can do no more than its creator is allowed to do, and only for the key and time window you set. For example, `POST /posts` returns a URL that accepts one upload to that post's key for the next hour.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is a Redis sorted set, and why is it a good shape for a precomputed feed?</summary>
+
+A **sorted set** holds unique members, each with a numeric score, and keeps them ordered by score. Redis stores it as a skip list plus a hash table, so `ZADD` costs O(log N) and reading the newest N entries needs no sorting at read time. For a feed, the key is `feed:{userId}`, each member is a `postId` and the score is the post time. Members are unique, so adding the same post twice only rewrites its score and never duplicates it. `ZREMRANGEBYRANK` trims old entries so each feed stays bounded.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Why does the Post Service put new posts on a queue instead of updating followers' feeds itself?</summary>
+
+A **message queue** holds work durably until a separate worker takes it. The Post Service saves the post, enqueues its `postId` and returns. The fan-out service then reads the queue at its own pace. Post latency no longer depends on follower count, bursts are absorbed, and a failed fan-out is retried instead of lost. The cost is that followers see the post a little later, which the 2-minute freshness budget allows. For example, an account with 50,000 followers gets its response in milliseconds while 50,000 feed writes drain in the background.
+
+</details>
+
 ### 📐 Requirements and Data Model
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the requirements and scale for an Instagram design?</summary>
+<summary><strong>Q5 · Mid</strong> · What are the requirements and scale for an Instagram design?</summary>
 
 Functional: create posts with photos or videos and a caption, follow users, and see a chronological feed of posts from people you follow. Non-functional: availability over consistency (eventual consistency up to **2 minutes**), feed responses under **500ms**, instant media rendering and **500M DAU** with 100M posts per day. Likes, comments, search, stories and live are out of scope.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What are the core entities, and how do you key the tables?</summary>
+<summary><strong>Q6 · Mid</strong> · What are the core entities, and how do you key the tables?</summary>
 
-User, Post (one entity for photos and videos), Media (the bytes in S3) and Follow (one-directional). In DynamoDB, the Follow table uses `followerId` as partition key and `followedId` as sort key, to list who a user follows. The Post table uses `userId` as partition key and a composite of `createdAt` and `postId` as sort key, for chronological order and uniqueness. A GSI on Follow with `followedId` as partition key and `followerId` as sort key finds followers. Instagram itself uses PostgreSQL for post metadata, so SQL can scale to this.
+User, Post (one entity for photos and videos), Media (the bytes in S3) and Follow (one-directional). In DynamoDB, the Follow table uses `followerId` as partition key and `followedId` as sort key, to list who a user follows. The Post table uses `userId` as partition key and a composite of `createdAt` and `postId` as sort key, for chronological order and uniqueness. A GSI on Follow with `followedId` as partition key and `followerId` as sort key finds followers. Instagram itself shards post data across PostgreSQL servers, so SQL can scale to this.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Should the Post Service and the Follow Service share a database?</summary>
+<summary><strong>Q7 · Mid</strong> · Should the Post Service and the Follow Service share a database?</summary>
 
 It is a trade-off. Separate databases give isolation, independent scaling and technology freedom, but need distributed transactions or eventual consistency and add operations. A shared one gives simpler transactions and integrity, but tighter coupling and the risk that one service's queries hurt the other. Many production systems start shared and separate later. Here sharing is fine, since the domains are related. Note that separate services do not require separate databases: the Follow Service is split out because following happens less often than posting and viewing, so each service scales on its own while both use one store.
 
@@ -534,65 +564,79 @@ It is a trade-off. Separate databases give isolation, independent scaling and te
 ### 📰 Feed Generation
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Why does fan-out on read fail at 500M DAU?</summary>
+<summary><strong>Q8 · Senior</strong> · Why does fan-out on read fail at 500M DAU?</summary>
 
-Following 1,000+ accounts means 1,000+ queries per feed. DynamoDB batches are limited to 100 items and 16MB, so 1,000 accounts needs at least 10 batch operations. Problems: **read amplification** on every refresh, **repeated work** since users share followees, and **unpredictable latency** depending on follow count. The numbers: 500M DAU refreshing 5 times a day is **2.5 billion feed generations per day**, peaking above 150,000 requests per second. You would either overprovision hugely or break the 500ms target.
+A user following 1,000 accounts needs recent posts from 1,000 partitions on every refresh. DynamoDB's `BatchGetItem` cannot help: it fetches up to 100 items (16MB) by exact primary key, and "latest posts of user X" is a range query, so each followee costs its own `Query`. The problems are **read amplification** on every refresh, **repeated work** since users share followees, and **unpredictable latency** that grows with follow count. At 500M DAU refreshing 5 times a day that is **2.5 billion feed generations per day**, peaking above 150,000 requests per second. You would either overprovision hugely or break the 500ms target.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Mid</strong> · A cache in front of the Posts table seems easy. Why isn't it enough?</summary>
+<summary><strong>Q9 · Mid</strong> · A cache in front of the Posts table seems easy. Why isn't it enough?</summary>
 
 You can key it as `feed:{user_id}:{cursor}` to a list of post IDs. But the cache must be massive to get a good hit rate at this scale, and misses still do the expensive fan-out reads over all followed users. It treats the symptom, not the cause, which is doing the work at read time, when users expect immediate results.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Walk me through fan-out on write, including the Redis data model.</summary>
+<summary><strong>Q10 · Senior</strong> · Walk me through fan-out on write, including the Redis data model.</summary>
 
-When a post is created, store its metadata and media as before, and put the `postId` on a **queue**. The Feed Fan-out Service reads the Follows table (using the GSI on `followedId`) and prepends the postId to each follower's feed. Each feed is a Redis **sorted set** at `feed:{user_id}`, with `postId` members scored by timestamp. A feed read becomes one fast Redis read. The cost is write amplification and extra storage.
-
-</details>
-
-<details>
-<summary><strong>Q7 · Senior</strong> · How do you turn the list of postIds into a full feed response?</summary>
-
-Three options. Fetch each post from DynamoDB, which adds a query per feed request. Cache full metadata in the feed, which is faster but uses more memory and causes consistency issues. Or a **hybrid**: feed IDs in a ZSET plus a short-lived post metadata cache in a Redis HASH. Read metadata from Redis, batch-fetch the misses from DynamoDB with `BatchGetItem` and update the cache. That balances performance and memory. If a caption changes, invalidate that post's cache entry.
+When a post is created, store its metadata and media as before, and put the `postId` on a **queue**. The Feed Fan-out Service reads the Follows table (using the GSI on `followedId`) and adds the postId to each follower's feed. Each feed is a Redis **sorted set** at `feed:{user_id}`, with `postId` members scored by timestamp. A feed read becomes one fast Redis read. The cost is write amplification and extra storage, much of it spent on followers who rarely open the app. That is why the standard texts favor pull for inactive users and celebrities.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Staff</strong> · How do you handle celebrities, and how do you pick the threshold?</summary>
+<summary><strong>Q11 · Senior</strong> · How do you turn the list of postIds into a full feed response?</summary>
+
+Three options. Fetch each post from DynamoDB, which adds a query per feed request. Cache full metadata in the feed, which is faster but uses more memory and causes consistency issues. Or a **hybrid**: feed IDs in a ZSET plus a short-lived post metadata cache in a Redis HASH. Read metadata from Redis, batch-fetch the misses from DynamoDB with `BatchGetItem` (which works here because you now know each post's exact key) and update the cache. That balances performance and memory. If a caption changes, invalidate that post's cache entry.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · How do you handle celebrities, and how do you pick the threshold?</summary>
 
 A post by an account with millions of followers triggers millions of Redis writes. Use a **hybrid**. Above a threshold such as **100,000 followers**, do not fan out. Just store the post in the Posts table. On a feed read, take the precomputed feed from Redis, query the Posts table for recent posts from the celebrities this user follows, merge chronologically and return. Tuning cuts both ways. Set the threshold too high and few accounts are skipped, so large accounts still cause heavy write amplification. Set it too low and many accounts are merged at read time, which slows feeds for too many users. Users who follow many celebrities get slower feeds, so set SLAs per segment and consider extra caching for celebrity posts.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · An interviewer asks what happens if your Redis feed store goes down.</summary>
+<summary><strong>Q13 · Staff</strong> · An interviewer asks what happens if your Redis feed store goes down.</summary>
 
-State it before being asked. Without persistence you could lose all feed data and degrade the service. Use **Redis Sentinel** for failover, **Redis Cluster** to shard across nodes and persistence with AOF or RDB snapshots to recover. Because a feed is a precomputed view over the Posts and Follows tables, the fallback is the slower fan-out on read.
+State it before being asked. Without persistence you lose every precomputed feed and fall back to slow reads. Run replicas with automatic failover: **Redis Sentinel** does this for a non-clustered primary, and **Redis Cluster** shards the data and handles its own failover, so you pick one, not both. Add AOF persistence if a cold restart must not lose feeds; with the default fsync every second, a crash loses about one second of writes. Because a feed is a view derived from the Posts and Follows tables, the last resort is rebuilding it with fan-out on read.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Senior</strong> · A fan-out worker crashes after writing to half of a user's 50,000 followers. What happens?</summary>
+
+The queue redelivers the message, because the worker never acknowledged it, and another worker starts the fan-out again. That is safe only if each feed write is **idempotent**. With a sorted set it is: `ZADD` of a `postId` that is already present just sets the same score again, so the first 25,000 followers do not get a duplicate. A Redis list would need a check before each push. For very large follower lists, split the fan-out into batches with their own messages, so a crash repeats one batch rather than the whole job.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Senior</strong> · The page says the feed score can be a timestamp or a time-sortable <code>postId</code>. Which do you use?</summary>
+
+Use the timestamp in milliseconds and keep the ID as the member. Redis stores scores as 64-bit floating point numbers, which hold integers exactly only up to 2^53. A 64-bit time-sortable ID, such as Instagram's (41 bits of milliseconds, 13 bits of shard ID, 10 bits of sequence), goes far past that, so the score is only a rounded copy of the ID and IDs created in the same millisecond can share one score. Time order survives, because rounding never reorders values and the millisecond sits in the top bits, but the score no longer names one post, so a score-based cursor can skip or repeat entries. A millisecond timestamp is exact and fits easily. Posts with equal scores are ordered by member, so page with the pair (score, postId).
 
 </details>
 
 ### 🖼️ Media
 
 <details>
-<summary><strong>Q10 · Senior</strong> · How do you upload a 4GB video?</summary>
+<summary><strong>Q16 · Senior</strong> · How do you upload a 4GB video?</summary>
 
-One HTTP request is usually capped below 2GB, and big uploads are fragile. Call `POST /posts` to create the metadata with an upload status of `pending`, and return a **pre-signed URL**, valid for a limited time such as 1 hour. The client uses S3's **multipart upload** to send chunks straight to S3, and S3 reassembles them. The same approach is used in the Dropbox and YouTube breakdowns.
-
-</details>
-
-<details>
-<summary><strong>Q11 · Staff</strong> · Who marks the upload complete, the client or the server?</summary>
-
-A client PATCH is simple but less reliable, since you trust the client to report completion. The better choice is **server-driven**. Configure S3 event notifications to trigger a Lambda or background job on multipart completion, which writes the `object_key` and sets the status to `complete`. It is more complex but gives stronger consistency, and most production systems choose it.
+Use **multipart upload**. A single S3 `PUT` tops out at 5GB, and AWS recommends multipart from 100MB, because one long request over a phone network fails often and must restart from zero. `POST /posts` creates the metadata with an upload status of `pending`. The backend starts a multipart upload and returns a **pre-signed URL for each part**. The client uploads the parts in parallel and retries only the parts that fail, then the upload is completed and S3 joins the parts. Parts are 5MiB to 5GiB, with at most 10,000 per object.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · How do you make photos and videos render instantly worldwide?</summary>
+<summary><strong>Q17 · Staff</strong> · Who marks the upload complete, the client or the server?</summary>
+
+A client PATCH is simple but less reliable, since you trust the client to report completion. The better choice is **server-driven**. Subscribe to the `s3:ObjectCreated:CompleteMultipartUpload` event, which triggers a Lambda or background job that writes the `object_key` and sets the status to `complete`. It is more complex but gives stronger consistency, and most production systems choose it. S3 delivers these events at least once and not always in order, so make the handler idempotent, for example a conditional update from `pending` to `complete`.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Staff</strong> · How do you make photos and videos render instantly worldwide?</summary>
 
 Serving directly from S3 is slow for distant users (for example Singapore versus us-east-1), expensive and sends the same huge file to every device. Put a **CDN** such as CloudFront in front so media is cached at the nearest edge. Better, run a media processing service on upload to create variants, such as different resolutions and WebP for images and multiple quality levels with adaptive streaming for video. The CDN serves the variant that fits the device and network. The cost is more storage and upload-pipeline latency. For viral content, warm caches ahead of time in regions where you predict high viewership.
 
@@ -601,18 +645,26 @@ Serving directly from S3 is slow for distant users (for example Singapore versus
 ### 📈 Capacity and Evolution
 
 <details>
-<summary><strong>Q13 · Senior</strong> · Estimate the storage you need.</summary>
+<summary><strong>Q19 · Senior</strong> · Estimate the storage you need.</summary>
 
 Media: 100M posts per day * ~2MB = **200TB per day**, about **750PB over 10 years**. S3 can hold it, but it is expensive, so move rarely accessed media to cheaper storage such as Glacier. Metadata: 100M * 1KB = **100GB per day**, and cold data can move to S3 if DynamoDB cost is a concern. The general rule is that warmer storage costs more, so move infrequently used data down a level.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · You would not build all of this on day one. How does the design evolve from 1M to 500M DAU, and what tells you it is time for each step?</summary>
+<summary><strong>Q20 · Staff</strong> · You would not build all of this on day one. How does the design evolve from 1M to 500M DAU, and what tells you it is time for each step?</summary>
 
-Start simple: fan-out on read over well-indexed tables in one database (Instagram itself runs post metadata on PostgreSQL), S3 for media behind a CDN, and presigned uploads. Add **precomputed Redis feeds** when feed latency or read cost from fan-out on read threatens the 500ms target. Add the **celebrity hybrid** when large accounts make fan-out writes spike and fall behind the 2-minute freshness window. Add **media variants** and adaptive streaming when mobile and distant users dominate traffic and bandwidth cost. Tier cold media to Glacier once storage cost matters, at about 200TB of new media a day. Each step adds operational cost, so tie it to a measured symptom rather than adding it up front.
+Start simple: fan-out on read over well-indexed tables in one database (Instagram itself runs post data on sharded PostgreSQL), S3 for media behind a CDN, and presigned uploads. Add **precomputed Redis feeds** when feed latency or read cost from fan-out on read threatens the 500ms target. Add the **celebrity hybrid** when large accounts make fan-out writes spike and fall behind the 2-minute freshness window. Add **media variants** and adaptive streaming when mobile and distant users dominate traffic and bandwidth cost. Tier cold media to Glacier once storage cost matters, at about 200TB of new media a day. Each step adds operational cost, so tie it to a measured symptom rather than adding it up front.
 
 </details>
+
+### 📖 Sources
+
+- Instagram Engineering, [Sharding & IDs at Instagram](https://web.archive.org/web/2023if_/https://instagram-engineering.com/sharding-ids-at-instagram-1cf5a71e5a5c) (archived copy). Covers sharding post data across PostgreSQL and the 64-bit time-sortable ID: 41 bits of time, 13 bits of shard ID, 10 bits of sequence.
+- Alex Xu, ByteByteGo, [Design a News Feed System](https://bytebytego.com/courses/system-design-interview/design-a-news-feed-system). Covers fanout on write vs read, the hybrid for celebrities, wasted work on inactive users, and storing only IDs in the feed cache.
+- Redis, [Sorted sets](https://redis.io/docs/latest/develop/data-types/sorted-sets/), [ZADD](https://redis.io/docs/latest/commands/zadd/), [Sentinel](https://redis.io/docs/latest/operate/oss_and_stack/management/sentinel/) and [Persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/). Covers the skip list plus hash table, O(log N) adds, the 2^53 score precision limit, Sentinel being for non-clustered Redis, and AOF fsync every second.
+- AWS, [Multipart upload](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html), [its limits](https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html), [Uploading objects](https://docs.aws.amazon.com/AmazonS3/latest/userguide/upload-objects.html), [presigned URLs per part](https://aws.amazon.com/blogs/compute/uploading-large-objects-to-amazon-s3-using-multipart-upload-and-transfer-acceleration/) and [S3 event types](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html). Covers the 5GB single PUT limit, 100MB guidance, part sizes, the completion event and at-least-once event delivery.
+- AWS, [How CloudFront delivers content](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/HowCloudFrontWorks.html) and [BatchGetItem](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchGetItem.html). Covers edge hits and misses, and that a batch fetches up to 100 items or 16MB by primary key.
 
 ## 📚 Related Concepts
 

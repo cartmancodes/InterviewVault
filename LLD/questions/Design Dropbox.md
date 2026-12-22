@@ -669,24 +669,54 @@ The correct implementation stores sync state in a local SQLite database. The DB 
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: What the Design Rests On
+
+<details>
+<summary><strong>Q1 · Mid</strong> · A user renames a 2 GB file. What changes in the metadata store and what changes in the blob store?</summary>
+
+Only the metadata row changes. The name, path and timestamps live in the **metadata store**, a database built for small records that change and get queried, often inside a transaction. The bytes live in the **blob store** (S3), which holds large objects that are written once and read many times, keyed by an ID or a hash. A rename, a move or a new share touches one small row, and the 2 GB object is never copied. That split is why the two stores scale and fail independently.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · A presigned download URL expires in 5 minutes. A user starts a 20-minute download at minute 4. Does it fail?</summary>
+
+No. S3 checks the signature and expiry when the request starts, so a download that began before expiry keeps going. If the connection drops at minute 10, restarting with the same URL fails because it has expired. The client asks the backend for a fresh URL, which re-checks permission, and resumes from the last byte it has with a `Range` request. A presigned URL is a **bearer token**: whoever holds it can use it, as often as they like, until it expires.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is content-addressed storage, and why does it suit file chunks?</summary>
+
+The storage key is the hash of the content, for example the SHA-256 of a chunk. The same bytes always get the same key, so storing a chunk twice is a no-op, which gives **deduplication** for free. A key can never point at different bytes later, so the object is **immutable**, and a CDN can cache it forever without invalidation. The cost is deletion: many files may share one chunk, so you need reference counting or a garbage collector before removing anything.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is an HTTP range request, and what does it give a download client?</summary>
+
+The client asks for part of a file, such as `Range: bytes=0-8388607`, and the server answers **206 Partial Content** with just those bytes. A server shows support with `Accept-Ranges: bytes`. Range requests let a client resume an interrupted download from the last byte it has, and fetch several byte ranges in parallel over separate connections. `If-Range` with the ETag makes sure the file has not changed between the pieces. S3 and CDNs support it, so downloads need no chunk-aware API.
+
+</details>
+
 ### 📐 Requirements and Core Design
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the requirements, and which non-functional trade-off drives the design?</summary>
+<summary><strong>Q5 · Mid</strong> · What are the requirements, and which non-functional trade-off drives the design?</summary>
 
 Users upload, download and share files, and files sync across their devices. Files can be **up to 50 GB**, and once an upload is acknowledged the bytes must not be lost. The load-bearing choice is **availability over strict consistency**. A few seconds of sync delay is fine, which is what permits asynchronous sync, change feeds and CDN caching without coordinating global writes.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Why keep file bytes out of your application servers?</summary>
+<summary><strong>Q6 · Mid</strong> · Why keep file bytes out of your application servers?</summary>
 
 A single PUT cannot survive 50 GB: API Gateway caps payloads at 10 MB, proxies time out on idle connections and buffering large files in memory would need hundreds of GB of RAM. So clients upload **directly to S3 via presigned URLs**. Presigning is a local cryptographic operation with no S3 call, so the app tier handles only small JSON and can orchestrate thousands of concurrent transfers. This is a control plane versus data plane split.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · What entities and tables do you need?</summary>
+<summary><strong>Q7 · Mid</strong> · What entities and tables do you need?</summary>
 
 **User**, **File** (raw bytes in the blob store, not in a relational DB) and **FileMetadata** (`fileId`, `ownerId`, `name`, `size`, `fingerprint`, `chunks[]`, status). A separate **SharedFiles** table maps `(userId, fileId, permission)`. It is separate so granting access never rewrites the file record, and it answers "which files can this user see?"
 
@@ -695,85 +725,107 @@ A single PUT cannot survive 50 GB: API Gateway caps payloads at 10 MB, proxies t
 ### 📤 Uploads and Deduplication
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Walk me through uploading a 50 GB file.</summary>
+<summary><strong>Q8 · Senior</strong> · Walk me through uploading a 50 GB file.</summary>
 
-The client chunks the file and hashes each chunk and the whole file. S3 requires parts of at least 5 MB (except the last) and allows at most 10,000 parts, so a 50 GB file needs parts of roughly 6-10 MB, not 5 MB. The file service calls `CreateMultipartUpload` and returns one presigned URL per part. The client PUTs parts in parallel (4-8 streams) straight to S3 and PATCHes `(chunkId, ETag)` to the server. The server verifies with `ListParts`, then calls `CompleteMultipartUpload` with the ordered `(partNumber, ETag)` list. S3 assembles the object atomically, and no partial object is visible before that.
-
-</details>
-
-<details>
-<summary><strong>Q5 · Senior</strong> · Why does the server call <code>ListParts</code> when the client already reports the ETag?</summary>
-
-The client report is only a hint. The server compares the ETag S3 reports for that part with the one the client claimed. A client faking a chunk-complete cannot produce a valid ETag without uploading the bytes, and it gives an authoritative, server-verified progress count. It does not catch corruption in transit, because the ETag describes the bytes S3 received. For that, the client sends a `Content-MD5` or checksum header with each part, which S3 verifies on receipt.
+The client chunks the file and hashes each chunk and the whole file. S3 parts must be at least 5 MiB (except the last) and there can be at most 10,000, so 5 MiB parts top out at about 48.8 GiB, barely enough for 50 GB and too small for 50 GiB. Use parts of about 8-16 MiB. The file service calls `CreateMultipartUpload` and returns one presigned URL per part. The client PUTs parts in parallel (4-8 streams) straight to S3 and PATCHes `(chunkId, ETag)` to the server. The server verifies with `ListParts`, then calls `CompleteMultipartUpload` with the ordered `(partNumber, ETag)` list. S3 assembles the object atomically, and no partial object is visible before that.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · How do resumable uploads and deduplication work together?</summary>
+<summary><strong>Q9 · Senior</strong> · Why does the server call <code>ListParts</code> when the client already reports the ETag?</summary>
 
-The client sends the whole-file SHA-256 **fingerprint** before uploading. If a blob with that fingerprint is already `uploaded`, the server creates a new `FileMetadata` row pointing at the existing object and returns `alreadyExists`. Zero bytes move. Doing this across users is risky: anyone who learns a file's hash could claim a copy without having it, so production systems dedup only within one account or require proof that the client holds the bytes. Otherwise, if a multipart upload with that fingerprint is in progress, the server returns a per-chunk status map such as `[uploaded, uploaded, missing, ...]`, and the client requests URLs only for missing chunks. Blob keys are content-addressed (derived from the hash), so they are immutable.
+The client report is only a hint. The server compares the ETag S3 reports for that part with the one the client claimed. A client faking a chunk-complete cannot produce a valid ETag without uploading the bytes, and it gives an authoritative, server-verified progress count. It does not catch corruption in transit, because the ETag describes the bytes S3 received. For that, the client sends a part-level checksum, such as SHA-256 or CRC-64/NVME, with each part. S3 computes its own and rejects the part if they differ.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · A user edits one sentence in a 1 GB document. How do you avoid re-uploading it all?</summary>
+<summary><strong>Q10 · Senior</strong> · How do resumable uploads and deduplication work together?</summary>
 
-Fixed-size chunking fails because inserting one byte at offset 0 shifts every later boundary, so every chunk hash changes. Use **content-defined chunking** with a Rabin rolling hash: a boundary is declared when the hash of a 48-byte window matches a pattern, so boundaries follow content and re-synchronize shortly after the edit. Only the chunk spanning the edit changes. Set min and max chunk sizes (for example 512 KB and 8 MB) to bound variance. The client keeps chunk hash lists in local SQLite and diffs them. The cost is O(file size) client CPU per edit, which is cheaper than uploading gigabytes.
+The client sends the whole-file SHA-256 **fingerprint** before uploading. If a blob with that fingerprint is already `uploaded`, the server creates a new `FileMetadata` row pointing at the existing object and returns `alreadyExists`. Zero bytes move. Doing this across users is risky: anyone who learns a file's hash could claim a copy without having it, so a safe design dedups only within one account or requires a **proof of ownership**, where the client proves it holds the bytes and not just the hash. Otherwise, if a multipart upload with that fingerprint is in progress, the server returns a per-chunk status map such as `[uploaded, uploaded, missing, ...]`, and the client requests URLs only for missing chunks. Blob keys are content-addressed (derived from the hash), so they are immutable.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · A user abandons a 30 GB upload halfway. What happens to the parts already in S3?</summary>
+
+They stay. S3 keeps every uploaded part, and bills for its storage, until the multipart upload is completed or aborted. An `uploadId` does not expire on its own after a fixed number of days. Add a bucket lifecycle rule with `AbortIncompleteMultipartUpload` (AWS's example uses 7 days), and pick the window to match how long you promise users they can resume. Mark the metadata row as expired at the same time so a later resume starts fresh instead of pointing at a dead `uploadId`.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · A user edits one sentence in a 1 GB document. How do you avoid re-uploading it all?</summary>
+
+Fixed-size chunking fails because inserting one byte at offset 0 shifts every later boundary, so every chunk hash changes. Use **content-defined chunking** with a Rabin rolling hash: a boundary is declared when the hash of a small sliding window (for example 48 bytes) matches a pattern, so boundaries follow content and re-synchronize shortly after the edit. Only the chunk spanning the edit changes. Set min and max chunk sizes (for example 512 KB and 8 MB) to bound variance. The client keeps chunk hash lists in local SQLite and diffs them. The cost is O(file size) client CPU per edit, which is cheaper than uploading gigabytes. Dropbox's published design differs: fixed 4 MB blocks, with rsync to shrink each block's transfer.
 
 </details>
 
 ### 🔄 Sync and Conflicts
 
 <details>
-<summary><strong>Q8 · Senior</strong> · How does a change on device A reach device B within seconds, reliably?</summary>
+<summary><strong>Q13 · Senior</strong> · How does a change on device A reach device B within seconds, reliably?</summary>
 
 It is a **push plus pull hybrid**. On upload completion, the file service writes a change event to Kafka partitioned by `ownerId`. The notification service consumes it and pushes a metadata-only frame over each device's WebSocket. The device fetches metadata and downloads only changed chunks. As the safety net, every 3-5 minutes each device calls `GET /files/changes?since={cursor}` with a monotonic cursor. This catches anything missed when sockets drop, with at-least-once delivery, so the client must apply events idempotently.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Mid</strong> · Why not just poll, or just push?</summary>
+<summary><strong>Q14 · Mid</strong> · Why not just poll, or just push?</summary>
 
 Pure polling at 100M devices every 10 seconds is 10M requests/sec, nearly all returning nothing. Pure push is unreliable: sockets drop and mobile networks switch, and missed events cause permanent desync with no recovery path. Hybrid gives low latency in the common case and a correctness guarantee from the cursor. Clients never sync peer-to-peer. The server is the source of truth and devices are caches.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · Two devices edit the same file offline and then reconnect. What happens?</summary>
+<summary><strong>Q15 · Staff</strong> · Two devices edit the same file offline and then reconnect. What happens?</summary>
 
-Last-write-wins would silently destroy someone's work. Instead, use a server-assigned monotonic `revision`. The client sends `expectedRevision: R` when finalizing. If the server is already at `R+1`, it returns **409 Conflict** and stores the incoming version as a conflicted copy, such as `filename (Conflicted Copy - DeviceName - date).ext`, while the existing file keeps its name. Both sync everywhere. Text files can try a **three-way merge** against the revision `R` ancestor, and binary files always fork. Do not use client timestamps, because clock skew can make an older edit look newer.
+Last-write-wins would silently destroy someone's work. Instead, use a server-assigned monotonic `revision`. The client sends `expectedRevision: R` when finalizing. If the server is already at `R+1`, it returns **409 Conflict** and stores the incoming version as a **conflicted copy** while the existing file keeps its name. Dropbox names the copy with the editor's name, "conflicted copy" and the date, and the later save is always the one renamed. Both sync everywhere. Text files can try a **three-way merge** against the revision `R` ancestor, and binary files always fork. Do not use client timestamps, because clock skew can make an older edit look newer.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · Why not use CRDTs or operational transform?</summary>
+<summary><strong>Q16 · Senior</strong> · Why not use CRDTs or operational transform?</summary>
 
 They need the application to be the editor, which is Google Docs and not Dropbox. Dropbox treats files as opaque blobs owned by other applications such as Word or Photoshop, so the sync layer cannot decompose their internals. Fork-on-conflict is the right level of ambition for that.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Staff</strong> · How does Dropbox's own client find out which blocks it needs to upload?</summary>
+
+It asks the server first. The client splits the file into 4 MB blocks, hashes each with SHA-256, and tries to **commit** the list of hashes (the blocklist) for that path. The metadata server checks which hashes it already knows and returns "need blocks" for the rest. The client uploads only those to the block servers, then commits again, and the metadata server appends a new journal row. Blocks the server already has never cross the network, which is deduplication at block level. Dropbox's streaming sync then lets other devices prefetch those blocks before the commit lands.
 
 </details>
 
 ### 🚀 Downloads, Security and Efficiency
 
 <details>
-<summary><strong>Q12 · Senior</strong> · How do you make downloads fast worldwide, and why is it safe to cache chunks?</summary>
+<summary><strong>Q18 · Senior</strong> · How do you make downloads fast worldwide, and why is it safe to cache chunks?</summary>
 
 Put a **CDN** in front of S3. S3 in us-east-1 is about 200 ms from Singapore, and edge hits are under 20 ms. Chunk keys are content-addressed, so a key always maps to the same bytes, and `Cache-Control: max-age=31536000, immutable` is safe. The client uses HTTP `Range` requests to download chunks in parallel and to resume. Never cache metadata: `/files/*` goes to the origin, since a stale response after an update or a revoked share would be a correctness and security bug.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · A presigned URL leaks, or a share is revoked after a URL is issued. What is your exposure?</summary>
+<summary><strong>Q19 · Staff</strong> · A presigned URL leaks, or a share is revoked after a URL is issued. What is your exposure?</summary>
 
-Presigned URLs are bearer tokens. Authorization happens at signing time, when the file service checks `SharedFiles`. Expiry is 5-10 minutes, so the worst-case exposure after revocation is about 10 minutes. Upload URLs are scoped to one key path owned by the upload session, so guessing another user's key does not help. IP binding is possible but disabled for mobile clients that change IPs. Add SSE-KMS at rest and TLS everywhere.
+Presigned URLs are bearer tokens and can be reused until they expire. Authorization happens at signing time, when the file service checks `SharedFiles`. Expiry is 5-10 minutes, so the worst-case window for starting a download after revocation is about 10 minutes, and a download already running when the URL expires is allowed to finish. Upload URLs are scoped to one key path owned by the upload session, so guessing another user's key does not help. To tie a download to one network, use a CloudFront signed URL with a custom policy that restricts the IP range. S3 itself restricts by network only through bucket or IAM policies. Add SSE-KMS at rest and TLS everywhere.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · Do you compress before or after encrypting, and for which files?</summary>
+<summary><strong>Q20 · Staff</strong> · Do you compress before or after encrypting, and for which files?</summary>
 
 **Compress, then encrypt.** Ciphertext is high-entropy, so a compressor finds no redundancy and wastes CPU. Skip already-compressed formats (JPEG, MP4, ZIP and similar), and probe the first 64 KB, skipping when `compressedSize >= originalSize * 0.95`. Zstd at level 3 is the default, about 500 MB/s on a laptop, so roughly 2 seconds per GB. Doing both client-side means savings apply to the network legs and the server never sees plaintext for E2E-encrypted files.
 
 </details>
+
+### 📖 Sources
+
+- Amazon S3 User Guide, [Multipart upload limits](https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html), [Uploading with multipart upload](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html), [Deleting incomplete multipart uploads](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpu-abort-incomplete-mpu-lifecycle-config.html) and [Checking object integrity for uploads](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity-upload.html). Part limits, billing until abort, and part-level checksums.
+- Amazon, [S3 presigned URLs](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html) and [CloudFront signed URLs with a custom policy](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-creating-signed-url-custom-policy.html). Bearer-token semantics, expiry checked at request start, and IP-restricted CDN URLs.
+- Dropbox, [Streaming File Synchronization](https://dropbox.tech/infrastructure/streaming-file-synchronization) and [What's a conflicted copy?](https://help.dropbox.com/organize/conflicted-copy). The blocklist commit protocol, journal cursors, and how conflicted copies are named.
+- Halevi, Harnik, Pinkas and Shulman-Peleg, [Proofs of Ownership in Remote Storage Systems](https://eprint.iacr.org/2011/207) (ACM CCS 2011). The attack where knowing a file's hash is enough to claim it under client-side dedup, and the fix.
+- MDN, [HTTP range requests](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Range_requests). `Range`, `206 Partial Content`, `Accept-Ranges` and `If-Range`.
 
 ---
 

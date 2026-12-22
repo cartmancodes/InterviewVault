@@ -506,24 +506,56 @@ A 2-hour-old article about a breaking story is more relevant than a 5-minute-old
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is SimHash, and why does it catch near-duplicates that an MD5 hash misses?</summary>
+
+A cryptographic hash such as MD5 is designed so that any change, even one character, gives an unrelated hash, so it only finds exact copies. **SimHash** (Charikar's technique) turns a document's weighted features, such as words or shingles, into a short fingerprint, typically 64 bits, so that near-duplicate documents differ in only a few bit positions. Similarity becomes **Hamming distance**, the number of differing bits. For example, two copies of a page that differ only in ads, counters or a timestamp get fingerprints a few bits apart. Google's crawler work found 64-bit fingerprints with a 3-bit threshold workable for 8 billion web pages.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What do Jaccard similarity, MinHash and LSH each contribute to clustering articles?</summary>
+
+- **Jaccard similarity** of two sets is the size of their intersection divided by the size of their union. Two articles, as sets of shingles, that share 40 of 100 distinct shingles have Jaccard 0.4.
+- **MinHash** hashes every shingle and keeps the smallest value. The chance that two sets share the same minimum equals their Jaccard similarity, so a signature of many MinHashes estimates Jaccard without comparing full texts.
+- **LSH** (locality-sensitive hashing) buckets those signatures so similar ones are likely to collide. A new article is scored only against candidates in its buckets, not against every recent article, which avoids O(n squared) comparisons.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What does a polite fetcher do when it polls thousands of publisher sites?</summary>
+
+It downloads only what changed and respects each site's limits. A **conditional GET** sends back the `ETag` or `Last-Modified` value from the previous fetch in `If-None-Match` or `If-Modified-Since`, and an unchanged feed returns `304 Not Modified` with no body. The fetcher reads each site's **robots.txt** (standardised in RFC 9309) and obeys it, and should not rely on a cached copy for more than 24 hours. It also caps concurrent requests per host and backs off on errors, so one slow publisher never stalls the queue or gets the crawler blocked.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Why can't a ranked feed page with <code>OFFSET</code> or a plain timestamp cursor, and what does the opaque cursor hold?</summary>
+
+The feed is ordered by a score (hotness, freshness, personalization), not by publish time, so a timestamp does not mark a position in it, and `OFFSET` drifts as new clusters push others down. The cursor instead records the last item returned as a `(score, clusterId)` pair. The next page asks for items ranked below that pair, with `clusterId` breaking ties between equal scores. It is **opaque**, encoded so clients cannot read or build it, which lets the server change its contents later. A cluster whose score jumps past the cursor between calls can still be skipped or repeated, so keep scores stable for a paging session or drop duplicates on the client.
+
+</details>
+
 ### 📐 Requirements and Design Shape
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the requirements, and what does the system deliberately not do?</summary>
+<summary><strong>Q5 · Mid</strong> · What are the requirements, and what does the system deliberately not do?</summary>
 
 It pulls articles continuously from thousands of publisher feeds (RSS, sitemaps, partner APIs), shows a reverse-chronological or ranked feed with infinite scroll, and redirects clicks to the publisher. It does not host article bodies, so it serves only headline, summary, thumbnail and a link. Non-functional targets: availability over consistency, new articles visible within about 30 minutes, under 200 ms per feed page, 10 to 50x read spikes during breaking news, and reads dominating writes by orders of magnitude.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Why does the feed return clusters instead of articles, and how does pagination work?</summary>
+<summary><strong>Q6 · Mid</strong> · Why does the feed return clusters instead of articles?</summary>
 
-A cluster is a group of articles about the same real-world event, and it is the user-facing unit: one card per story with member articles available on expansion. This avoids showing the same story 200 times. The cursor is opaque and encodes a `(score, clusterId)` tuple so pages stay stable even when ranking shifts slightly between calls.
+A cluster is a group of articles about the same real-world event, and it is the user-facing unit: one card per story, with member articles available on expansion through `GET /v1/clusters/{clusterId}`. This avoids showing the same story 200 times when 200 outlets cover it. It also lets ranking work on stories: cluster size and hotness become signals of how important an event is.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Describe the high-level architecture.</summary>
+<summary><strong>Q7 · Mid</strong> · Describe the high-level architecture.</summary>
 
 An **ingest plane** (write path) runs poller, fetcher, normalizer, deduper, clusterer and indexer, staged through Kafka topics (`raw-fetched`, `extracted`, `deduped`, `clustered`) so each stage scales independently. A **serve plane** (read path) has a Feed Service that takes the top fresh clusters and personalizes them, Redis for the hot feed and per-user pages, a CDN for static assets and thumbnails, and an async click tracker that 302s to the publisher. The two planes meet at a shared article and cluster store.
 
@@ -532,21 +564,21 @@ An **ingest plane** (write path) runs poller, fetcher, normalizer, deduper, clus
 ### 🕷️ Ingest
 
 <details>
-<summary><strong>Q4 · Senior</strong> · How do you crawl thousands of sources without hammering publishers or missing news?</summary>
+<summary><strong>Q8 · Senior</strong> · How do you crawl thousands of sources without hammering publishers or missing news?</summary>
 
 RSS is pull-based, so you need an **adaptive crawl scheduler**, not a per-minute sweep (which would hit 100K sources too hard). Each source derives a `pollInterval` from its measured publish rate, from about 60 seconds for a breaking-news wire to 6 hours for a weekly blog. A priority queue of `(nextPollAt, sourceId)` feeds a pool of fetcher workers. The interval is recalculated after each successful fetch using exponential smoothing so one burst does not cause over-polling. Failures use capped exponential backoff, each source runs as an independent task, and sources with repeated failures are flagged for operators.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Why must canonical URL resolution happen before fingerprinting?</summary>
+<summary><strong>Q9 · Senior</strong> · Why must canonical URL resolution happen before fingerprinting?</summary>
 
-The same article appears at multiple URLs: HTTP versus HTTPS, www versus non-www, mobile subdomains, trailing slashes and tracking parameters like `?utm_source=`. Without resolving them first, the same article is indexed 5 or more times as distinct records. The normalizer follows redirects to the final URL, strips known tracking parameters and applies per-domain rules, and only then stores and fingerprints the canonical URL.
+The same article appears at multiple URLs: HTTP versus HTTPS, www versus non-www, mobile subdomains, trailing slashes and tracking parameters like `?utm_source=`. Without resolving them first, the same article is indexed 5 or more times as distinct records. The normalizer follows redirects to the final URL, strips known tracking parameters and applies per-domain rules, and only then stores and fingerprints the canonical URL. It should also read the page's own `rel="canonical"` link, which Google treats, like a redirect, as a strong signal of the preferred URL.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Mid</strong> · Why not store the full article text, and what do you keep instead?</summary>
+<summary><strong>Q10 · Mid</strong> · Why not store the full article text, and what do you keep instead?</summary>
 
 The aggregator never serves full text (it shows a headline, summary and thumbnail and redirects to the publisher), so after extraction it keeps only the **SimHash fingerprint, summary and named entities**. Each article record stays small, and syndicated copies are linked to one canonical article instead of each being indexed. Storage still grows with articles ingested, but the bulky body is never retained. The trade-off is that re-running extraction or a new model over old articles means fetching them again.
 
@@ -555,28 +587,28 @@ The aggregator never serves full text (it shows a headline, summary and thumbnai
 ### 🧬 Deduplication and Clustering
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Why not just hash the article content to deduplicate?</summary>
+<summary><strong>Q11 · Senior</strong> · Why not just hash the article content to deduplicate?</summary>
 
 A regional outlet adding a byline or a local paragraph to an AP story changes an exact hash (MD5) completely, but the **SimHash** stays close. A 64-bit SimHash over shingles treats articles within Hamming distance 3 as near-duplicates, checked against a rolling 72-hour window. Signatures live in Redis buckets keyed by 16-bit chunks, so lookup is proportional to bucket size, not N. Split the 64 bits into four 16-bit blocks and index each one: two fingerprints within distance 3 must match exactly on at least one block, whereas bucketing on the leading 16 bits alone misses pairs that differ there. The canonical copy is the one with the highest source authority, earliest publish time breaking ties, and the others are linked rather than dropped, which keeps the multi-outlet signal.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · How is clustering different from deduplication, and why is it split into real-time and batch paths?</summary>
+<summary><strong>Q12 · Senior</strong> · How is clustering different from deduplication, and why is it split into real-time and batch paths?</summary>
 
 Dedup catches the same text republished. **Clustering** groups different articles about the same event. Pairwise comparison across the corpus is O(n squared), and heavy work cannot sit in the ingest hot path. The real-time path extracts entities and a TF-IDF vector, computes MinHash shingles, queries an LSH index for candidate clusters in a 48-hour window, scores by cosine similarity plus entity overlap, and either joins a cluster or mints a singleton. A batch job every 5 to 15 minutes merges recent singletons, which is how 200 outlets covering one crash become one cluster. Thresholds trade off over-splitting against merging unrelated stories.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · What is the hardest part of clustering quality?</summary>
+<summary><strong>Q13 · Staff</strong> · What is the hardest part of clustering quality?</summary>
 
 **Entity normalization**: "Apple", "Apple Inc", "AAPL" and "the Cupertino company" must resolve to one canonical entity, or entity-overlap scores are systematically underestimated and related articles split into separate clusters. It needs an NER pipeline (spaCy or BERT-based) on every article plus a lookup against an entity knowledge base. Thresholds are tuned on a labeled dev set and re-evaluated offline as the entity model improves.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · A major event breaks and the first articles have no cluster yet. How do you avoid waiting for the next batch run?</summary>
+<summary><strong>Q14 · Staff</strong> · A major event breaks and the first articles have no cluster yet. How do you avoid waiting for the next batch run?</summary>
 
 A **breaking-news detector** tracks named-entity co-occurrence counts with a count-min sketch over a 15-minute sliding window. A sudden spike in articles mentioning the same entities triggers immediate real-time promotion of the emerging cluster, skipping the wait for the next batch merge. Clusters also have a lifespan: they stop accepting members 48 hours after the first article, since a later story is usually a follow-up that deserves its own cluster.
 
@@ -585,32 +617,40 @@ A **breaking-news detector** tracks named-entity co-occurrence counts with a cou
 ### 🎯 Ranking and Freshness
 
 <details>
-<summary><strong>Q11 · Senior</strong> · How do you personalize the feed without a separate feed per user?</summary>
+<summary><strong>Q15 · Senior</strong> · How do you personalize the feed without a separate feed per user?</summary>
 
 Personalization is a **re-ranker on top of the global hot list**. The feed service fetches the top 500 candidate clusters for the user's locale (cached 30 to 60 seconds per region), a lightweight scorer (logistic regression or a gradient-boosted tree over about 30 features) ranks them down to the 20 returned, and diversity caps limit per-source and per-category dominance. Signals are implicit: clicks, scroll-past, and dwell time. Users are modelled with a nightly long-term vector and a short-term vector updated after clicks. Scoring takes about 5 ms because features are precomputed.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Senior</strong> · How do you balance freshness against relevance in ranking?</summary>
+<summary><strong>Q16 · Senior</strong> · How do you balance freshness against relevance in ranking?</summary>
 
 Pure chronological order over-rewards recency, and pure relevance can surface stale news. The rank is a product of an exponential-decay `freshness_score` (half-life about 4 hours for general news, shorter for sports or markets) with source authority, personalization and topic importance. The half-life is tunable per category. A 2-hour-old article on a major story can then outrank a 5-minute-old minor one.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · Breaking news multiplies traffic 10 to 50x. Everyone requests the same cluster. What do you do?</summary>
+<summary><strong>Q17 · Staff</strong> · Breaking news multiplies traffic 10 to 50x. Everyone requests the same cluster. What do you do?</summary>
 
 Defend in layers. The edge CDN caches cluster detail for 10 to 30 seconds so every POP absorbs most of the load. **Request coalescing** at the feed service turns N concurrent misses into one DB read. The feed service autoscales on request rate, not CPU, since it mostly serves cache reads, and the breaking-news detector pre-warms capacity. The clusterer shards ownership by `clusterId` hash so a hot cluster is pinned to a worker with an in-process fingerprint cache. Availability over consistency lets you serve slightly stale pages.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · How do you invalidate cached feed pages when new articles arrive?</summary>
+<summary><strong>Q18 · Staff</strong> · How do you invalidate cached feed pages when new articles arrive?</summary>
 
 Not TTL alone. A "new articles" Kafka topic feeds a side process that invalidates cached pages when a cluster's hotness changes materially (new members or a click-velocity spike). The global hot list has a short TTL of 30 to 60 seconds as a backstop, and personalized pages use 2 to 5 minutes since a user's re-rank is stable over that window. Cache keys include a `contentVersion` stamp so a new version is written and old keys simply expire, with no blocking deletes.
 
 </details>
+
+### 📖 Sources
+
+- Manku, Jain and Das Sarma (Google), [Detecting Near-Duplicates for Web Crawling](https://research.google.com/pubs/archive/33026.pdf). SimHash, 64-bit fingerprints with a 3-bit threshold for 8 billion pages, and the block tables that make Hamming search fast.
+- Wikipedia, [MinHash](https://en.wikipedia.org/wiki/MinHash). Jaccard similarity, why matching minimum hashes estimate it, and MinHash as a form of locality-sensitive hashing.
+- MDN, [HTTP conditional requests](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Conditional_requests). `ETag`, `If-None-Match`, `If-Modified-Since` and the `304 Not Modified` response.
+- IETF, [RFC 9309: Robots Exclusion Protocol](https://www.rfc-editor.org/rfc/rfc9309.html). How crawlers fetch, obey and cache robots.txt.
+- Google Search Central, [How to specify a canonical URL](https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls). Redirects and `rel="canonical"` as strong signals of the preferred URL.
 
 ---
 

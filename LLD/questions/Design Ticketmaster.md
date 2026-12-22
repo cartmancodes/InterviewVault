@@ -575,111 +575,149 @@ The traffic curve for a hot on-sale is unlike normal traffic patterns: flat base
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: Holds, Races and Search
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Why must the seat hold be one <code>SET key value NX EX 600</code> command, rather than <code>SETNX</code> followed by <code>EXPIRE</code>?</summary>
+
+Because two commands leave a gap. If the Booking Service crashes after `SETNX` succeeds but before `EXPIRE` runs, the key exists with no expiry and the seat stays held forever. `SET` with the `NX` and `EX` options creates the key only if it is absent and sets its TTL in the same atomic step. `SETNX` itself takes no expiry argument and has been deprecated since Redis 2.6.12, so `SETNX ... EX 600`, where you see it written, is shorthand for `SET ... NX EX 600`. For example, `SET seat:evt42:A17 user9 NX EX 600` either holds A17 for user9 for 10 minutes or returns nothing because someone else holds it.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is a lost update, and how does the conditional <code>UPDATE</code> in the atomic-SQL option prevent it?</summary>
+
+A **lost update** happens when two requests read the same row, both decide from what they read, and both write. Here both read seat A17 as `AVAILABLE`, both set it to `RESERVED`, and both users think they won. PostgreSQL's default Read Committed level does not stop this when the check is a separate `SELECT`, because each statement sees whatever was committed when it started. The fix is to put the check inside the write: `UPDATE ... WHERE status = 'AVAILABLE' OR (status = 'RESERVED' AND reserved_until < now())`. Now the database arbitrates: the loser's statement reports zero rows changed, so the application shows "seat taken" instead of a false success.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Why can't a normal B-tree index serve <code>WHERE name LIKE '%taylo%'</code>, and what can?</summary>
+
+A B-tree keeps values sorted from their first character, so it can jump to `taylo%` but not to text that merely contains `taylo` somewhere. A leading wildcard therefore forces a full scan. PostgreSQL full-text search (`tsvector` with a GIN index) matches whole words and prefixes such as `taylo:*`. A `pg_trgm` trigram index serves arbitrary substrings, because it is not left-anchored. Elasticsearch's inverted index adds analyzers, relevance ranking and fuzzy matching, so "tayler" still finds "taylor".
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · A checkout request times out right after Stripe charged the card, and the client retries. How do you avoid charging twice?</summary>
+
+Generate one **idempotency key** client-side when checkout begins and send it with every call: `POST /bookings`, `POST /bookings/{id}/confirm` and the Stripe charge. The server stores each (key, operation) pair with its result and returns the stored result for duplicates instead of re-executing. Keys are kept for 24 hours. Without it, a timeout between a successful charge and the confirmation response causes a double charge.
+
+</details>
+
 ### 🎯 Requirements and Core Flow
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the core requirements, and which ones conflict?</summary>
+<summary><strong>Q5 · Mid</strong> · What are the core requirements, and which ones conflict?</summary>
 
 Functionally: view an event with a live seat map, search events, and book tickets (select, reserve, pay, confirm). The conflict is between reads and the booking write path. Browsing and search are read-heavy (about 100:1) and want high availability, while booking needs **strong consistency** because no two users may own the same seat. The design accepts a small availability hit on the booking write path and keeps everything else available. Targets are search under about 500 ms at p95 and seat reservation under about 200 ms, with capacity for a 10M-concurrent-user spike.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Describe the states of a ticket and where each one lives.</summary>
+<summary><strong>Q6 · Mid</strong> · Describe the states of a ticket and where each one lives.</summary>
 
 A ticket is `AVAILABLE`, `RESERVED` or `BOOKED`. In the recommended Redis-hold design, Postgres only stores `AVAILABLE` and `BOOKED`. `RESERVED` exists only as a Redis key with a 10-minute TTL that expires on its own, so an abandoned checkout releases the seat with zero cleanup code. Postgres is written only when payment is confirmed.
-
-</details>
-
-<details>
-<summary><strong>Q3 · Mid</strong> · A checkout request times out right after Stripe charged the card, and the client retries. How do you avoid charging twice?</summary>
-
-Generate one **idempotency key** client-side when checkout begins and send it with every call: `POST /bookings`, `POST /bookings/{id}/confirm` and the Stripe charge. The server stores each (key, operation) pair with its result and returns the stored result for duplicates instead of re-executing. Keys are kept for 24 hours. Without it, a timeout between a successful charge and the confirmation response causes a double charge.
 
 </details>
 
 ### 🔒 Preventing Double-Booking
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Why is <code>SELECT FOR UPDATE</code> the wrong answer for a hot on-sale?</summary>
+<summary><strong>Q7 · Senior</strong> · Why is <code>SELECT FOR UPDATE</code> the wrong answer for a hot on-sale?</summary>
 
-It holds a pessimistic row lock for the whole 2 to 10 minute human payment window. At 500K concurrent checkouts the Postgres connection pool exhausts within seconds, and head-of-line blocking spreads to unrelated rows on the same page. It is correct for 100 users and fails at scale. Hold seats in Redis and write Postgres only on confirmed payment.
+It holds a pessimistic row lock, and the transaction and database connection with it, for the whole 2 to 10 minute human payment window. At 500K concurrent checkouts the Postgres connection pool exhausts within seconds, and every other request that needs a connection, including plain reads, queues behind them. The row locks themselves only block writers to the same rows, so the damage comes from tying up connections, not from locking neighbouring rows. It is correct for 100 users and fails at scale. Hold seats in Redis and write Postgres only on confirmed payment.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Compare the status-column-plus-cron approach, the atomic SQL update with implicit expiry, and the Redis hold. When do you pick each?</summary>
+<summary><strong>Q8 · Senior</strong> · Compare the status-column-plus-cron approach, the atomic SQL update with implicit expiry, and the Redis hold. When do you pick each?</summary>
 
 The cron approach (status plus `reserved_until`) works, but the cron is a single point of failure and users see stale "reserved" seats until the sweep runs. The atomic `UPDATE ... WHERE status = 'AVAILABLE' OR (status = 'RESERVED' AND reserved_until < now())` needs no cron or long locks and is one round trip. If fewer rows return than requested, roll back and tell the user. It suits events up to a few thousand concurrent buyers. For hot on-sales use a Redis hold, `SET seat:{event}:{ticket} {user} NX EX 600` (plain `SETNX` takes no expiry option), which is sub-millisecond, and Postgres sees only the roughly 5 to 10 percent of attempts that complete payment. The cost is that the read path must consult Redis for held seats.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · How does the event page show which seats are currently held if holds live in Redis?</summary>
+<summary><strong>Q9 · Senior</strong> · How does the event page show which seats are currently held if holds live in Redis?</summary>
 
 Either do a `MGET` over the seat keys when rendering availability, or push hold events through pub/sub. The event page API returns a CDN reference for the seat map plus a small JSON of `ticket_id` to `AVAILABLE`, `HELD` or `BOOKED`. For live updates, the Booking Service publishes `{ticket_id, status: RESERVED}` to a Redis pub/sub channel keyed by event, and the Event Service relays it to clients over SSE or WebSocket so seats grey out in real time.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · The 10-minute hold expires while a slow payment is in flight and another user takes the seat. What goes wrong and how do you guard it?</summary>
+<summary><strong>Q10 · Staff</strong> · The 10-minute hold expires while a slow payment is in flight and another user takes the seat. What goes wrong and how do you guard it?</summary>
 
 Both users can end up charged for one seat, because user A's confirm still trusts a hold that has expired and been taken by user B. The real arbiter must be the Postgres confirm write: `UPDATE tickets SET status = 'BOOKED', booking_id = ? WHERE ticket_id = ? AND status = 'AVAILABLE'`. Exactly one confirm changes the row, and the one that changes zero rows is a failed booking. Checking that the Redis hold is still yours is a useful early reject but is not atomic with the Postgres write, so it cannot be the only guard. Authorize the card first and capture only after the conditional write succeeds, so the loser's authorization is voided instead of refunded, and the idempotency key keeps retries safe. Making the payment timeout shorter than the hold TTL, or extending the hold before calling the payment provider, makes this race rare.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · A user selects four seats and must get all four or none. How do you hold them atomically in Redis Cluster?</summary>
+
+Run the check-and-set for all four keys in one Lua script, which Redis executes atomically. In Redis Cluster a script or transaction may only touch keys in the **same hash slot**, so give the seat keys a **hash tag**: only the part inside `{...}` is hashed, so `seat:{evt42}:A17` and `seat:{evt42}:A18` land in the same slot. That also puts every seat of one event on one node, which matches sharding by the unit of contention but makes that node the event's hot spot during an on-sale. The fallback without co-location is to lock seats one by one and release the ones you got if any fails.
 
 </details>
 
 ### 🚪 Handling the On-Sale Burst
 
 <details>
-<summary><strong>Q8 · Mid</strong> · What is a virtual waiting room and why is it the real scaling lever?</summary>
+<summary><strong>Q12 · Mid</strong> · What is a virtual waiting room and why is it the real scaling lever?</summary>
 
 Users are assigned a position in a Redis sorted set `queue:{event_id}` scored by arrival time, and an admission worker dequeues the top N per second into an admitted set. A Redis TTL applies to a whole key, not to set members, so make it a sorted set `admitted:{event_id}` scored by expiry time (and remove members whose score is past now), or use one key per admitted session with its own TTL. The Booking Service rejects any reserve call from a user who is not admitted. This turns a thundering herd into a controlled trickle, and ops get one knob, the admission rate, to throttle the sale live. Queue depth and admission rate become the main operational metrics.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · How do you stop a client from cheating its queue position?</summary>
+<summary><strong>Q13 · Senior</strong> · How do you stop a client from cheating its queue position?</summary>
 
 Position is always server-side because the server owns the sorted set. The client receives a signed JWT encoding position, a server timestamp and an expiry, which is evidence of the server's claim and not a value the client controls. The server validates it on every status poll, and a modified token is rejected. Admission is enforced again at the Booking Service through the admitted set, so skipping the queue UI does not help.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · The 2022 Eras Tour presale collapsed. What was the architectural failure and what would you do differently?</summary>
+<summary><strong>Q14 · Staff</strong> · The 2022 Eras Tour presale collapsed. What went wrong, and what would you do differently?</summary>
 
-About 14 million people tried to enter, roughly 4 times the stated capacity. The failure was admission control, not seat locking or schema: too many users were admitted to checkout at once and overwhelmed downstream services. The fix is to size the admission rate to what the Booking Service, Redis hold cluster and payment path can sustain, pre-scale manually 30 minutes ahead because auto-scaling takes 3 to 5 minutes and the spike peaks in under 60 seconds, and cache the landing and queue pages on the CDN. Per-event feature flags let ops throttle admission, change hold TTL or disable live seat updates for one event in distress.
+By Ticketmaster's own account, it had invited 1.5 million Verified Fans and put another 2 million on a waitlist, but bot attacks and fans without invite codes drove 3.5 billion total system requests, 4 times its previous peak. So the gate meant to limit who could shop was swamped by traffic it should have turned away. The lessons: reject uninvited and bot traffic cheaply at the edge (CDN, rate limits, signed admission tokens checked without a database call) before it reaches the queue or inventory services, size admission to what booking and payment can sustain, and plan capacity for the rejected traffic too. Pre-scale before the on-sale, since a spike that peaks in seconds outruns auto-scaling, and keep per-event switches to throttle admission or turn off live seat updates.
 
 </details>
 
 ### 🔎 Search, Caching and Data
 
 <details>
-<summary><strong>Q11 · Senior</strong> · Why Elasticsearch for event search, and how do you keep it in sync with Postgres?</summary>
+<summary><strong>Q15 · Senior</strong> · Why Elasticsearch for event search, and how do you keep it in sync with Postgres?</summary>
 
-`LIKE '%taylo%'` is a full table scan. Postgres full-text search (`tsvector` plus GIN) is fine up to a few million events, but Elasticsearch gives fuzzy matching, geo queries and facet aggregations. Keep it in sync with an outbox row written in the same transaction as the event mutation, Debezium streaming it to Kafka, and an indexer consumer applying it to ES. That keeps Postgres the source of truth. A search like "taylor swift nyc" does not know the `event_id`, so it fans out to every shard whatever the routing key. The event catalog is small, so a few shards with extra replicas, plus the CDN and request cache, absorb a hot on-sale's search load.
-
-</details>
-
-<details>
-<summary><strong>Q12 · Senior</strong> · Walk through the caching layers for search and the event page.</summary>
-
-For search, a CDN keyed by the full query string with about a 60 second TTL absorbs repeat queries for non-personalized results, and the ES shard-level request cache and filter cache handle warm patterns inside the cluster. Personalized results bypass the CDN and use a short-TTL per-user Redis cache. For the event page, use L1 in-process LRU, L2 regional Redis and L3 CDN, with keys versioned by an `event_version` counter bumped on every ticket state change. Invalidation is a single counter increment, with no key enumeration and no stampede.
+`LIKE '%taylo%'` is a full table scan. Postgres full-text search (`tsvector` plus GIN) is fine up to a few million events, but Elasticsearch gives fuzzy matching, geo queries and facet aggregations. Keep it in sync with an outbox row written in the same transaction as the event mutation, Debezium streaming it to Kafka, and an indexer consumer applying it to ES. That keeps Postgres the source of truth. The pipeline delivers at least once, even though CDC pipelines are often described as exactly-once: Debezium's own guarantee is at-least-once, and Kafka Connect's optional exactly-once mode covers only the hop into Kafka, not the indexer's write to ES. So the indexer writes each event as an upsert keyed by `event_id`, and a replay is harmless. A search like "taylor swift nyc" does not know the `event_id`, so it fans out to every shard whatever the routing key. The event catalog is small, so a few shards with extra replicas, plus the CDN and a result cache in front of ES, absorb a hot on-sale's search load.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Mid</strong> · Why serve the seat map from a CDN rather than the API?</summary>
+<summary><strong>Q16 · Senior</strong> · Walk through the caching layers for search and the event page.</summary>
+
+For search, a CDN keyed by the full query string with about a 60 second TTL absorbs repeat queries for non-personalized results. Inside Elasticsearch, the node query cache keeps filter results for warm date and geo slices, and the shard request cache keeps each shard's local results until the next refresh. By default that cache stores only `size=0` requests, so it speeds up facet counts and aggregations but not the result list itself. Personalized results bypass the CDN and use a short-TTL per-user Redis cache. For the event page, use L1 in-process LRU, L2 regional Redis and L3 CDN, with keys versioned by an `event_version` counter bumped on every ticket state change. Invalidation is a single counter increment, with no key enumeration and no stampede.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Mid</strong> · Why serve the seat map from a CDN rather than the API?</summary>
 
 The venue SVG can exceed 500 KB. At 1M concurrent users that is about 500 GB of transfer in minutes, which is routine for a CDN and catastrophic for an app server. Only the small availability JSON is dynamic. This is the single biggest bandwidth win in the design.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · How would you shard the booking data, and what changes for general-admission events?</summary>
+<summary><strong>Q18 · Staff</strong> · How would you shard the booking data, and what changes for general-admission events?</summary>
 
 Shard by `event_id`, not `venue_id`. The event is the unit of contention, so one DB shard, one Redis keyspace prefix and one admission queue isolate each sale, while sharding by venue would pile all active events at one big arena onto one shard. For general-admission events with no assigned seats, the system tracks `total_capacity` and `total_sold` with a conditional decrement, like seats but without seat IDs. Some promoters model a small no-show buffer, but GA capacity is usually a licensed safety limit, so any buffer is a business and venue decision, never a default. Also avoid showing exact remaining counts: it leaks inventory to bots and triggers panic traffic when the system is most fragile.
 
 </details>
+
+### 📖 Sources
+
+- Redis, [SET](https://redis.io/docs/latest/commands/set/), [SETNX](https://redis.io/docs/latest/commands/setnx/) and [Redis cluster specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/). `SET` with `NX` and `EX` as one atomic command, `SETNX` deprecated since 2.6.12 in favour of it, multi-key operations limited to one hash slot, and hash tags that hash only the text inside `{...}`.
+- PostgreSQL, [Transaction Isolation](https://www.postgresql.org/docs/current/transaction-iso.html), [Explicit Locking](https://www.postgresql.org/docs/current/explicit-locking.html) and [pg_trgm](https://www.postgresql.org/docs/current/pgtrgm.html). Read Committed's per-statement snapshot and how a concurrent `UPDATE` re-checks its `WHERE` clause, row locks that block only writers and lockers of the same row, and trigram indexes that serve `LIKE` searches that are not left-anchored.
+- Debezium, [Exactly-once delivery](https://debezium.io/documentation/reference/stable/configuration/eos.html). Debezium provides at-least-once delivery, and exactly-once is an opt-in Kafka Connect feature for the source side only.
+- Elastic, [The shard request cache](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/shard-request-cache). Per-shard local results, cached only for `size=0` requests by default and invalidated on refresh.
+- NBC Chicago, [Ticketmaster breaks down what happened during Taylor Swift presale](https://www.nbcchicago.com/news/local/ticketmaster-breaks-down-what-happened-during-taylor-swift-presale-snafu/2999756/). Ticketmaster's statement on the Eras Tour presale: 1.5 million invited, 2 million waitlisted, and 3.5 billion system requests from bots and uninvited fans.
 
 ---
 

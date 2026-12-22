@@ -501,31 +501,61 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: The Building Blocks
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What does an ACID transaction give the booking flow, and how can one statement stop two users from buying the same seat?</summary>
+
+A transaction is **atomic** (all of its changes happen or none do) and **isolated** (concurrent transactions do not see each other's half-finished work). For booking, the availability check and the status change must act as one step. The simplest form puts the check inside the write: `UPDATE tickets SET status = 'booked', booking_id = ? WHERE id = ? AND status = 'available'`. If two users race, the second update waits for the first to commit, re-checks the `WHERE` clause against the new row, matches nothing and reports zero rows changed, so that user is told the seat is gone.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is the difference between pessimistic locking and optimistic concurrency control (OCC)?</summary>
+
+**Pessimistic locking** takes the lock first: `SELECT ... FOR UPDATE` locks the row, and anyone else who wants to change it waits until the transaction ends. It suits short transactions with frequent conflicts. **OCC** takes no lock while reading. It records a version, then writes with `WHERE version = :v` and bumps the version; zero rows changed means someone else got there first, so the request retries or fails. OCC never blocks and is cheap when conflicts are rare, but under heavy contention most attempts fail and retry. Either one guarantees no double booking; neither should be held open while a human types card details.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · How does a Redis lock with a TTL work, and why does the value stored in the key matter?</summary>
+
+`SET ticket:123 <owner> NX EX 600` sets the key only if it does not exist and gives it a 600-second expiry, in one atomic command, so exactly one client wins and a crashed client cannot hold the seat forever. The value must be unique to this hold, such as the booking ID or a random token. A bare user ID is weaker, since one user can hold from two tabs. Release then means "delete only if the value is still mine", done with a small Lua script (or `DELEX ... IFEQ` on Redis 8.4 and later). A plain `DEL` is unsafe: a client whose lock already expired could delete the lock someone else now holds.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is an inverted index, and why does a search engine use one?</summary>
+
+An **inverted index** maps each term to the list of documents that contain it, like the index at the back of a book. When an event is indexed, its text is split into terms and normalized (lowercased, sometimes stemmed), so "Taylor Swift | The Eras Tour" adds the event ID to the lists for `taylor`, `swift`, `eras` and `tour`. A search for "taylor" reads one list instead of scanning every row, and multi-word queries combine lists. This is what Elasticsearch and PostgreSQL full-text search are built on.
+
+</details>
+
 ### 🧭 Requirements and Booking Basics
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the core requirements, and how do the consistency needs differ between viewing and booking?</summary>
+<summary><strong>Q5 · Mid</strong> · What are the core requirements, and how do the consistency needs differ between viewing and booking?</summary>
 
 Core features are viewing, searching and booking events. Availability matters most for viewing and searching, so those paths can be cached and eventually consistent. Booking needs consistency, since two users must never get the same ticket. The system is also read heavy (100:1), must handle one event with 10 million users, and needs search under 500ms.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What are the core entities, and why keep Booking separate from Ticket?</summary>
+<summary><strong>Q6 · Mid</strong> · What are the core entities, and why keep Booking separate from Ticket?</summary>
 
 Event, User, Performer, Venue, Ticket and Booking. When an event is created, one ticket is generated per seat from the venue's seat map. A separate **Booking** groups several tickets bought in one purchase under one total price and one payment status. You could fold it into Ticket, but multi-ticket orders make the separate entity cleaner.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Which database would you choose for booking, and why a shared database between services?</summary>
+<summary><strong>Q7 · Mid</strong> · Which database would you choose for booking, and why a shared database between services?</summary>
 
 Anything with ACID transactions works, from MySQL to DynamoDB, and PostgreSQL is a good pick. A booking transaction checks ticket availability, marks tickets booked and creates the booking record atomically. The services share a database because the data is tightly coupled (bookings need tickets need events) and booking needs ACID transactions. Splitting it would make that harder. "Database per service" is not a hard rule.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Mid</strong> · The first booking design has a user experience flaw. What is it?</summary>
+<summary><strong>Q8 · Mid</strong> · The first booking design has a user experience flaw. What is it?</summary>
 
 A user can reach the payment page and type card details, then learn the ticket was taken. The database still prevents double booking, but the experience is bad. The fix is to reserve the ticket while the user checks out, with a timer and automatic release.
 
@@ -534,69 +564,91 @@ A user can reach the payment page and type card details, then learn the ticket w
 ### 🔒 Reservations and Concurrency
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Why is holding a <code>SELECT FOR UPDATE</code> lock during checkout a bad idea?</summary>
+<summary><strong>Q9 · Senior</strong> · Why is holding a <code>SELECT FOR UPDATE</code> lock during checkout a bad idea?</summary>
 
 Database locks are meant for single, near-instant transactions. Holding one open for minutes strains database resources and raises the risk of lock contention and deadlocks. Releasing also depends on the user finishing or on session timeouts, so an abandoned checkout can leave a ticket locked indefinitely.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Compare the reservation options: status field with cron, short transactions on two attributes, and a Redis lock.</summary>
+<summary><strong>Q10 · Senior</strong> · Compare the reservation options: status field with cron, short transactions on two attributes, and a Redis lock.</summary>
 
 A status plus expiry with a cron sweep is simple, but tickets stay unavailable until the sweep runs, and a cron failure disrupts booking. Short transactions treat a ticket as claimable if it is available or its reservation has expired. That is atomic and has no sweep delay, but reads need a filter on two values and the table is less readable. The chosen design is a **Redis distributed lock** with a TTL, because expiry is built in and the ticket table keeps only two states, available and booked.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Walk me through the Redis lock reservation flow, and how you avoid races.</summary>
+<summary><strong>Q11 · Senior</strong> · Walk me through the Redis lock reservation flow, and how you avoid races.</summary>
 
-The user selects a seat, and the Booking Service locks the ticket ID in Redis with a 10 minute TTL and the user ID as value, and writes an in-progress booking. If the user abandons, the lock expires. After payment, a Stripe webhook triggers a database transaction that marks the ticket booked and the booking confirmed. The lock is acquired with the atomic `SET key value NX EX seconds`, so only one client wins. For multiple seats, lock one by one and release those already taken if one fails.
+The user selects a seat, and the Booking Service locks the ticket ID in Redis with a 10 minute TTL and a value that identifies this hold, such as the booking ID, and writes an in-progress booking. If the user abandons, the lock expires. After payment, a Stripe webhook triggers a database transaction that marks the ticket booked and the booking confirmed. The lock is acquired with the atomic `SET key value NX EX seconds`, so only one client wins. For multiple seats, lock one by one and release those already taken if one fails. A Lua script can take them all or none in one step, but in Redis Cluster only if every key maps to the same hash slot.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Staff</strong> · What if the lock TTL expires while payment is still processing?</summary>
+<summary><strong>Q12 · Staff</strong> · What if the lock TTL expires while payment is still processing?</summary>
 
 If User A's lock expires at minute 10 and payment completes at minute 11, User B may have taken the lock. The final database transaction uses optimistic concurrency control or row-level locking, so only one write succeeds. The loser gets an automatic refund through Stripe. Better still, authorize the card first and capture only after the database write succeeds, so the loser's authorization is simply voided and no refund is needed. Make it rare with a generous TTL and by extending the lock when payment starts. Stripe also retries webhooks, so the handler must be idempotent, keyed on `bookingId`. The database is the final authority, so the failure costs user experience, not correctness.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · Redis goes down. Can you double book, and how does the seat map show reserved seats?</summary>
+<summary><strong>Q13 · Staff</strong> · Redis goes down. Can you double book, and how does the seat map show reserved seats?</summary>
 
 No double booking, because the database still enforces uniqueness with OCC or row-level locking. What degrades is experience: users can fail after entering payment details because someone else beat them. For the read path, the Event Service can read locked ticket IDs from a Redis set per event, which adds a Redis round trip. Alternatively, write a reserved status to the database when taking the lock, use the TTL as the source of truth for expiry and sweep stale reservations periodically.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Senior</strong> · Stripe's payment webhook arrives twice, or before the event you expected first. How should the handler behave?</summary>
+
+Stripe retries delivery for up to three days until your endpoint returns success, and it does not guarantee event order. So record each processed Stripe event ID and skip repeats, and make the confirm write conditional (the booking is still in progress and the ticket is still available) so a second run changes nothing. Do not rely on event order: if an event arrives early, fetch the current payment state from Stripe instead of assuming. Return a success response quickly and do slow work afterwards, or Stripe treats the delivery as failed and retries it again.
 
 </details>
 
 ### 🚀 Scaling Reads, Queues and Search
 
 <details>
-<summary><strong>Q10 · Senior</strong> · How would the view API survive tens of millions of requests when tickets go on sale?</summary>
+<summary><strong>Q15 · Senior</strong> · How would the view API survive tens of millions of requests when tickets go on sale?</summary>
 
 Cache event details, venue information and performer bios, which are read often and change rarely, using keys like `eventId:eventObject` in Redis or Memcached with a read-through strategy. Invalidate using database triggers and TTLs, long for static data and short for availability. The Event Service is stateless, so scale it horizontally behind load balancing. The main challenge is cache and database consistency when event details change.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · Millions of users hit a hot event and the seat map empties in seconds. What would you do?</summary>
+<summary><strong>Q16 · Staff</strong> · Millions of users hit a hot event and the seat map empties in seconds. What would you do?</summary>
 
 SSE pushes seat changes to keep the map fresh, but for a hugely popular event the map still fills instantly and the experience is disorienting. Add an admin-enabled **virtual waiting queue** in front of the Booking Service. Users wait in a Redis-backed queue (a sorted set by timestamp) over an SSE connection that reports their position. Admitted users are marked in Redis with an expiry, which the Booking Service checks before allowing a reservation. A Redis TTL applies to a whole key, not to one member of a set, so use a key per admitted session or a sorted set scored by expiry time. The risk is frustration from inaccurate wait estimates, so keep sending live updates.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Senior</strong> · Search with <code>LIKE '%Taylor%'</code> is too slow. How do you meet the 500ms target?</summary>
+<summary><strong>Q17 · Staff</strong> · Does sharding the tickets table by <code>eventId</code> spread the load of one hot on-sale?</summary>
 
-The leading wildcard forces a full table scan. Progress through indexes on frequently searched columns, query tuning, then database full-text indexes (tsvector with GIN in PostgreSQL). The last step is Elasticsearch, kept in sync from PostgreSQL by change data capture, which also gives fuzzy matching for typos. The costs are slower writes and more storage for indexes, and the extra infrastructure and sync complexity of Elasticsearch.
+No. Every seat of the hot event lives on the same shard, so that shard takes all of the event's booking writes. Sharding by event helps when many events sell at once, not with one huge one. For the single hot event, other parts of the design carry the load: the waiting room caps how many users reach booking, Redis absorbs the churn of holds and releases, and the database sees mostly confirmed purchases. Contention is per seat, so short conditional updates on different ticket rows do not block each other.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Senior</strong> · How do you speed up repeated search queries, and what makes that hard?</summary>
+<summary><strong>Q18 · Senior</strong> · Search with <code>LIKE '%Taylor%'</code> is too slow. How do you meet the 500ms target?</summary>
 
-Cache results in Redis or Memcached with keys built from the query parameters and a TTL. Elasticsearch also has shard-level query and request caches, and a CDN can cache results when they are not personalized. The hard part is invalidation. Search results are not tied to individual records, so a new event announcement can make cached results stale. Combine TTLs with invalidation triggers such as cache tags.
+The leading wildcard stops a B-tree index from being used, so the query scans the table. Progress through indexes on frequently searched columns, query tuning, then database full-text indexes (tsvector with GIN in PostgreSQL). For true substring matches, a `pg_trgm` trigram index lets PostgreSQL serve `LIKE '%Taylor%'` from an index, because trigram searches need not be left-anchored. The last step is Elasticsearch, kept in sync from PostgreSQL by change data capture, which also gives fuzzy matching for typos. The costs are slower writes and more storage for indexes, and the extra infrastructure and sync complexity of Elasticsearch.
 
 </details>
+
+<details>
+<summary><strong>Q19 · Senior</strong> · How do you speed up repeated search queries, and what makes that hard?</summary>
+
+Cache results in Redis or Memcached with keys built from the query parameters and a TTL. Inside Elasticsearch, the node query cache keeps filter results (one cache per node, shared by its shards) and the shard request cache keeps each shard's local results until the next refresh. By default it caches only `size=0` requests (counts, aggregations, suggestions), not the hits a search page shows, so result lists still need the outside cache. A CDN can cache results when they are not personalized. The hard part is invalidation. Search results are not tied to individual records, so a new event announcement can make cached results stale. Combine TTLs with invalidation triggers such as cache tags.
+
+</details>
+
+### 📖 Sources
+
+- Redis, [Distributed Locks with Redis](https://redis.io/docs/latest/develop/clients/patterns/distributed-locks/). Acquiring with `SET ... NX` and an expiry, a unique value per lock, and the compare-and-delete release (Lua, or `DELEX` from Redis 8.4).
+- PostgreSQL, [Explicit Locking](https://www.postgresql.org/docs/current/explicit-locking.html) and [pg_trgm](https://www.postgresql.org/docs/current/pgtrgm.html). How `SELECT FOR UPDATE` blocks other writers until the transaction ends, and trigram indexes that serve `LIKE '%...%'` searches.
+- PostgreSQL, [Transaction Isolation](https://www.postgresql.org/docs/current/transaction-iso.html). Under Read Committed, a second `UPDATE` waits for the first and re-checks its `WHERE` clause against the new row.
+- Stripe, [Receive Stripe events in your webhook endpoint](https://docs.stripe.com/webhooks). Retries for up to three days, no ordering guarantee, and deduplicating by event ID.
+- Elastic, [Node query cache settings](https://www.elastic.co/docs/reference/elasticsearch/configuration-reference/node-query-cache-settings) and [The shard request cache](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/shard-request-cache). The per-node filter cache shared by all shards on a node, and the shard request cache that holds per-shard results, caches only `size=0` requests by default, and is invalidated on refresh.
 
 ## 📚 Related Concepts
 

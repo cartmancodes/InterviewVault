@@ -224,7 +224,7 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧭 The Core Problem
+### 🧱 Fundamentals
 
 <details>
 <summary><strong>Q1 · Mid</strong> · Why can't a normal database index answer "find all drivers within 2 km of this rider"?</summary>
@@ -234,71 +234,156 @@ A **B-tree** sorts on one key, so it keeps 20, 21 and 22 together but can't keep
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Every spatial index you've described ends with an exact distance calculation. Why is the index alone not enough?</summary>
+<summary><strong>Q2 · Mid</strong> · What are the two families of spatial index, and which kind of data suits each?</summary>
 
-The index only turns "check every row" into "check a small **candidate set**", a patch of the map. That patch is a box or cell, not a circle, so it contains points that are inside the box but too far away. You post-filter the candidates with exact distance or geometry math to get the real answer. This holds for every structure, so the choice between them is about generating candidates cheaply.
+- **Custom spatial trees** (quadtree, k-d and BKD trees, R-tree) split space into nested regions. They suit **geometric** data, such as polygons, roads and delivery zones, where containment and intersection matter. Example: PostGIS's GiST index.
+- **Encoded keys** (geohash, S2, H3) turn each point into one sortable value or cell ID that an ordinary index already handles. They suit **points that move constantly**, such as drivers. Example: Redis `GEOADD`.
+
+The rule of thumb is a spatial tree for shapes and encoded cells for moving points.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Explain how geohash works and why shared prefixes mean nearby points.</summary>
+<summary><strong>Q3 · Mid</strong> · What is a space-filling curve, and why does it let a one-dimensional index answer a two-dimensional question?</summary>
 
-Geohash divides the world into 32 cells labeled by one character, then divides your cell into 32 smaller cells for the second character, and so on. Each extra character zooms in: roughly 5 km across at five characters and about 5 m at nine. Two points share a prefix only if they fell in the same cell at every level, so a longer shared prefix means a smaller shared cell. That lets a plain B-tree prefix scan like `LIKE 'dr5ru%'` act as a proximity query.
+A **space-filling curve** is one line threaded through 2D space so that points close along the line are close on the map. Number every cell by its position on the curve and a map region becomes a few ranges of numbers, which a B-tree or sorted set can scan. Geohash follows a **Z-order (Morton)** curve and S2 follows a **Hilbert** curve. The guarantee is one-way: close on the curve means close on the map, but two points close on the map can sit far apart on the curve.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Explain how geohash works and why shared prefixes mean nearby points.</summary>
+
+Geohash divides the world into 32 cells labeled by one character, then divides your cell into 32 smaller cells for the second character, and so on. Each character is 5 bits of interleaved latitude and longitude. Each extra character zooms in: roughly 5 km across at five characters and about 5 m at nine. Two points share a prefix only if they fell in the same cell at every level, so a longer shared prefix means a smaller shared cell. That lets a plain B-tree prefix scan like `LIKE 'dr5ru%'` act as a proximity query.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · Every spatial index ends with an exact distance calculation. Why is the index alone not enough?</summary>
+
+The index only turns "check every row" into "check a small **candidate set**", a patch of the map. That patch is a box or a set of cells, not a circle, so it contains points that are inside the box but too far away. You **post-filter** the candidates with exact distance or geometry math to get the real answer. PostGIS works the same way: the index compares bounding boxes, then functions like `ST_Intersects` test the real geometry.
 
 </details>
 
 ### 🌳 Spatial Trees
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Why does a quadtree struggle on real city data, and how does a k-d tree fix it?</summary>
+<summary><strong>Q6 · Senior</strong> · Why does a quadtree struggle on real city data, and how does a k-d tree fix it?</summary>
 
 A quadtree always splits a cell at its geometric midpoint, so a dense area like Manhattan keeps getting halved until the points separate. You may need ten or more levels downtown but two in rural Vermont, so latency depends on where you look. A **k-d tree** alternates x and y and splits at the **median**, which halves the number of points instead of the area. That keeps it balanced at depth `log n` however lopsided the data is.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Quadtrees and k-d trees are fast in memory. Why aren't they used directly as database indexes?</summary>
+<summary><strong>Q7 · Senior</strong> · Quadtrees and k-d trees are fast in memory. Why aren't they used directly as database indexes?</summary>
 
-They are pointer structures, so each node sits at an arbitrary address. In RAM that's cheap, but a database reads fixed-size disk pages, and each pointer hop risks a random read of an unloaded page, so you mostly wait on disk. The fixes are the **BKD tree**, which packs points into page-sized blocks (Elasticsearch's geo index), and the **R-tree**, which stays balanced with page-sized nodes like a B-tree. The BKD tree is essentially write-once, so it suits data that doesn't change.
+They are pointer structures, so each node sits at an arbitrary address. In RAM that's cheap, but a database reads fixed-size disk pages, and each pointer hop risks a random read of an unloaded page. The fixes are the **BKD tree** and the **R-tree**. Lucene's BKD tree, which Elasticsearch uses for geo points, stops splitting once a cell is small enough and writes those points as one leaf block on disk, with a small index that points to the blocks. The R-tree stays balanced with page-sized nodes like a B-tree. The BKD tree is write-once per segment, so changed points go into new segments that are later merged.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Staff</strong> · Your data is delivery zones (polygons) and roads, and you must answer "which zone contains this address". What index do you pick and what are its costs?</summary>
+<summary><strong>Q8 · Staff</strong> · Your data is delivery zones (polygons) and roads, and you must answer "which zone contains this address". What index do you pick and what are its costs?</summary>
 
-Use an **R-tree**, typically PostGIS on Postgres's GiST framework. It wraps every object in a minimum bounding rectangle, so points, lines and polygons all fit, and the tree stays balanced with page-sized nodes. Costs: rectangles can overlap, so a query point may force you to descend several branches, which the R*-tree reduces with better insertion heuristics. Writes also involve splitting and merging pages, so it handles constantly moving points less cheaply than encoded keys.
+Use an **R-tree**, typically PostGIS on Postgres's GiST framework. It indexes each object's minimum bounding rectangle, so points, lines and polygons all fit, and the tree stays balanced with page-sized nodes. A query runs in two steps: the index finds zones whose boxes contain the point, then `ST_Contains` tests the real polygon. Costs: rectangles can overlap, so one point may force you down several branches, which the R*-tree reduces with better insertion heuristics. Writes split and merge pages, so it handles constantly moving points less cheaply than encoded keys.
 
 </details>
 
 ### 🔑 Encoded Keys and Choosing
 
 <details>
-<summary><strong>Q7 · Senior</strong> · A rider stands on the edge of a geohash cell and the nearest driver is 10 m away in the next cell. Your prefix query misses them. What happened and how do you fix it?</summary>
+<summary><strong>Q9 · Senior</strong> · A rider stands on the edge of a geohash cell and the nearest driver is 10 m away in the next cell. Your prefix query misses them. What happened and how do you fix it?</summary>
 
-Geohash cells have boundaries, so two points a meter apart can get completely different prefixes. The fix is the **3x3 trick**: compute the query cell, add its eight neighbors, query all nine, then post-filter by exact distance to drop the corners that are inside the window but too far. Nearly every encoded-key index does some version of query-the-ring-and-post-filter.
-
-</details>
-
-<details>
-<summary><strong>Q8 · Senior</strong> · How does Redis answer a nearby-drivers query?</summary>
-
-`GEOADD` interleaves latitude and longitude into a **52-bit geohash integer** and stores it as the score in a sorted set. A nearby query becomes a `ZRANGEBYSCORE` over a score range, which is the geohash prefix scan in different syntax. The same boundary caveat applies, and `GEOSEARCH` handles it for you: it scans the center cell plus its neighbors as score ranges, then drops candidates outside the exact radius. The appeal is cheap writes, since a moving driver is just one score update.
+Geohash cells have boundaries, so two points a meter apart can get completely different prefixes. The fix is the **3x3 trick**: compute the query cell, add its eight neighbors, query all nine, then post-filter by exact distance to drop the corners that are inside the window but too far. This only works if a cell is at least as wide as the search radius, which is the follow-up question on choosing precision.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · Design nearby-driver dispatch where drivers update their location constantly. Which approach do you choose and why?</summary>
+<summary><strong>Q10 · Senior</strong> · How do you choose the geohash precision for a 2 km radius search?</summary>
+
+Pick the **longest prefix whose cell is at least as large as the radius**, so the query cell plus its eight neighbors covers the whole circle. For 2 km that is five characters (about 5 km), not six (about 1 km). Too fine a precision and the circle spills past the 3x3 ring, so you need many more cells. Too coarse and the nine cells return far more candidates than you need, which makes the post-filter expensive.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · How does Redis answer a nearby-drivers query?</summary>
+
+`GEOADD` interleaves latitude and longitude into a **52-bit geohash integer** and stores it as the score in a sorted set. `GEOSEARCH` covers the search shape with the center cell plus its eight neighbors, turns each into a score range on the sorted set, then drops members outside the exact radius or box. The appeal is cheap writes, since a moving driver is just one score update. Results come back unsorted unless you pass `ASC`, and areas very near the poles can't be indexed.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · The product wants the 5 nearest drivers, not every driver within 2 km. How does the query change?</summary>
+
+This is a **k-nearest-neighbor** query, which has no fixed radius. With encoded cells, search the rider's cell and its ring, and widen ring by ring until you have at least k candidates. Then search one more ring, because a driver in the next ring can be closer than the farthest one you found, and sort by exact distance. Redis has no unbounded nearest query, so run `GEOSEARCH` with a radius, `ASC` and `COUNT 5`, and widen the radius if fewer than five come back. PostGIS uses the `<->` "order by distance" operator with `ORDER BY ... LIMIT 5`, which the GiST index can serve directly.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · Design nearby-driver dispatch where drivers update their location constantly. Which approach do you choose and why?</summary>
 
 Choose **encoded cells**, such as H3. Snap each driver to a cell (say 200 m), so a location update is a single integer update with no tree rebalancing. When a rider opens the app, take their cell plus the surrounding ring, widen by another ring if needed, run `WHERE h3_cell IN (...)` on an ordinary index, and post-filter by exact distance. The price is that you're mostly limited to points and you always query a ring of cells. A tree would be the pick only if you needed polygon containment.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · Why might a global product choose S2 or H3 over geohash, and what does each give up?</summary>
+<summary><strong>Q14 · Staff</strong> · One Redis geo key holds every driver in the country and it is getting hot. How do you scale the location index?</summary>
 
-Geohash treats latitude and longitude as a flat rectangle, but a degree of longitude is about 111 km at the equator and shrinks toward zero at the poles, so cells are fat near the equator and thin slivers up north. **S2** projects the globe onto a cube so cells stay roughly equal in area, and it handles polygons crossing the antimeridian. **H3** uses hexagons with six equidistant neighbors, which suits ring analytics and surge pricing, but unlike geohash and S2 its IDs aren't laid out along a space-filling curve, so you compute the ring of cells and look those IDs up rather than range-scan.
+**Shard by geography**: one key per city or per coarse cell, so writes and queries spread across nodes. A query near a shard border must read every shard its ring of cells touches, then merge and post-filter. Drivers who stop sending updates also need removing. A Redis TTL applies to a whole key, not to one sorted-set member, so store a last-seen time and prune old members on a schedule. The trade-off is that a busy city can still be a hot shard, so split hot regions into finer cells.
 
 </details>
+
+<details>
+<summary><strong>Q15 · Staff</strong> · Why might a global product choose S2 or H3 over geohash, and what does each give up?</summary>
+
+Geohash treats latitude and longitude as a flat rectangle, but a degree of longitude is about 111 km at the equator and shrinks toward zero at the poles, so cells are fat near the equator and thin slivers up north. **S2** projects the globe onto a cube so cells stay roughly equal in area, and it handles polygons crossing the antimeridian. Its square cells still have two kinds of neighbors, across edges and across corners. **H3** uses hexagons whose six neighbors are all edge neighbors, which suits ring analytics and surge pricing. Its IDs aren't laid along a space-filling curve, so a neighborhood is not one numeric range: you compute the ring of cells with grid math and look those IDs up. Its children also only approximately fit inside their parent.
+
+</details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is a common shortcut about proximity search, and each is wrong or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "Two points that are close together always share a long geohash prefix."</summary>
+
+Only the reverse holds. A long shared prefix means the points are close, but two points a meter apart can share no prefix at all if they sit on opposite sides of a cell boundary, the equator, the prime meridian or the 180° meridian. That is why proximity queries search the neighboring cells too.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "A composite index on <code>(lat, lng)</code> solves proximity search."</summary>
+
+A composite B-tree sorts by the first column and only breaks ties with the second. A radius query still reads a whole latitude strip and checks the longitude of every row in it. You need a spatial tree or an encoded key that keeps both dimensions together.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "Redis <code>GEOSEARCH</code> returns the nearest drivers first."</summary>
+
+By default the results are unsorted. Pass `ASC` to sort nearest first. `COUNT n ANY` returns as soon as it finds n matches, so those may not be the n nearest.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "A geohash cell of a given length is the same size everywhere on Earth."</summary>
+
+Geohash splits degrees, not kilometers. A degree of longitude shrinks from about 111 km at the equator toward zero at the poles, so the same prefix length covers a narrower cell the farther you go from the equator. S2 and H3 exist partly to keep cell areas close to equal.
+
+</details>
+
+<details>
+<summary><strong>M5</strong> · "H3 cells nest exactly inside their parent cell, just like S2 cells."</summary>
+
+Hexagons can't be split exactly into seven smaller hexagons, so an H3 parent only approximately contains its seven children. Truncating an H3 index to a coarser resolution is therefore approximate. S2's square cells split exactly into four, so its parent always contains the point.
+
+</details>
+
+### 📖 Sources
+
+- Redis, [GEOADD](https://redis.io/docs/latest/commands/geoadd/) and [GEOSEARCH](https://redis.io/docs/latest/commands/geosearch/). Covers the 52-bit interleaved geohash score, the 1+8 cell search, the pole limit, sorting with `ASC` and `COUNT ... ANY`.
+- Wikipedia, [Geohash](https://en.wikipedia.org/wiki/Geohash). Covers the Z-order construction, cell sizes per length, and why close points can share no prefix.
+- Michael McCandless (Elastic), [Multi-dimensional points, coming in Apache Lucene 6.0](https://www.elastic.co/blog/lucene-points-6-0). Covers the block k-d tree, its on-disk leaf blocks and its write-once per-segment design.
+- PostGIS, [Spatial Indexing](https://postgis.net/workshops/postgis-intro/indexing.html) and [Nearest-Neighbour Searching](https://postgis.net/workshops/postgis-intro/knn.html). Covers R-tree bounding-box indexes on GiST, the two-step filter, and `<->` for k-nearest queries.
+- H3 and S2 docs, [H3 vs S2](https://h3geo.org/docs/comparisons/s2), [H3 indexing](https://h3geo.org/docs/highlights/indexing/) and [S2 cell hierarchy](https://s2geometry.io/devguide/s2cell_hierarchy). Covers hexagon vs square neighbors, approximate H3 parent containment, and S2's cube faces, Hilbert curve and 64-bit cell IDs.
 
 ## 📚 Related Concepts
 
