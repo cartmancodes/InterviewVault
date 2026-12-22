@@ -460,104 +460,188 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🔌 Choosing a Protocol
+### 🧱 Fundamentals: The Request and the Response
 
 <details>
-<summary><strong>Q1 · Mid</strong> · You are asked to design the APIs for a Ticketmaster-style system. Which protocol do you pick, and why?</summary>
+<summary><strong>Q1 · Mid</strong> · What is an API, and what are the parts of a REST request and its response?</summary>
 
-Default to **REST**. It is well understood, has great tooling, maps naturally to CRUD and HTTP semantics, and covers roughly 90% of use cases. Reach for **GraphQL** only if the interviewer signals over-fetching or under-fetching problems. Reach for **RPC** (gRPC) for internal service-to-service calls where performance matters. In an interview, say "I'll use REST APIs" and move on, because the API step is only about 5 minutes.
+An **API** is the contract clients use to ask your system to do something, so they never touch its database or code directly. A REST request has a **method** (what to do), a **URL** (which resource, with a path and optional query parameters), **headers** (such as the auth token) and an optional **body** (the data). The response has a **status code** (did it work) and a **body** (usually JSON). For example, `POST /events/123/bookings` with ticket details in the body returns `201 Created` and the new booking.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Senior</strong> · The mobile app needs only a few event fields, but the web dashboard needs events, venues and ticket availability. How do you handle that, and what does it cost you?</summary>
-
-With REST you have two bad options: many endpoints for different clients, or fat responses that make mobile **over-fetch**. **GraphQL** fixes this with one endpoint where each client asks for exactly the fields it needs, in one query. It also lets frontend teams request extra fields without a backend deployment, as long as those fields already exist in the schema. The cost is complexity: you need query parsing, schema validation and often more sophisticated caching, plus the N+1 problem. For most interviews REST is simpler unless the problem calls for that flexibility.
-
-</details>
-
-<details>
-<summary><strong>Q3 · Senior</strong> · What is the N+1 problem in GraphQL, and how do you fix it?</summary>
-
-When a client queries 100 events with their venues, a naive resolver runs 1 query for the events and then 1 query per venue, so 101 database queries instead of 2. The fix is **batching** (the dataloader pattern), which groups the related lookups into one query. It works, but it is extra machinery you do not need with a REST endpoint that joins the data itself. This is the main GraphQL gotcha to mention.
-
-</details>
-
-<details>
-<summary><strong>Q4 · Staff</strong> · Your system has a public API for mobile and web clients and many internal microservices. Do you use one protocol everywhere?</summary>
-
-No. Use **REST** for the public endpoints that mobile apps and web clients consume, and **gRPC** for internal calls between, for example, the booking, payment and inventory services. gRPC uses Protocol Buffers and HTTP/2, so it is faster than JSON over HTTP, and the generated clients give compile-time type safety across languages (a Go service and a Java service can share one `.proto`). It also supports streaming. The trade-off is that internal services do not need REST's resource semantics, while public clients benefit from REST's familiarity. In an interview you usually only outline the user-facing APIs and say internal services talk over RPC.
-
-</details>
-
-### 🧭 Designing REST Endpoints
-
-<details>
-<summary><strong>Q5 · Mid</strong> · Users can "book" tickets. How do you model that as a REST resource?</summary>
+<summary><strong>Q2 · Mid</strong> · Users can "book" tickets. How do you model that as a REST resource?</summary>
 
 REST resources are **things**, not actions, so you model the booking as a noun and create it with `POST /events/{id}/bookings`. The server assigns the ID and returns the new booking, and you read it back with `GET /bookings/{id}`. Resources should be plural nouns (events, venues, tickets, bookings), which most interviewers will not check but some do. Putting a verb like `/bookTicket` in the URL is the RPC style, not REST.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Mid</strong> · When do you use a path parameter and when a query parameter? Use the tickets of an event as the example.</summary>
+<summary><strong>Q3 · Mid</strong> · When do you use a path parameter and when a query parameter? Use the tickets of an event as the example.</summary>
 
 Use a **path parameter** when the value is required to identify the resource, such as `/events/{id}/tickets`, because the request makes no sense without the event. Use a **query parameter** for optional filtering, sorting or pagination, such as `/tickets?event_id=123&section=VIP`. The request **body** is for the payload you are creating or updating. A quick rule: path is structural, query is a modifier, body is the data.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · A user taps "book" and the network drops before the response arrives. The client retries. How do you avoid a duplicate booking?</summary>
+<summary><strong>Q4 · Mid</strong> · What do "safe" and "idempotent" mean for an HTTP method? Classify GET, POST, PUT, PATCH and DELETE.</summary>
 
-`POST` is neither safe nor **idempotent**, so a retry can create a second booking. That is exactly why idempotency matters when networks fail. `GET`, `PUT` and `DELETE` are idempotent, so retrying them is safe. For the POST, a well-established fix is to have the client send a unique idempotency key that the server stores, so a repeated request returns the original booking instead of creating a new one.
+A **safe** method is read-only: the client asks for no change on the server. An **idempotent** method has the same effect whether it is sent once or many times. GET is safe and idempotent. PUT and DELETE change state but are idempotent. POST is neither, and PATCH is not guaranteed to be. The distinction exists for failures: if the connection drops before the response, a client can resend an idempotent request without fear, but resending a POST might book the tickets twice.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · What is the difference between PUT and PATCH, and is PATCH idempotent?</summary>
+<summary><strong>Q5 · Mid</strong> · A call fails. What does a 4xx code tell the client compared with a 5xx code, and should it retry?</summary>
 
-**PUT** replaces the entire resource with what you send (or creates it), and it is idempotent. **PATCH** updates only part of a resource, such as just the email. PATCH is not guaranteed to be idempotent because it depends on the implementation. A PATCH that says "set email to X" is idempotent, while one that says "append to this list" is not. If you are unsure, say so and explain which semantics your PATCH uses.
+A **4xx** means the client sent something wrong: bad input (400), no valid credentials (401), not allowed (403), no such resource (404). Sending the same request again will fail the same way, so the client must fix it first. The exception is **429 Too Many Requests**, where the client waits and tries later. A **5xx** means the server failed, so a retry may succeed. Retry with backoff, and only when the request is idempotent or carries an idempotency key.
+
+</details>
+
+### 🔌 Choosing a Protocol
+
+<details>
+<summary><strong>Q6 · Mid</strong> · You are asked to design the APIs for a Ticketmaster-style system. Which protocol do you pick, and why?</summary>
+
+Default to **REST**. It is well understood, has great tooling, maps naturally to CRUD and HTTP semantics, and covers roughly 90% of use cases. Reach for **GraphQL** only if the interviewer signals over-fetching or under-fetching problems. Reach for **RPC** (gRPC) for internal service-to-service calls where performance matters. In an interview, say "I'll use REST APIs" and move on, because the API step is only about 5 minutes.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · The mobile app needs only a few event fields, but the web dashboard needs events, venues and ticket availability. How do you handle that, and what does it cost you?</summary>
+
+With REST you have two bad options: many endpoints for different clients, or fat responses that make mobile **over-fetch**. **GraphQL** fixes this with one endpoint where each client asks for exactly the fields it needs, in one query. It also lets frontend teams request extra fields without a backend deployment, as long as those fields already exist in the schema. The cost is complexity: query parsing, schema validation, more work to cache, and the N+1 problem. For most interviews REST is simpler unless the problem calls for that flexibility.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · What is the N+1 problem in GraphQL, and how do you fix it?</summary>
+
+When a client queries 100 events with their venues, a naive resolver runs 1 query for the events and then 1 query per venue, so 101 database queries instead of 2. The fix is **batching** with the DataLoader pattern: lookups requested during one execution are collected for a moment and sent as a single query, with a per-request cache so the same venue is not fetched twice. It works, but it is extra machinery you do not need with a REST endpoint that joins the data itself.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · GraphQL lets clients write any query the schema allows. How do you stop one deeply nested query from overloading the backend?</summary>
+
+Add **demand control**. Paginate every list field so no query can ask for unbounded rows. Limit query **depth** and breadth, and score each query's **complexity** before running it, rejecting any that cost too much. Rate-limit per client as well. For first-party clients, **trusted documents** (persisted queries) go further: the client sends the hash of a query approved at build time, and the server runs only queries on that allowlist. A public API cannot do this, because it does not know third-party queries in advance.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Staff</strong> · Your system has a public API for mobile and web clients and many internal microservices. Do you use one protocol everywhere?</summary>
+
+No. Use **REST** for the public endpoints that mobile apps and web clients consume, and **gRPC** for internal calls between, for example, the booking, payment and inventory services. gRPC uses Protocol Buffers and HTTP/2, so messages are smaller and faster to parse than JSON, and the generated clients give compile-time type safety across languages (a Go service and a Java service can share one `.proto`). It also supports streaming in both directions. Browsers cannot speak native gRPC, so a web client would need gRPC-Web and a translating proxy such as Envoy. That is one more reason public clients get REST. In an interview, outline only the user-facing APIs and say internal services talk over RPC.
+
+</details>
+
+### 🧭 Designing REST Endpoints
+
+<details>
+<summary><strong>Q11 · Senior</strong> · A user taps "book" and the network drops before the response arrives. The client retries. How do you avoid a duplicate booking?</summary>
+
+Use an **idempotency key**. `POST` is not idempotent, so a plain retry can create a second booking. The client generates a unique ID (a UUID) for the operation and sends it in an `Idempotency-Key` header, reusing it on every retry. The server stores the key with the result. A repeat returns the stored booking instead of booking again. A repeat that arrives while the first is still running gets a conflict error, and the same key with a different body is rejected. Keys expire after a documented window, and clients retry with exponential backoff and jitter so they do not hammer a struggling server.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · What is the difference between PUT and PATCH, and is PATCH idempotent?</summary>
+
+**PUT** replaces the entire resource with what you send, or creates it at that URL, and it is idempotent. Because it replaces, a field you leave out of a PUT is cleared, not kept. **PATCH** changes only the fields you send, such as just the email. PATCH is not guaranteed to be idempotent because it depends on the operation. "Set email to X" is idempotent, while "append to this list" is not. Say which semantics your PATCH uses.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · Two venue managers load the same event, each edits it and saves. How does the API stop the second save from silently overwriting the first?</summary>
+
+Use a **conditional request**. Every GET returns an `ETag`, a version tag for the resource's current state. The client sends that tag back in an `If-Match` header with its PUT or PATCH. The server applies the write only if the tag still matches. Otherwise it returns `412 Precondition Failed`, and the client reloads and merges. This is optimistic concurrency at the HTTP level, and it prevents the **lost update** problem without holding locks between requests.
 
 </details>
 
 ### 📄 Pagination and Versioning
 
 <details>
-<summary><strong>Q9 · Senior</strong> · Compare offset-based and cursor-based pagination. Which do you use for the events list?</summary>
+<summary><strong>Q14 · Senior</strong> · Compare offset-based and cursor-based pagination. Which do you use for the events list?</summary>
 
-**Offset** (`/events?offset=20&limit=10`) is simple and supports "jump to page 5", but if someone adds an event while you page through, rows shift and you can see duplicates or miss records. It also gets worse on large datasets. **Cursor** pagination returns a `next_cursor` that points at the last record (an ID or timestamp), so it is stable under inserts, but you lose random page jumps. For an interview, offset is usually fine unless the data is real time or the interviewer asks about high volume. Interviewers care more that you remembered pagination at all.
+**Offset** (`/events?offset=20&limit=10`) is simple and supports "jump to page 5". But the database must still read and throw away every skipped row, so deep pages get slow, and an insert between two requests shifts rows, so you see duplicates or miss records. **Cursor** pagination returns a `next_cursor` that encodes the sort key of the last row, and the next query asks for rows after it (`WHERE id > last_id`). It stays fast and stable under inserts, but you lose random page jumps, and the sort order must be unique (add the ID as a tiebreaker). For an interview, offset is usually fine unless the data is real time or the volume is high, and cursors suit infinite scroll.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · You expose a public API that third parties use. How do you evolve it without breaking existing clients?</summary>
+<summary><strong>Q15 · Staff</strong> · You expose a public API that third parties use. How do you evolve it without breaking existing clients?</summary>
 
-Version it, because you cannot control when clients update their code. **URL versioning** (`/v1/events`, `/v2/events`) is explicit, easy to understand and lets you route each version to its own code path. **Header versioning** (`Accept-Version: v2`) keeps URLs clean and fits HTTP standards, but it is less visible and harder to test in a browser. The safe interview default is URL versioning. Keep older versions running while clients migrate. Versioning is often skipped in interview designs, but it matters in practice.
+Make **additive** changes, such as new optional fields or new endpoints, in place, since old clients ignore them. Removing or renaming a field or changing its type is a **breaking** change, and that needs a new version, because you cannot control when clients update their code. **URL versioning** (`/v1/events`, `/v2/events`) is explicit and lets you route each version to its own code path. **Header versioning** (`Accept-Version: v2`) keeps URLs clean but is less visible and harder to test in a browser. The safe interview default is URL versioning, with the old version kept running while clients migrate.
 
 </details>
 
 ### 🔒 Security and Protection
 
 <details>
-<summary><strong>Q11 · Mid</strong> · API keys or JWTs: which do you use, and for whom?</summary>
+<summary><strong>Q16 · Mid</strong> · API keys or JWTs: which do you use, and for whom?</summary>
 
 Use **API keys** for server-to-server calls and for third-party developers who need programmatic access. They are long random strings that you look up in your database, along with permissions or rate limits. Use **JWTs** for user sessions in web and mobile apps, because they carry user context and an expiration. API keys are almost never right for user-facing products, since users should not manage long strings and keys do not expire or carry user context. Also separate **authentication** (who you are) from **authorization** (what you may do, such as cancelling only your own booking).
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · Walk me through how a JWT is validated at the API gateway, and what is the downside of this stateless design?</summary>
+<summary><strong>Q17 · Staff</strong> · Walk me through how a JWT is validated at the API gateway, and what is the downside of this stateless design?</summary>
 
-The gateway checks the token's **signature** with the verification key and reads the `user_id`, role and `exp` straight from the token, with no database lookup. It forwards the request with the user context, and the booking service then authorizes the action (for example, owns this booking or is admin). Any service holding the key can validate tokens independently, which suits distributed systems. The downside is that the server keeps no session state, so a token stays valid until it expires. Revoking one early needs extra machinery such as short lifetimes or a deny list. The alternative is to store the session in a database.
+The gateway checks the token's **signature** with the verification key, rejects it if `exp` has passed, and reads the `user_id` and role straight from the token, with no database lookup. It forwards the request with the user context, and the booking service then authorizes the action (for example, owns this booking or is admin). Any service holding the key can validate tokens independently, which suits distributed systems. The downside is that the server keeps no session state, so a token stays valid until it expires. Revoking one early needs extra machinery such as short lifetimes with refresh tokens, or a deny list. The alternative is to store the session in a database.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · How do you protect the API from abuse, and where do you enforce it?</summary>
+<summary><strong>Q18 · Staff</strong> · How do you protect the API from abuse, and where do you enforce it?</summary>
 
-Apply **rate limiting** and return `429 Too Many Requests` when a client exceeds its limit. Typical strategies are per-user limits (1000 requests per hour), per-IP limits for unauthenticated traffic (100 requests per hour) and endpoint-specific limits (10 booking attempts per minute to stop scalping). You normally enforce it at the **API gateway** or in application middleware. With many gateway instances, the counters must be shared (commonly in Redis) or each instance only sees part of a client's traffic and the limit leaks. In an interview a single sentence is usually enough, and you only design the algorithm if asked.
+Apply **rate limiting** and return `429 Too Many Requests` when a client exceeds its limit, ideally with a `Retry-After` header saying when to come back. Typical strategies are per-user limits (1000 requests per hour), per-IP limits for unauthenticated traffic (100 requests per hour) and endpoint-specific limits (10 booking attempts per minute to stop scalping). You normally enforce it at the **API gateway** or in application middleware. With many gateway instances, the counters must be shared (commonly in Redis) or each instance only sees part of a client's traffic and the limit leaks. In an interview a single sentence is usually enough, and you only design the algorithm if asked.
 
 </details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is common in API tutorials and interview answers, and each is wrong or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "POST creates resources and PUT updates them."</summary>
+
+The split is about who picks the URL, not create versus update. **PUT** creates or replaces the resource at a URL the client already knows, such as `PUT /users/123/avatar`. **POST** sends data to a collection and lets the server assign the ID. PUT is idempotent and POST is not, which is why PUT can be retried safely.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "DELETE isn't idempotent, because the second call returns 404."</summary>
+
+Idempotency is about the **server's state**, not the response. After one DELETE or five, the booking is gone, so the effect is the same. HTTP's own definition says a repeated idempotent request has the same intended effect even though the response might differ.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "Return 401 Unauthorized when a logged-in user tries to cancel someone else's booking."</summary>
+
+That is a **403 Forbidden**. **401** means the request lacks valid authentication credentials: no token, or an expired or bad one. **403** means the server knows who you are and still refuses. A server may return 404 instead of 403 to hide that the resource exists.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "A JWT is encrypted, so it is safe to put sensitive data in it."</summary>
+
+A typical JWT is **signed, not encrypted**. Its parts are base64url-encoded, so anyone holding the token can decode and read the claims. The signature only proves the claims were not changed. Keep secrets out of the payload, or use the encrypted form (JWE) if the claims must be hidden.
+
+</details>
+
+<details>
+<summary><strong>M5</strong> · "GraphQL can't be cached because everything goes through one POST endpoint."</summary>
+
+GraphQL is as cacheable as any API with parameterized requests. GraphQL clients cache what they fetched. Servers can accept queries over **GET**, which HTTP caches and CDNs can store, and persisted queries send a short hash instead of the full query text so the URL stays small. What is true is that per-URL caching does not come for free the way it does with REST.
+
+</details>
+
+### 📖 Sources
+
+- IETF, [RFC 9110: HTTP Semantics](https://www.rfc-editor.org/rfc/rfc9110.html). The definitions of safe and idempotent methods, PUT, the 401, 403 and 412 status codes, and If-Match for preventing lost updates.
+- IETF HTTPAPI working group, [The Idempotency-Key HTTP Header Field](https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/). How a server stores keys, handles retries and concurrent duplicates, and rejects a reused key with a different payload.
+- GraphQL Foundation, [Performance](https://graphql.org/learn/performance/) and [Security](https://graphql.org/learn/security/). GET requests and persisted queries for caching, the N+1 problem and DataLoader, and demand control: trusted documents, depth and breadth limits, complexity analysis.
+- Markus Winand, [We need tool support for keyset pagination](https://use-the-index-luke.com/no-offset). Why offset reads and discards rows and drifts under inserts, and how keyset (cursor) pagination avoids both.
+- IETF, [RFC 7519: JSON Web Token](https://www.rfc-editor.org/rfc/rfc7519.html) and [RFC 6585](https://www.rfc-editor.org/rfc/rfc6585.html). JWTs as signed (JWS) or encrypted (JWE) base64url parts with an `exp` claim, and 429 Too Many Requests with Retry-After.
 
 ## 📚 Related Concepts
 

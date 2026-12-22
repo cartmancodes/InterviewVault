@@ -352,102 +352,186 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is data modeling, and what should you have on the whiteboard when you are done?</summary>
+
+**Data modeling** is deciding what entities your system stores, how each is identified and how they relate, shaped by the queries the system must answer. It exists because the schema decides which queries are cheap, which rules the database can enforce, and how the data can later be split across machines. In an interview you are done when you can show the core tables with their key fields, the primary and foreign keys, the indexes behind the main queries, and the shard key if the data will not fit on one machine. For a social app that is `users`, `posts`, `comments` and `likes`, with `posts.user_id` pointing at `users.id`.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · How do you choose primary keys and model relationships for a social media app?</summary>
+
+Use **system-generated IDs** (`user_id`, `post_id`) rather than business data such as email, because they stay stable when business rules change and a user can change their email. Relationships: one-to-many (a user has many posts, stored as `posts.user_id`), many-to-many (users like many posts, stored in a separate join table) and one-to-one, which is rare and often a sign the two tables should merge. A **foreign key** such as `posts.user_id` references the parent's primary key. In an interview, pick an obvious key and explain why in a sentence.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · How do you store "users like posts", and what stops a user liking the same post twice?</summary>
+
+A many-to-many relationship gets its own **join table**, `likes(user_id, post_id, created_at)`, with one row per like and foreign keys to both parents. Make `(user_id, post_id)` the primary key or a unique constraint, so the database itself rejects a second like from the same user, even when two requests race. That key also serves "has this user liked this post?". For "who liked this post?", add an index starting with `post_id`, because an index on `(user_id, post_id)` cannot look up by `post_id` alone efficiently.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is normalization, and what goes wrong without it?</summary>
+
+**Normalization** means storing each fact in exactly one place and pointing to it by key. The username lives only in `users`, and posts hold just `user_id`. Without it you get **update anomalies**: if the username is copied into every post, a rename has to update every one of those rows, and missing one leaves two different names for the same user. The price of normalizing is that reads need joins to put the pieces back together, which is why read-heavy designs sometimes denormalize on purpose.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What does an index do, and what does it cost?</summary>
+
+An **index** is a separate, sorted structure (usually a B-tree) that maps column values to rows, so the database can jump to matching rows instead of scanning the whole table. For example, an index on `posts.user_id` turns "this user's posts" from a scan of every post into a lookup that touches only that user's rows. The cost is that every insert, update and delete must also update each index, and indexes take storage. So index the columns your main queries filter, join or sort on, and no others.
+
+</details>
+
 ### 🗄️ Choosing a Database Model
 
 <details>
-<summary><strong>Q1 · Mid</strong> · Which database do you pick by default in a system design interview, and isn't SQL bad at scale?</summary>
+<summary><strong>Q6 · Mid</strong> · Which database do you pick by default in a system design interview, and isn't SQL bad at scale?</summary>
 
 Default to a **relational database**, ideally PostgreSQL, unless the requirements clearly signal a specialized model. Most problems (users, posts, orders, payments) map naturally onto tables with foreign keys, and ACID guarantees are the right tool when you need strong consistency, such as no double-charging or overselling. The scalability knock on SQL is often exaggerated. Modern SQL scales with read replicas, sharding, connection pooling and caching, and companies like Facebook and Airbnb rely on relational foundations. Choosing exotic databases to show off is a mistake.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Senior</strong> · When would you choose a document database over SQL, and how does it change your model?</summary>
+<summary><strong>Q7 · Senior</strong> · When would you choose a document database over SQL, and how does it change your model?</summary>
 
-Consider it when the schema changes frequently, when deeply nested data would need many joins, or when records vary a lot (some user profiles have extensive work histories, others almost none). You **embed** related data, such as posts inside the user document, which removes joins but makes updating one post a modification of the whole user document. You denormalize more, trading storage and update complexity for read performance. Interviews scope requirements tightly, so you rarely have evolving schemas, which removes the main reason to pick one.
+Consider it when the schema changes frequently, when deeply nested data would need many joins, or when records vary a lot (some user profiles have extensive work histories, others almost none). You **embed** data that is read together, such as a user's addresses inside the user document, which removes joins. You **reference** data that grows without limit or is shared, such as a user's posts, because one document cannot grow forever and duplicated copies must all be updated. Interviews scope requirements tightly, so you rarely have evolving schemas, which removes the main reason to pick one.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Where does a key-value store fit, and is it really an alternative to SQL?</summary>
+<summary><strong>Q8 · Mid</strong> · Where does a key-value store fit, and is it really an alternative to SQL?</summary>
 
 Key-value stores such as Redis, DynamoDB and Memcached fit caching, session storage, feature flags and single-identifier lookups, and high-write cases that need maximum performance without complex queries. "Over SQL" is misleading, because in practice you often use **both**: SQL as the source of truth with a key-value cache in front for hot data. The modeling impact is a flat schema with heavy denormalization, duplicating data across keys for each access pattern. That is great for reads but terrible for consistency when the data changes.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · What workloads justify a wide-column database like Cassandra, and how do you model for it?</summary>
+<summary><strong>Q9 · Senior</strong> · What workloads justify a wide-column database like Cassandra, and how do you model for it?</summary>
 
-Enormous write volumes, time-series data and append-and-aggregate analytics such as telemetry, event logging or IoT sensor data. A new post is a row keyed by `(user_id, timestamp)`. Rows with the same partition key are stored together, so writes are fast (append to the partition) and reads of a user's posts are a contiguous range scan. You design around query patterns even more than with SQL, often duplicating data across column families, and time becomes a first-class part of the model.
+Enormous write volumes, time-series data and append-and-aggregate analytics such as telemetry, event logging or IoT sensor data. Modeling is **query-first**: there are no joins, so you design one table per query and duplicate data across tables. A user's posts become rows keyed by `(user_id, timestamp)`, where `user_id` is the partition key and the timestamp orders rows inside it, so a user's recent posts are one contiguous read on one node. Watch partition growth: a very active user's partition grows forever, so add a time bucket to the partition key, such as `(user_id, month)`.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Mid</strong> · A social network has a friends-of-friends feature. Do you reach for a graph database?</summary>
+<summary><strong>Q10 · Mid</strong> · A social network has a friends-of-friends feature. Do you reach for a graph database?</summary>
 
-Almost never in interviews. Graph databases sound sophisticated but add operational complexity, and even the largest social network keeps its graph in SQL (Facebook's social graph lives in MySQL behind its TAO cache). Other databases handle the primary query patterns, so start with relational tables and justify any exception explicitly.
+Usually not in an interview. Graph databases add operational complexity, and Facebook keeps its social graph in MySQL, served through TAO, a graph-aware cache of objects and associations. Start with relational tables and a `follows` or `friends` table, plus caching for the hot lookups. The honest exception is when multi-hop traversal is the core product at scale: LinkedIn built its own graph database, LIquid, because most of the value of its network is in members' second-degree connections. Justify any such choice explicitly.
 
 </details>
 
 ### 🔑 Schema Design Fundamentals
 
 <details>
-<summary><strong>Q6 · Senior</strong> · What drives your schema decisions, and how do you say that out loud in the interview?</summary>
+<summary><strong>Q11 · Senior</strong> · What drives your schema decisions, and how do you say that out loud in the interview?</summary>
 
 Three factors: **data volume** (where the data can physically live), **access patterns** (the biggest driver, derived from your API by asking what queries each endpoint needs) and **consistency requirements** (strong for financial data, eventual for things like activity feeds). Tie each choice back to them, for example: "Since we need to load feeds quickly and likes can be eventually consistent, I'll denormalize like counts into the posts table." That shows reasoning rather than pattern memorization.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Mid</strong> · How do you choose primary keys and model relationships for a social media app?</summary>
+<summary><strong>Q12 · Senior</strong> · Should every relationship have a foreign key constraint?</summary>
 
-Use **system-generated IDs** (`user_id`, `post_id`) rather than business data such as email, because they stay stable when business rules change. Relationships: one-to-many (a user has many posts), many-to-many (users like many posts, usually via a join table such as `likes`) and one-to-one, which is rare and often a sign the two tables should merge. Foreign keys such as `posts.user_id` reference the parent. In an interview, pick an obvious key and explain why in a sentence.
-
-</details>
-
-<details>
-<summary><strong>Q8 · Senior</strong> · Should every relationship have a foreign key constraint?</summary>
-
-Foreign keys give **referential integrity**: they prevent orphans, such as a post referencing a user that does not exist. The cost is that the database validates each insert and update. At very large scale some companies drop them for write performance and enforce integrity in the application. Other constraints (`NOT NULL`, `UNIQUE`, `CHECK`) have the same trade-off: they protect data quality at the price of write overhead. Mentioning the trade-off shows you understand it.
+Foreign keys give **referential integrity**: they prevent orphans, such as a post referencing a user that does not exist. The cost is that the database validates each insert and update, and deleting a parent row has to look up its children. In PostgreSQL, declaring a foreign key does not index the referencing column, so add an index on `posts.user_id` yourself or those checks scan the table. At very large scale, and across shards where the database cannot check them, teams often drop foreign keys and enforce integrity in the application. Other constraints (`NOT NULL`, `UNIQUE`, `CHECK`) have the same trade-off: data quality at the price of write overhead.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · Which indexes would you add for a social media app, and how do you justify them?</summary>
+<summary><strong>Q13 · Senior</strong> · Which indexes would you add for a social media app, and how do you justify them?</summary>
 
-Tie each to an endpoint. `GET /users/{id}/posts` needs an index on `posts.user_id`. Loading recent posts chronologically needs `posts.created_at`. A **composite index** on `(user_id, created_at)` efficiently loads one user's recent posts. Indexes speed reads but cost write overhead and storage, so index the columns you actually query, join or sort on, and call out which ones and why.
+Tie each to an endpoint. `GET /users/{id}/posts` sorted by recency needs a **composite index** on `(user_id, created_at)`, which finds the user's rows already in time order. That index also serves queries on `user_id` alone, because a B-tree composite index works best on its leading columns, so a separate `user_id` index is redundant. A global "recent posts" query needs `created_at`. Every index you add is one more structure each new post must update, so stop at the ones your endpoints use.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Senior</strong> · Auto-increment integers, random UUIDs or time-ordered IDs: which do you use for primary keys in a sharded system?</summary>
+
+**Auto-increment** IDs are compact and ordered, but each database generates its own sequence, so two shards hand out the same number, and the IDs reveal your volume. **Random UUIDs** (v4) can be generated anywhere without coordination, but consecutive values land at random places in a B-tree index, which spreads inserts across the whole index and hurts write performance. **Time-ordered IDs**, such as UUIDv7 or Snowflake-style IDs that put a timestamp in the high bits, are generated without coordination and also insert near the end of the index, and they sort roughly by creation time. That combination makes them the usual choice at scale.
 
 </details>
 
 ### ⚖️ Denormalization, Consistency and Sharding
 
 <details>
-<summary><strong>Q10 · Staff</strong> · Your normalized schema makes the feed query slow. Do you denormalize?</summary>
+<summary><strong>Q15 · Staff</strong> · Your normalized schema makes the feed query slow. Do you denormalize?</summary>
 
-Start normalized: it stores each fact once, so updates cannot leave inconsistent copies. If a username is copied into every post, a rename means updating every post, and missing one creates inconsistency. Denormalization is reasonable for analytics and reporting, audit logs and snapshots, and heavily read-optimized systems like search. Even then, you can keep the source of truth normalized and put a **cache** in front with a denormalized representation (pre-computed joins or aggregations). Repeating data creates consistency problems that are harder to solve than the performance problem.
-
-</details>
-
-<details>
-<summary><strong>Q11 · Staff</strong> · You propose "all posts by users a given user follows, ordered by recency" as one SQL join. Is that a problem at scale?</summary>
-
-Joins make the query easy to express, but multi-table joins like this can become **performance traps** at scale, and reporting-style queries raise yellow flags in interviews. You need to check whether it is fast enough. If not, use denormalized views, caching or pre-computed results rather than hoping the database copes. If you also shard by `user_id`, the timeline needs several shards queried and merged, which is expensive and complex.
+Not as a first move. Confirm the query uses the right indexes, then keep the normalized tables as the source of truth and put a **cache** in front holding a denormalized shape, such as pre-computed joins or aggregations. Denormalizing the tables themselves fits a few cases: analytics and reporting, audit logs and snapshots, and heavily read-optimized systems like search. Every copied field is one more place each write must reach, and those consistency problems are usually harder to solve than the performance problem.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · How do you choose a shard key for posts, and why is time-range sharding risky?</summary>
+<summary><strong>Q16 · Senior</strong> · You denormalize a <code>like_count</code> onto each post. How do you keep it correct?</summary>
 
-**Shard by the primary access pattern.** If you mostly query posts by user, shard by `user_id` so a user's posts live together and you avoid cross-shard queries. Time-range sharding sounds appealing for "recent posts" but sends all current writes to the latest range, creating a **hot shard**. That makes it usually an anti-pattern for write-heavy systems, though it works better for archival or analytics workloads. The shard key is often permanent and affects every query, so decide carefully.
+Never read the count, add one in the application and write it back, because two concurrent likes would both write the same number and one is lost. Insert the `likes` row and run an atomic `UPDATE posts SET like_count = like_count + 1` in the **same transaction**, so the count and the rows cannot disagree. If one hot post makes that row a write bottleneck, move counting off the request path: record the like, then update the count asynchronously or from sharded counters, and accept that the number lags a little. The `likes` table stays the source of truth you can recount from.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · The same system has payments and an activity feed. How do consistency requirements shape where each lives?</summary>
+<summary><strong>Q17 · Staff</strong> · You propose "all posts by users a given user follows, ordered by recency" as one SQL join. Is that a problem at scale?</summary>
 
-Financial transactions need strong consistency (no partial charges), which usually means keeping the related data in the same database with ACID guarantees. An activity feed can tolerate eventual consistency, since a like showing up a few seconds late is fine, so it can live in separate systems with schemas optimized for different access patterns. Data volume also matters: if user and post data must live on separate systems, they need distinct schemas and a careful way to reference each other.
+Joins make the query easy to express, but multi-table joins like this can become **performance traps** at scale, and reporting-style queries raise yellow flags in interviews. You need to check whether it is fast enough. If not, use denormalized views, caching or pre-computed results, such as a feed built ahead of time per user, rather than hoping the database copes. If you also shard by `user_id`, the timeline needs several shards queried and merged, which is expensive and complex.
 
 </details>
+
+<details>
+<summary><strong>Q18 · Staff</strong> · How do you choose a shard key for posts, and why is time-range sharding risky?</summary>
+
+**Shard by the primary access pattern.** If you mostly query posts by user, shard by `user_id` so a user's posts live together and you avoid cross-shard queries. Time-range sharding sounds appealing for "recent posts" but sends all current writes to the latest range, creating a **hot shard**. That makes it usually an anti-pattern for write-heavy systems, though it suits archival data that is rarely written once its period ends. The shard key is often permanent and affects every query, so decide carefully.
+
+</details>
+
+<details>
+<summary><strong>Q19 · Staff</strong> · The same system has payments and an activity feed. How do consistency requirements shape where each lives?</summary>
+
+Financial transactions need strong consistency (no partial charges), which usually means keeping the related data in the same database with ACID guarantees, so one transaction covers the balance change and the ledger row. An activity feed can tolerate eventual consistency, since a like showing up a few seconds late is fine, so it can live in separate systems with schemas optimized for different access patterns. Data volume also matters: if user and post data must live on separate systems, they need distinct schemas and a careful way to reference each other.
+
+</details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is common in data-modeling tutorials and interview answers, and each is wrong or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "Document databases are schemaless, so you can skip schema design."</summary>
+
+The schema still exists. It moves from the database into your application code, which has to handle every shape a document has ever had. You still decide what to embed and what to reference, and those choices decide which queries are fast. MongoDB, for example, warns against unbounded arrays, caps a document at 16 MiB, and offers schema validation when you need a fixed structure.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "Declaring a foreign key creates an index on it."</summary>
+
+Not in PostgreSQL. The referenced side already has an index, because it must be a primary key or unique column. The referencing column, such as `posts.user_id`, gets no index unless you create one. Without it, deleting or updating a user scans the whole posts table to check for children.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "Every big social network keeps its graph in plain SQL tables."</summary>
+
+Half true. Facebook stores its social graph in MySQL, but serves it through TAO, a purpose-built graph-aware cache, not plain queries. LinkedIn went the other way and built its own graph database, LIquid, for second-degree connection queries. The interview lesson still holds: start relational and only justify a graph store when multi-hop traversal is the core workload.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "Add an index on every column you might query, just to be safe."</summary>
+
+Each index has to be updated on every insert, update and delete of the table, and it takes storage. Extra indexes slow the write path for little gain, while one well-ordered composite index often serves several queries. Index for the queries you actually run, and drop indexes nothing uses: in PostgreSQL, the `idx_scan` count in `pg_stat_user_indexes` shows how often each index has been scanned, so one stuck at zero is pure write cost.
+
+</details>
+
+### 📖 Sources
+
+- PostgreSQL, [Constraints](https://www.postgresql.org/docs/current/ddl-constraints.html), [Introduction to indexes](https://www.postgresql.org/docs/current/indexes-intro.html) and [Multicolumn indexes](https://www.postgresql.org/docs/current/indexes-multicolumn.html). Foreign keys not indexing the referencing column, index overhead on writes, and leading-column use of composite B-tree indexes.
+- MongoDB, [Data Modeling](https://www.mongodb.com/docs/manual/data-modeling/), [Avoid Unbounded Arrays](https://www.mongodb.com/docs/manual/data-modeling/design-antipatterns/unbounded-arrays/) and [Limits](https://www.mongodb.com/docs/manual/reference/limits/). Embedding versus referencing, schema validation, the unbounded-array anti-pattern and the 16 MiB document limit.
+- Apache Cassandra, [Data modeling introduction](https://cassandra.apache.org/doc/latest/cassandra/developing/data-modeling/intro.html). Query-driven modeling, one table per query with denormalization, and partition keys.
+- Bronson et al. (Facebook), [TAO: Facebook's Distributed Data Store for the Social Graph](https://www.usenix.org/system/files/conference/atc13/atc13-bronson.pdf), and LinkedIn Engineering, [LIquid: The soul of a new graph database](https://www.linkedin.com/blog/engineering/graph-systems/liquid-the-soul-of-a-new-graph-database-part-1). How two social networks store their graphs.
+- IETF, [RFC 9562: Universally Unique IDentifiers](https://www.rfc-editor.org/rfc/rfc9562.html), and Twitter, [Snowflake](https://github.com/twitter-archive/snowflake/tree/snowflake-2010). UUIDv7's timestamp layout, why random UUIDv4 keys have poor index locality, and uncoordinated, roughly time-ordered 64-bit IDs.
 
 ## 📚 Related Concepts
 
