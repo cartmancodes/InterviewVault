@@ -229,79 +229,168 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: Estimate Before You Design
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is a back-of-the-envelope estimate in a design interview, and what do you estimate?</summary>
+
+It is a rough calculation, done before you pick components, that tells you the **order of magnitude** of the load. You estimate requests per second (average and peak), how much data you store and how fast it grows, and the bandwidth in and out. Then you compare each number with what one modern machine can handle. The result decides the design. If the data comes to 10GB, you do not shard. If writes come to 500k per second, you must. Round hard: getting the power of ten right matters, the second digit does not.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · A service has 100M daily active users who each make 10 requests a day. What request rate do you design for?</summary>
+
+That is 1 billion requests a day. A day has 86,400 seconds, which rounds to 100,000, so the average is about **10k requests per second** (11.6k exactly). Traffic is not flat, so size for the **peak**, which is a multiple of the average, and split reads from writes because they scale differently. A rate in the tens of thousands per second is within reach of a few well-tuned servers and one database with replicas.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Users create 1M posts a day at about 1KB each. How much storage do you need for five years?</summary>
+
+`1M * 1KB = 1GB` a day. That is about 365GB a year and about 1.8TB over five years. Multiply by the number of copies you keep, such as three replicas, and allow extra for indexes. Images and video go to object storage, not the database, and are estimated separately. A few terabytes fits comfortably on one database, which handles tens of terabytes, so storage alone does not force sharding here.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What latency numbers should you have in your head, from memory to the network?</summary>
+
+- **Main memory read:** about 100 ns.
+- **Indexed database lookup on SSD:** sub-millisecond to a few milliseconds.
+- **Round trip inside one availability zone:** under 1 ms. Across zones in a region: 1-2 ms.
+- **Cross-region round trip:** 50-150 ms. US to Europe and back is about 150 ms.
+
+A memory read is thousands of times faster than even a same-zone round trip, and a cross-region round trip is roughly 100 times slower again. So a cross-region call on a request's critical path, or a remote call inside a loop, costs far more than an extra local lookup.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What is the difference between vertical and horizontal scaling, and why try vertical first?</summary>
+
+**Vertical** scaling moves to a bigger machine. **Horizontal** scaling adds more machines and splits the work. Modern machines are large: an AWS M6i.32xlarge has 128 vCPUs and 512 GiB of memory, and high-memory instances reach 24 TB of RAM. Staying on one machine keeps the data in one place, with no partitioning, cross-shard queries or distributed transactions. Scale out when you pass a real single-node limit, such as storage, write throughput or network. Availability is a separate question: even a single database runs with replicas for failover.
+
+</details>
+
 ### 🧮 Estimation and Scale Triggers
 
 <details>
-<summary><strong>Q1 · Mid</strong> · You are designing Yelp with 10M businesses. Does the database need sharding?</summary>
+<summary><strong>Q6 · Mid</strong> · You are designing Yelp with 10M businesses. Does the database need sharding?</summary>
 
-Do the math first. 10M businesses at roughly 1KB each is `10M * 1KB = 10GB`. Even if you 10x it to account for reviews stored in the same database, you are at about 100GB. A single modern database handles tens of terabytes, so **sharding is not needed**. Premature sharding is one of the biggest mistakes candidates make. You would still run a primary with read replicas for availability, but that is replication, not partitioning.
-
-</details>
-
-<details>
-<summary><strong>Q2 · Mid</strong> · Roughly what can one relational database instance handle, and what are the signals that you must scale it out?</summary>
-
-Storage up to about 64 TiB for most engines (Aurora up to 256 TiB), reads of 1-5 ms for cached data and 5-30 ms for disk, commit latency of 5-15 ms, up to about 50k read TPS and 10-20k write TPS on a single node, and 5-20k concurrent connections. Triggers to consider sharding: a dataset approaching 50 TiB, write throughput consistently above 10k TPS, uncached read latency requirements below 5 ms, geographic distribution needs and backup windows stretching into hours. Ask whether the driver is data volume, operations or geography, because the fix differs.
+Do the math first. 10M businesses at roughly 1KB each is `10M * 1KB = 10GB`. Even if you 10x it for reviews stored in the same database, you are at about 100GB. A single modern database handles tens of terabytes, so **sharding is not needed**. Premature sharding is one of the most common mistakes candidates make. You would still run a primary with read replicas for availability, but that is replication, not partitioning.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · A LeetCode-style leaderboard has 100k competitions and up to 100k users per competition. Can one cache hold it?</summary>
+<summary><strong>Q7 · Mid</strong> · Roughly what can one relational database instance handle, and what are the signals that you must scale it out?</summary>
 
-Estimate: `100k * 100k * (36B ID + 4B float rating)` is 10 billion entries at 40 bytes, about **400GB**. That is the raw size. Redis sorted-set entries carry skiplist and dict overhead of roughly 2-3x, so the real footprint is closer to 1TB, and one single-threaded Redis that large is not a recommended setup. In practice you shard by competition, which is natural because each leaderboard is independent. Check throughput as well: a single instance handles 100k-200k+ operations per second, and the real bottleneck at scale is usually ops per second or network bandwidth, not memory size.
+Amazon RDS lets PostgreSQL and MySQL instances grow to 64 TiB, and an Aurora cluster to 256 TiB. Rules of thumb for one node: reads of 1-5 ms for cached data and 5-30 ms from disk, commit latency of 5-15 ms, up to about 50k read TPS and 10-20k write TPS, and 5-20k concurrent connections. Signals to consider sharding: data approaching 50 TiB, writes consistently above 10k TPS, uncached reads that must be under 5 ms, geographic distribution, and backups that take hours. Ask which one is driving the decision, because each has a different fix.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Your system takes 5k writes per second. Do you put a message queue in front of the database?</summary>
+<summary><strong>Q8 · Senior</strong> · A LeetCode-style leaderboard has 100k competitions and up to 100k users per competition. Can one cache hold it?</summary>
 
-Usually not. A well-tuned Postgres instance with simple writes handles **roughly 10-20k writes per second**, depending on hardware and query shape (more with batching), so 5k does not justify a queue. What actually limits write capacity is complex multi-table transactions, write amplification from too many indexes, cascading updates and heavy concurrent reads. Queues earn their complexity when you need guaranteed delivery during downstream failures, event sourcing, absorbing spikes beyond the database's capacity (sustained above roughly 10-20k WPS on one Postgres) or decoupling producers from consumers. Try cheaper options first: batch writes, schema and index tuning, connection pooling and async commits for non-critical writes.
+The raw estimate is `100k * 100k * (36B ID + 4B float rating)`: 10 billion entries at 40 bytes, about **400GB**. The real footprint is larger. Redis keeps sorted sets in a compact encoding only up to 128 entries by default, and the docs say compact encodings use up to 10 times less memory. A 100k-member leaderboard uses the larger structure, and Redis also needs headroom for fragmentation and peak usage. One single-threaded Redis node holding that much is not a sensible setup. **Shard by competition**, which is natural because each leaderboard is independent, and check throughput too: one node handles roughly 100k-200k operations per second.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Your system takes 5k writes per second. Do you put a message queue in front of the database?</summary>
+
+Usually not. A well-tuned Postgres instance with simple writes handles **roughly 10-20k writes per second**, depending on hardware and query shape, and more with batching. 5k does not justify a queue. What limits writes in practice is complex multi-table transactions, too many indexes, cascading updates and heavy concurrent reads. A queue earns its complexity when you need guaranteed delivery during downstream failures, event sourcing, absorbing spikes beyond the database's capacity, or decoupling producers from consumers. Try cheaper fixes first: batch writes, schema and index tuning, connection pooling and async commits for non-critical writes.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · A service handles 2,000 requests per second, and each request holds a database connection for 50 ms. How many connections does it need?</summary>
+
+Use **Little's Law**: requests in flight = arrival rate × time each one spends in the system. `2,000/s * 0.05s = 100` connections busy on average, so size the pool with headroom above that. The same formula explains outages. If the database slows to 500 ms under load, the same traffic needs 1,000 connections, the pool runs out and requests start queuing. The number of concurrent connections a database accepts (roughly 5-20k) is often reached this way before its CPU is.
 
 </details>
 
 ### 🧠 Component Judgment
 
 <details>
-<summary><strong>Q5 · Mid</strong> · What latency numbers should you have in your head for network hops?</summary>
+<summary><strong>Q11 · Senior</strong> · An interviewer says "reads will be slow, so add a cache." How do you respond using real numbers?</summary>
 
-Within a datacenter, latency is predictable: **sub-1 ms** inside a single AZ, **1-2 ms** across AZs in a region and **50-150 ms** cross-region. Datacenter bandwidth is commonly 25 Gbps, up to 50-100 Gbps on high-performance instances. This lets you reason about distributed designs reliably, and shows why cross-region calls on a request's critical path are expensive compared with same-region ones.
-
-</details>
-
-<details>
-<summary><strong>Q6 · Senior</strong> · An interviewer says "reads will be slow, so add a cache." How do you respond using real numbers?</summary>
-
-Candidates tend to overestimate SSD latency. An indexed lookup of a simple key or row takes **sub-millisecond to a few milliseconds**, so a cache is not automatically needed. That only applies to simple indexed lookups: it is still wise to cache expensive queries such as joins and aggregations. If you do need one, an in-memory cache gives under 1 ms reads. Quantify first, then add infrastructure only if the numbers do not meet the requirement.
+Candidates often overestimate SSD latency. An indexed lookup of one key or row takes **sub-millisecond to a few milliseconds**, so a cache is not automatically needed. That applies only to simple indexed lookups. It is still wise to cache expensive queries such as joins and aggregations. If you do add a cache, an in-memory read takes under 1 ms. Quantify first, and add infrastructure only when the numbers miss the requirement.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · How do you think about scaling application servers?</summary>
+<summary><strong>Q12 · Senior</strong> · How do you think about scaling application servers?</summary>
 
-Modern servers have 8-64 cores and 64-512GB of RAM, and an optimized instance can hold 100k+ concurrent connections. **CPU is usually the first bottleneck, not memory**, so scale horizontally when CPU is consistently above 70-80%, when latency exceeds the SLA or when network bandwidth nears the limit. Use the spare memory for local caching and in-memory computation. Containerized apps start in 30-60 seconds, so aggressive auto-scaling is a viable alternative to over-provisioning.
-
-</details>
-
-<details>
-<summary><strong>Q8 · Staff</strong> · How big can a cache get before you shard it, and does "cache everything" make sense?</summary>
-
-Caches routinely reach terabyte scale, up to about 1TB on memory-optimized instances, at under 1 ms reads. Consider scaling when the dataset approaches 1TB, throughput is sustained above 100k ops per second or read latency requirements fall below 0.5 ms. Caching an entire database, even hundreds of gigabytes, often costs less than engineering time spent on selective caching logic. Symptoms to watch: hit rate below 80%, memory use above 80% and cache churn.
+Modern servers have 8-64 cores and 64-512GB of RAM, and an optimized instance can hold 100k+ concurrent connections. **CPU is usually the first bottleneck, not memory**, so scale horizontally when CPU stays above 70-80%, latency exceeds the SLA or network bandwidth nears the limit. Use the spare memory for local caching and in-memory computation. Containerized apps start in 30-60 seconds, so aggressive auto-scaling is a real alternative to over-provisioning.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · Can you put a message queue inside a synchronous request flow?</summary>
+<summary><strong>Q13 · Staff</strong> · How big can a cache get before you shard it, and does "cache everything" make sense?</summary>
 
-Yes, as long as there is **no backlog**. Modern queues such as Kafka reach up to about 1M messages per second per broker with 1-5 ms end-to-end latency in a region, so you get reliable delivery and decoupling without forcing the API to be async. Watch the scale triggers: throughput nearing 800k messages per second per broker, partition counts approaching 200k per cluster, consumer lag that keeps growing and cross-region replication needs. Growing lag is what turns the sub-5 ms assumption false.
+Caches routinely reach terabyte scale, up to about 1TB on memory-optimized instances, with reads under 1 ms. Consider scaling when the dataset approaches 1TB, throughput stays above 100k operations per second, or reads must be under 0.5 ms. Caching a whole database of a few hundred gigabytes often costs less than the engineering time for selective caching logic. Warning signs: hit rate below 80%, memory use above 80% and cache churn.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · Does a "single database instance" mean a single point of failure, and what else should drive a decision to shard?</summary>
+<summary><strong>Q14 · Staff</strong> · Can you put a message queue inside a synchronous request flow?</summary>
 
-No. You would still run a primary with read replicas and multi-AZ failover, such as Aurora's. **Replication for availability is a separate concern from partitioning for scale.** When you consider sharding, ask what is driving it: pure data volume, operational limits such as backup windows that stretch into hours, or the need for geographic distribution. For systems with millions or tens of millions of users, a well-tuned single database can often handle the load. Cost is rarely the focus, but 100 machines where 1 will do will raise a flag.
+Yes, as long as there is **no backlog**. Kafka can reach about 1M messages per second per broker with 1-5 ms end-to-end latency in a region. LinkedIn's benchmark measured 2 ms median and 3 ms p99 end-to-end latency on three ordinary machines. So you get reliable delivery and decoupling without forcing the API to be async. Watch the scale triggers: throughput near 800k messages per second per broker, partition counts near 200k per cluster, consumer lag that keeps growing, and cross-region replication. Growing lag is what makes the low-latency assumption false.
 
 </details>
+
+<details>
+<summary><strong>Q15 · Staff</strong> · Does a "single database instance" mean a single point of failure, and what else should drive a decision to shard?</summary>
+
+No. You still run a primary with read replicas and multi-AZ failover, such as Aurora's. **Replication for availability is a separate concern from partitioning for scale.** When you consider sharding, ask what is driving it: data volume, operational limits such as backups that take hours, or geographic distribution. For millions or even tens of millions of users, a well-tuned single database can often handle the load. Cost is rarely the focus, but 100 machines where 1 will do will raise a flag.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Staff</strong> · A page request fans out to 100 backend servers. Each usually answers in 10 ms but takes 1 second at its 99th percentile. How slow is the page?</summary>
+
+The page waits for the slowest of the 100. The chance that all 100 are fast is `0.99^100`, about 37%, so **63% of page requests take more than a second**, even though each server is slow only 1% of the time. This is why **tail latency** matters more than the median in fan-out systems. Mitigations: **hedged requests** (send a second copy to another replica if the first is slow and use whichever answers first), smaller fan-out, and returning partial results by a deadline. Hedging costs extra load, so delay the second request until the first is clearly slow.
+
+</details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is a common estimation rule of thumb that is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "Shard the database once it passes 100GB."</summary>
+
+That limit is years out of date. Amazon RDS supports PostgreSQL and MySQL instances up to 64 TiB, and Aurora clusters up to 256 TiB. Shard when a real limit forces it, such as data approaching tens of terabytes, sustained writes above what one node takes, or backups that run for hours.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "The raw data is 400GB, so a cache node with 512GB of RAM holds it."</summary>
+
+Raw size understates memory use. Every key and entry carries bookkeeping on top of its bytes. Redis keeps large sorted sets in a less compact encoding than small ones, and it needs headroom for fragmentation. The Redis docs say to provision for peak memory, because freed memory is not always returned to the operating system. Leave a wide margin, or shard.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "Kafka does a million messages per second per broker, whatever the message size."</summary>
+
+Message-rate figures come from small messages. LinkedIn's well-known benchmark used 100-byte records. The record rate drops as messages grow, and past a point the network, measured in MB per second, is the limit. Estimate queue capacity in bytes per second, not just messages.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "Database reads hit disk, so every read path needs a cache in front."</summary>
+
+An indexed lookup on SSD takes sub-millisecond to a few milliseconds, which often already meets the requirement. A cache adds another system to keep consistent and to run. Cache the expensive queries, such as joins and aggregations, or reads that one database cannot keep up with, not every simple lookup.
+
+</details>
+
+### 📖 Sources
+
+- AWS documentation: [Amazon RDS DB instance storage](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Storage.html) and [Amazon Aurora quotas](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/CHAP_Limits.html). Covers the 64 TiB RDS instance limit and the 256 TiB Aurora cluster volume.
+- Jay Kreps, LinkedIn Engineering, [Benchmarking Apache Kafka: 2 Million Writes Per Second (On Three Cheap Machines)](https://engineering.linkedin.com/kafka/benchmarking-apache-kafka-2-million-writes-second-three-cheap-machines). Covers throughput with 100-byte messages, the effect of message size, and end-to-end latency.
+- Redis documentation, [Memory optimization](https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/memory-optimization/). Covers compact encodings for small sorted sets, provisioning for peak memory and fragmentation.
+- Jeffrey Dean and Luiz André Barroso, [The Tail at Scale](https://www.barroso.org/publications/TheTailAtScale.pdf). Covers the 100-server fan-out example and hedged requests.
+- Peter Norvig, [Teach Yourself Programming in Ten Years](https://norvig.com/21-days.html). Its timing table gives the main-memory and US-to-Europe round-trip latencies.
 
 ## 📚 Related Concepts
 

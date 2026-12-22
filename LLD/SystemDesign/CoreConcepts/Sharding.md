@@ -355,104 +355,234 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🎯 Why and When to Shard
+### 🧱 Fundamentals
 
 <details>
 <summary><strong>Q1 · Mid</strong> · What is the difference between partitioning and sharding?</summary>
 
-**Partitioning** splits a large table into smaller pieces inside a single database instance. It adds no machines, but a query for last month's orders only scans the relevant partition. Horizontal partitioning splits rows (one partition per year), and vertical partitioning splits columns. **Sharding** is horizontal partitioning across multiple machines, where each shard is a standalone database with its own CPU, memory, storage and connections. Engineers use the terms loosely, so be clear about whether the data lives on one machine or many.
+**Partitioning** splits a large table into smaller pieces inside one database instance. It adds no machines, but a query for last month's orders scans only the relevant partition. Horizontal partitioning splits rows (one partition per year), and vertical partitioning splits columns. **Sharding** is horizontal partitioning across machines: each shard is a separate database with its own CPU, memory, storage and connections. Engineers use the terms loosely, so say clearly whether the data lives on one machine or many.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · When do you bring up sharding in an interview?</summary>
+<summary><strong>Q2 · Mid</strong> · Your single database is struggling. What do you try before sharding?</summary>
 
-Only after proving a single database will not work. Use the formula: identify the bottleneck, explain why one database will not scale, then propose sharding. The triggers are storage (for example, 500M users at 5KB each is 2.5TB, which one Postgres can handle, and 10x growth to about 25TB is a reasonable point to plan sharding, because operational limits such as backup and restore time start to bite before the hard storage ceiling), write throughput beyond what one tuned node takes (roughly 10-20K simple writes per second depending on hardware and query shape, so 50K writes per second at peak qualifies) and read throughput that exceeds what read replicas can serve. The number one mistake is introducing sharding before doing the math.
+Sharding is the last step, not the only one. In rough order:
+
+- Fix slow queries and missing indexes.
+- **Scale vertically.** RDS PostgreSQL and MySQL instances grow to 64 TiB, and an Aurora cluster to 256 TiB.
+- Add **read replicas** and a **cache** for read load.
+- **Partition** or archive big tables on the same machine.
+
+Shard when writes or data outgrow what one primary can take. Sharding brings cross-shard queries, distributed transactions and resharding work, so it should be earned with numbers.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · Walk me through how you would present sharding for a social media app.</summary>
+<summary><strong>Q3 · Mid</strong> · What makes a good shard key? Give a good and a bad example.</summary>
 
-Four steps. First, propose a **shard key from the access patterns**: feeds, posts, followers and likes are all user-scoped, so shard by `user_id`. Second, choose the **distribution strategy**: hash-based with consistent hashing to spread users evenly. Third, **call out the trade-offs**: global queries such as trending posts become expensive, so cache trending content and precompute it with a background job. Fourth, **address growth**: start with 64 shards for headroom, and with consistent hashing only a fraction of the data moves when you add shards.
+A good key has **high cardinality** (many distinct values), spreads data and traffic **evenly**, and **matches your queries**, so the most common ones hit one shard. `user_id` for a user-centric app and `order_id` for an orders table are good. `is_premium` is bad: two values mean at most two shards, and the free-user shard gets most of the load. Country is risky if 90% of users are in one country. The key is hard to change later, because changing it means moving almost every row.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is the difference between sharding and replication, and why do you usually use both?</summary>
+
+**Sharding** splits the data, so each shard holds different rows. It scales storage and write throughput. **Replication** copies the same data to several machines. It gives availability when a machine fails and spreads read load, but every replica still receives every write, so it does not scale writes. Production systems combine them: the data is split into shards, and each shard is a small replicated group with a primary and replicas.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · Once data is sharded, how does a request find the right shard?</summary>
+
+Something maps the shard key to a shard, in one of three places:
+
+- **In the application**, through a shared library that hashes the key. It is fast, but every service must update when the shard map changes.
+- **In a router**, such as MongoDB's `mongos` or Vitess's VTGate. It reads the shard map from a metadata store, like MongoDB's config servers, and forwards the query.
+- **Inside the database**, as DynamoDB does by hashing the partition key internally.
+
+A query without the shard key must be broadcast to every shard, which is why the key should match the common queries.
+
+</details>
+
+### 🎯 Why and When to Shard
+
+<details>
+<summary><strong>Q6 · Mid</strong> · When do you bring up sharding in an interview?</summary>
+
+Only after showing a single database will not work. Identify the bottleneck, show with numbers why one database will not cope, then propose sharding. Storage: 500M users at 5KB each is 2.5TB, which one Postgres handles. Even 10x growth to 25TB fits under the 64 TiB instance limit, but plan ahead, because backups, restores and index builds slow down long before the hard ceiling. Writes: one tuned node takes roughly 10-20K simple writes per second, so 50K at peak qualifies. Reads: only when replicas and caching cannot keep up. The most common mistake is sharding before doing the math.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · Walk me through how you would present sharding for a social media app.</summary>
+
+Four steps:
+
+1. **Pick the key from the access patterns.** Feeds, posts, followers and likes are user-scoped, so shard by `user_id`.
+2. **Pick the distribution.** Hash the key, with consistent hashing or many logical shards so growth is cheap.
+3. **Name the trade-off.** Global queries such as trending posts must hit every shard, so precompute them in a background job and cache the result.
+4. **Plan for growth.** Start with more shards than you need, for example 64, so adding capacity moves only a fraction of the data.
 
 </details>
 
 ### 🔑 Shard Keys and Strategies
 
 <details>
-<summary><strong>Q4 · Mid</strong> · What makes a good shard key? Give a good and a bad example.</summary>
+<summary><strong>Q8 · Senior</strong> · Why is <code>created_at</code> usually a bad shard key for a growing table?</summary>
 
-A good key has **high cardinality** (many unique values), **even distribution** and **aligns with your queries**, so the most common queries hit one shard. `user_id` for a user-centric app and `order_id` for an orders table are good. `is_premium` is bad because two values mean at most two shards, and the free-user shard is overloaded. Sharding by country is also risky if 90% of users are in the US.
-
-</details>
-
-<details>
-<summary><strong>Q5 · Senior</strong> · Why is <code>created_at</code> usually a bad shard key for a growing table?</summary>
-
-Every new write goes to the most recent shard, which becomes a **write hot spot**, while older shards handle almost no traffic. Users also care most about recent data, so reads concentrate there too. That defeats the purpose of sharding, because one overloaded shard is the bottleneck. A timestamp can work only if new records do not all pile onto the newest shard, for example as part of a compound key.
+With range sharding, every new write goes to the newest shard, which becomes a **write hot spot** while older shards sit nearly idle. Users also care most about recent data, so reads pile onto the same shard. One overloaded shard is the bottleneck, which defeats the purpose of sharding. If you need time in the key, put a well-spread key first, such as `(user_id, created_at)` or a hash of the ID, so writes spread out while each user's data stays ordered by time.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Compare range, hash and directory-based sharding. Which is the default?</summary>
+<summary><strong>Q9 · Senior</strong> · Compare range, hash and directory-based sharding. Which is the default?</summary>
 
-**Hash-based** is the default and what the interviewer will assume. It spreads data evenly, but changing the shard count moves lots of data, so pair it with consistent hashing. **Range-based** is simple and supports efficient range scans, but real access patterns skew toward some ranges. It fits multi-tenant systems where each company has its own ID range. **Directory-based** uses a lookup table, which gives maximum flexibility (move a hot user to a dedicated shard), but adds a lookup to every request and makes the directory a single point of failure.
-
-</details>
-
-<details>
-<summary><strong>Q7 · Senior</strong> · You shard with <code>hash(user_id) % 4</code> and need a fifth shard. What happens?</summary>
-
-The modulus changes to `% 5`, so almost every record maps to a different shard and you must move massive amounts of data. That is why hash sharding needs a resharding plan, and why **consistent hashing** is the usual answer: it minimizes data movement when shards are added or removed. Mention that most managed databases handle this for you.
+**Hash-based** is the default, and what an interviewer assumes. It spreads data evenly, but changing the shard count moves data, so pair it with consistent hashing or logical shards. **Range-based** is simple and serves range scans from one shard, but real traffic skews toward some ranges. It fits multi-tenant systems where each tenant has its own range. **Directory-based** keeps a lookup table from key to shard. It is the most flexible (you can move one hot user to its own shard) but adds a lookup to every request and a critical service to run.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Staff</strong> · When would you use directory-based sharding, and what is its failure mode?</summary>
+<summary><strong>Q10 · Senior</strong> · You shard with <code>hash(user_id) % 4</code> and need a fifth shard. What happens?</summary>
 
-When you need maximum flexibility and can afford the extra lookup: for example, moving a very active user to a dedicated shard, or rebalancing by updating the mapping table. The failure mode is that every request first asks the directory service, which adds latency, and if the directory goes down the whole system stops even though all data shards are healthy. It is a valid solution for dynamic use cases but rarely the answer in an interview, because it invites follow-up questions that can derail the conversation.
+The modulus becomes `% 5`, so most keys map to a different shard (about 80% of them) and you must move most of the data. That is why hash sharding needs a resharding plan. **Consistent hashing** places shards and keys on a ring, so a new shard takes over only its own share of keys, about one fifth here. The other common answer is many **logical shards** mapped onto fewer machines, so you move whole logical shards instead of rehashing keys. Managed databases such as Cassandra and DynamoDB do this for you.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · When would you use directory-based sharding, and how do you keep the directory from becoming a single point of failure?</summary>
+
+Use it when you need per-key placement: moving a very active tenant to a dedicated shard, or rebalancing by editing the mapping. The risk is that every request depends on the directory. If it is slow, every request is slow, and if it is down, the system stops even though the data shards are healthy. Mitigate it: store the map in a small replicated store (MongoDB's config servers must be a replica set) and have routers cache it, so most requests never call the directory. In an interview, it is rarely the first answer, because it invites follow-ups that can derail the discussion.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · Why create many more logical shards than physical databases?</summary>
+
+So that growth moves whole shards instead of rehashing every key. Keys hash to a fixed set of **logical shards**, and a separate map assigns logical shards to machines. To add capacity, you copy some logical shards to the new machine and update the map. The data still has to be copied, but no key changes its logical shard. Notion, for example, split its Postgres into 480 logical shards on 32 physical databases, choosing 480 because it divides evenly by many machine counts. The cost is more schemas or tables to manage.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Senior</strong> · How do you generate unique IDs once a table is sharded?</summary>
+
+A per-shard auto-increment column breaks: two shards hand out the same ID. Common fixes:
+
+- **A central sequence**, such as Vitess sequences. Blocks of IDs are reserved at a time and served from memory, so the sequence table is not hit on every insert.
+- **Snowflake-style IDs**: a 64-bit number built from a millisecond timestamp, a machine ID and a per-machine counter. They need no coordination and sort roughly by time.
+- **UUIDs**: no coordination, but 128 bits and unordered, which hurts B-tree locality.
 
 </details>
 
 ### ⚠️ Hot Spots, Cross-Shard Queries and Consistency
 
 <details>
-<summary><strong>Q9 · Staff</strong> · You shard users by <code>user_id</code> with hashing, yet one celebrity's shard is overloaded. What do you do?</summary>
+<summary><strong>Q14 · Staff</strong> · You shard users by <code>user_id</code> with hashing, yet one celebrity's shard is overloaded. What do you do?</summary>
 
-This is the **celebrity problem**. Hash distribution does not help, because the issue is not how keys are spread but that some keys are inherently far more active. Detect it from per-shard latency, CPU and request volume. Fixes: **isolate hot keys on dedicated shards** (a case where directory-based sharding is useful), **use compound shard keys** such as `hash(user_id + date)` to spread one user's data over time, or use **dynamic shard splitting**. MongoDB's balancer splits and migrates chunks automatically, while Vitess supports online resharding that is operator-driven rather than automatic.
-
-</details>
-
-<details>
-<summary><strong>Q10 · Senior</strong> · Posts are sharded by <code>user_id</code> across 64 shards. How do you serve "top 10 most popular posts globally"?</summary>
-
-Naively you query all 64 shards, wait for all responses and merge, which means 64x the network calls and latency. Minimize it: **cache the result** (for example for 5 minutes, since leaderboards and trending content tolerate eventual consistency), **precompute it** with a background job, or **denormalize** so related data lives on one shard. A genuinely rare query, like an admin dashboard of total users, can just accept the hit. If you say "query all shards" for a common use case, rethink the design.
+This is the **celebrity problem**. Hashing spreads keys evenly, but one key can still carry far more traffic than the rest. Detect it from per-shard latency, CPU and request volume. Fixes: **isolate the hot key** on a dedicated shard (a good use of a directory), **split the key** with a compound key such as `hash(user_id + date)` so one user's data spreads over time, **cache** the hot reads, or **split the shard**. Splitting helps only when several busy keys share a shard: one key's traffic always lands on one shard. MongoDB's balancer splits and moves chunks automatically, while Vitess resharding is started and managed by an operator.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · A money transfer touches users on two different shards. How do you keep it consistent?</summary>
+<summary><strong>Q15 · Senior</strong> · Posts are sharded by <code>user_id</code> across 64 shards. How do you serve "top 10 most popular posts globally"?</summary>
 
-A single database transaction no longer works. The textbook answer is **two-phase commit**: a coordinator asks all shards to prepare, waits for confirmation, then commits. It guarantees consistency, but it is slow and fragile, because a failing shard or coordinator mid-transaction can leave the system stuck, so most production systems avoid it. Preferred options: design so transactions stay **single-shard**, use a **saga** (deduct from A on shard 1, add to B on shard 2, and refund A as a compensating action if step 2 fails) for eventual consistency, or accept eventual consistency where strictness is not required, such as a denormalized follower count.
+Naively you query all 64 shards, wait for every response and merge, so the slowest shard sets the latency. Avoid that for a common request: **precompute** the top 10 in a background job and **cache** it for a few minutes, since trending content tolerates slightly stale data. You can also **denormalize** into a separate store keyed the way the query reads. A rare query, such as an admin dashboard's total user count, can just pay the cost. If a common request needs every shard, rethink the design.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · You keep finding that your design needs distributed transactions. What does that tell you?</summary>
+<summary><strong>Q16 · Senior</strong> · Users are sharded by <code>user_id</code>. How do you look a user up by email at login?</summary>
 
-Most applications can be designed to avoid cross-shard transactions entirely. Needing them constantly usually means you chose the **wrong shard key or shard boundaries**. For example, keep a user's balance, transaction history and profile on one shard so their transactions are single-shard, fast and reliable. Revisit the key against your access patterns before reaching for 2PC or sagas.
+Email is not the shard key, so without help you must ask every shard. Instead keep a **global secondary index**: a separate table from email to `user_id`, itself sharded by email. Login reads the index (one shard), then the user (one shard). Vitess calls this a lookup vindex. The cost is keeping the index in step with the user table. Updated asynchronously, it can briefly miss a new user, and uniqueness of email must be enforced on the index, not on each user shard.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Staff</strong> · A money transfer touches users on two different shards. How do you keep it consistent?</summary>
+
+A single database transaction no longer covers both. **Two-phase commit** has a coordinator ask every shard to prepare, then commit. It is atomic, but slow, and a failed coordinator can leave shards holding locks. So most systems prefer:
+
+- Designs that keep transactions **single-shard**.
+- A **saga**: debit A on shard 1, credit B on shard 2, and refund A as a compensating step if the credit fails. Sagas give up isolation: others can see A debited before B is credited, so each step must be safe to observe and to retry.
+- Eventual consistency where strictness is not required.
+
+</details>
+
+<details>
+<summary><strong>Q18 · Staff</strong> · You keep finding that your design needs distributed transactions. What does that tell you?</summary>
+
+Usually that the **shard key or the shard boundaries are wrong**. Most applications can keep the data one operation touches on one shard. For example, keep a user's balance, transaction history and profile on one shard so their transactions are single-shard, fast and reliable. Notion chose workspace ID as its key for this reason: every block belongs to exactly one workspace. Revisit the key against the access patterns before reaching for 2PC or sagas.
 
 </details>
 
 ### 🏭 Sharding in Real Databases
 
 <details>
-<summary><strong>Q13 · Mid</strong> · Do you need to design sharding internals in an interview?</summary>
+<summary><strong>Q19 · Mid</strong> · Do you need to design sharding internals in an interview?</summary>
 
-Usually not. Most modern distributed databases shard for you, so name the key and the resharding plan, for example "DynamoDB with `user_id` as the partition key" or "Vitess on `user_id` with operator-driven online resharding". Mechanics differ: Cassandra uses a partitioner with virtual nodes (a form of consistent hashing), DynamoDB hashes the partition key to internal partitions and splits them as data or traffic grows (it does not merge them back), and MongoDB shards into range-based chunks on the shard key (over the hash space if hashed) with a balancer that splits and migrates them. Vitess and Citus add sharding in front of MySQL and PostgreSQL.
+Usually not. Most distributed databases shard for you, so name the key and the growth plan, for example "DynamoDB with `user_id` as the partition key" or "Vitess on `user_id` with online resharding". The mechanics differ:
+
+- **Cassandra** hashes the partition key onto a token ring with virtual nodes, a form of consistent hashing.
+- **DynamoDB** hashes the partition key to internal partitions and adds partitions as data or throughput grows.
+- **MongoDB** splits data into range-based chunks on the shard key (over the hash space if hashed), and a balancer moves chunks.
+
+Vitess adds sharding as a routing layer in front of MySQL, and Citus does it as an extension inside PostgreSQL.
 
 </details>
+
+<details>
+<summary><strong>Q20 · Staff</strong> · How do you move from one database to shards, or reshard, without downtime?</summary>
+
+The common recipe has four steps:
+
+1. **Double-write**: new writes go to both old and new locations, or are captured from a change log and replayed.
+2. **Backfill** existing data, skipping rows that have newer versions.
+3. **Verify** that the copies match.
+4. **Switch** reads, then writes, to the new shards, keeping a path back.
+
+Vitess automates this: `Reshard` copies data online, `VDiff` checks it, and `SwitchTraffic` moves replica reads before writes. Notion ran the same steps by hand with an audit log. Its backfill took about three days, and the final switch needed five minutes of planned downtime.
+
+</details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is a common sharding rule of thumb, including some from this page, that is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "When one database can't keep up, sharding is your only real option."</summary>
+
+It is the last option, not the only one. Query and index fixes, a larger instance, read replicas, caching and partitioning on one machine come first, and each is far simpler to run. Shard when write throughput or data size outgrows a single primary.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "With consistent hashing, adding a shard moves no data."</summary>
+
+It moves **less** data, not none. The new shard takes over its share of the key space, and those keys' data must be copied to it. Logical shards work the same way: the key-to-shard mapping stays fixed, but the moved shards' data is still copied to the new machine.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "Hashing the shard key prevents hot spots."</summary>
+
+Hashing spreads **keys** evenly, not **traffic**. If one key, such as a celebrity's `user_id`, receives most of the requests, every one of them still lands on the same shard. Hot keys need their own fix: isolation, key splitting or caching.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "Auto-increment primary keys keep working after you shard."</summary>
+
+Each shard's counter runs on its own, so two shards issue the same ID. Use a central sequence that hands out blocks of IDs (Vitess sequences), coordination-free IDs such as Snowflake, or UUIDs.
+
+</details>
+
+### 📖 Sources
+
+- Notion engineering, [Herding elephants: Lessons learned from sharding Postgres at Notion](https://www.notion.com/blog/sharding-postgres-at-notion). Covers choosing workspace ID as the key, 480 logical shards on 32 physical databases, and the double-write, backfill, verify and switch-over migration.
+- MongoDB documentation, [Sharding](https://www.mongodb.com/docs/manual/sharding/). Covers `mongos` routing, config servers as a replica set, chunks and the balancer, and targeted versus broadcast queries.
+- Vitess documentation: [Vindexes](https://vitess.io/docs/reference/features/vindexes/) and [Resharding](https://vitess.io/docs/user-guides/configuration-advanced/resharding/). Covers lookup vindexes as cross-shard indexes, sequences instead of auto-increment, and online resharding with VDiff and SwitchTraffic.
+- AWS documentation: [Amazon RDS DB instance storage](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Storage.html) and [Partitions and data distribution in DynamoDB](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.Partitions.html). Covers the 64 TiB instance limit and how DynamoDB hashes partition keys and adds partitions.
+- Apache Cassandra, [Dynamo architecture](https://cassandra.apache.org/doc/latest/cassandra/architecture/dynamo.html), and Twitter, [Snowflake](https://github.com/twitter-archive/snowflake/tree/snowflake-2010). Covers consistent hashing, token rings and virtual nodes, and the timestamp, machine ID and sequence layout of Snowflake IDs.
 
 ## 📚 Related Concepts
 
