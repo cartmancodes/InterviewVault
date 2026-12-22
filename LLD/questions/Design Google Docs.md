@@ -531,24 +531,54 @@ TCP's flow control will eventually back-pressure a slow client, but by that time
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: Revisions, Convergence, Connections and Fences
+
+<details>
+<summary><strong>Q1 · Mid</strong> · In OT, what does the server's revision number do, and why does each op carry a <code>base_revision</code>?</summary>
+
+The server keeps the document as a **revision log**: every accepted operation gets the next revision number, and replaying the log rebuilds the text. A client tags each op with `base_revision`, the last revision it had seen when it made the edit. The server transforms the op against every op committed after that revision, then commits it as the next one. Example: a client edits at revision 10 while revision 11 lands from someone else. The server shifts the client's op to account for revision 11 and stores it as revision 12. Google Docs uses this protocol, and each client keeps at most one sent-but-unacknowledged change, holding newer edits in a pending list until the ack arrives.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What does "strong eventual consistency" mean, and how does a CRDT get it without a server?</summary>
+
+**Strong eventual consistency** means any two replicas that have received the same set of updates are in the same state, whatever order the updates came in, with no coordination. A CRDT gets it by making every update safe to apply in any order. For text, each character has a unique, permanently ordered ID and deletes leave tombstones, so two inserts at the same spot sort the same way everywhere. OT reaches the same end state differently, by having one server fix the order and transform. That is why CRDTs work peer-to-peer and offline, while Google Docs, Trello and Figma send all changes through a server.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · A WebSocket silently drops mid-edit. How does the client notice, and how does it resume without losing or repeating edits?</summary>
+
+A dead TCP connection can look idle for a long time, so both sides send **heartbeats**. The server can use the protocol's Ping and Pong frames and drop a session whose Pong is late. Browsers answer Pings automatically but do not let page code send one, so the client sends a small application-level `ping` message and reconnects when no reply arrives within a timeout. On reconnect the client sends its `last_acked_revision`, and the server sends every op after it. The client then resends any op that was never acknowledged, with the same `op_id`, so the server can recognize a duplicate instead of applying it twice. Unsent local edits stay in the pending queue and go out in order.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is a fencing token, and why isn't a lease alone enough to keep one writer per document?</summary>
+
+A **lease** says "you own this document until time T", but the owner can pause for a long GC or a network stall, miss its expiry and keep writing as if it still owned it. A **fencing token** is a number the lock service increases on every grant, and storage rejects any write carrying a lower number than one it has already seen. Kleppmann's example: client 1 gets token 33, pauses, and its lease expires. Client 2 gets token 34 and writes. When client 1 wakes and writes with 33, storage refuses it. Here the coordinator's epoch is the token, attached to every operation-log write.
+
+</details>
+
 ### 📐 Requirements and Core Design
 
 <details>
-<summary><strong>Q1 · Mid</strong> · How do you scope Google Docs for an interview, and what are the core requirements?</summary>
+<summary><strong>Q5 · Mid</strong> · How do you scope Google Docs for an interview, and what are the core requirements?</summary>
 
 Pull it down to a **plain-text collaborative editor**. Core: create and share a doc, concurrent edits visible to everyone in near real time, presence and cursors, and offline typing that merges on reconnect. Non-functionals: remote edits within about 100-200 ms, **strong eventual consistency**, no acknowledged keystroke lost, and high availability on the editing path. Formatting, permissions, version history and export are below the line.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Walk through what happens when a user types a character.</summary>
+<summary><strong>Q6 · Mid</strong> · Walk through what happens when a user types a character.</summary>
 
 The editor creates a local operation, applies it optimistically to the DOM, tags it with its `base_revision` and sends it over the WebSocket. The coordinator transforms it against any ops committed since that revision, assigns the next revision, persists it to the log with fsync, then acks the sender and broadcasts the transformed op. Peers apply it and advance their `last_acked_revision`. On open, a client loads a snapshot plus the ops after it, then opens the WebSocket.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · What is durable and what is ephemeral?</summary>
+<summary><strong>Q7 · Mid</strong> · What is durable and what is ephemeral?</summary>
 
 `DOCUMENT`, `OPERATION` and `SNAPSHOT` are the durable state of record. `SESSION` and **presence** (cursor, selection, color, heartbeat) are in-memory and vanish on disconnect. Presence is never written to the operation log, since logging every cursor move would explode the log and pollute version history.
 
@@ -557,21 +587,21 @@ The editor creates a local operation, applies it optimistically to the DOM, tags
 ### ⚖️ OT versus CRDT
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Walk through concurrent edits on "hello" and show how OT converges.</summary>
+<summary><strong>Q8 · Senior</strong> · Walk through concurrent edits on "hello" and show how OT converges.</summary>
 
 At revision 10, A does `insert(5, " world")` and B does `delete(3, 2)`. B arrives first, so the server makes revision 11 and the document becomes "hel". A's op is behind by one, so the server transforms it against the delete: index 5 shifts left by 2 to 3, giving `insert(3, " world")` as revision 12 and "hel world". A gets the ack plus B's op, B gets A's transformed op, and both converge. Last-write-wins would have mangled A's insert.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · OT or CRDT for Google Docs, and why?</summary>
+<summary><strong>Q9 · Senior</strong> · OT or CRDT for Google Docs, and why?</summary>
 
-**OT** wins here. The product already has a central server for auth and sharing, latency is dominated by the network round trip and not by conflict resolution, and OT produces a clean linear revision history that powers version history and suggestions. CRDTs (RGA, Yjs, Automerge) give each character a globally orderable ID, so ops commute and they suit offline-first and P2P. The cost is per-character metadata: 5-10x text size in older implementations, about 1.5-2x with Yjs run-length encoding.
+**OT** wins here. The product already has a central server for auth and sharing, latency is dominated by the network round trip and not by conflict resolution, and OT produces a clean linear revision history that powers version history and suggestions. CRDTs (RGA, Yjs, Automerge) give each character a globally orderable ID, so ops commute and they suit offline-first and P2P. The cost is per-character metadata and tombstones that stay in the document, though modern libraries such as Yjs compress them heavily. Figma took a middle path: CRDT-inspired structures, simplified because its server is the single authority.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Staff</strong> · What are TP1 and TP2, and why does a central server matter for OT?</summary>
+<summary><strong>Q10 · Staff</strong> · What are TP1 and TP2, and why does a central server matter for OT?</summary>
 
 **TP1** is basic convergence for two concurrent ops: `transform(O1, O2)` applied after O2 gives the same result as `transform(O2, O1)` after O1. Most implementations satisfy it. **TP2** is needed in peer-to-peer topologies with more than two sites, and says that transforming a third op along either of two equivalent histories must give the same result. It is extremely hard to get right, and many algorithms diverge under three-site concurrency. Jupiter sidesteps TP2 by routing everything through one server, so the problem reduces to a series of two-site transforms.
 
@@ -580,28 +610,28 @@ At revision 10, A does `insert(5, " world")` and B does `delete(3, 2)`. B arrive
 ### 🔒 Coordinator, Scaling and Failure
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Why must there be a single writer per document, and what scales horizontally?</summary>
+<summary><strong>Q11 · Senior</strong> · Why must there be a single writer per document, and what scales horizontally?</summary>
 
 If two coordinators transformed and committed ops for one doc independently, its revision sequence would fork into two incompatible histories. The single writer is for **correctness**, not performance. Everything else scales out: stateless WebSocket terminators doing TLS, auth and frame parsing, snapshots and presence fan-out. Each doc is assigned to one coordinator by **consistent hashing on `doc_id`**, found through a placement service such as ZooKeeper or a routing cache.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Staff</strong> · A coordinator dies. How do you fail over without forking history?</summary>
+<summary><strong>Q12 · Staff</strong> · A coordinator dies. How do you fail over without forking history?</summary>
 
 The placement service elects a new coordinator, which rebuilds state by replaying the op log from the latest snapshot while clients stall and reconnect. The hard part is making sure the old one has really stopped: a coordinator paused by GC or a partition can race its successor. Use a **fencing token**, a monotonically increasing epoch written to a shared store, and reject any write carrying a stale epoch. Election speed is secondary to stopping the old writer.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · One slow client is stalling a doc's broadcasts. What do you do?</summary>
+<summary><strong>Q13 · Staff</strong> · One slow client is stalling a doc's broadcasts. What do you do?</summary>
 
 TCP back-pressure only kicks in after hundreds of frames pile up in the kernel socket buffer, and a blocked socket write can delay broadcasts to every other session. Give each session an application-level send queue with a max depth (a few hundred frames). If it fills, switch that session to **catch-up mode**: stop enqueuing incremental ops, wait for it to drain, then send one snapshot to resync.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · How would you size the coordinator fleet?</summary>
+<summary><strong>Q14 · Senior</strong> · How would you size the coordinator fleet?</summary>
 
 A tuned Linux box can hold roughly 500K-1M idle WebSockets, but active editing is limited much earlier by CPU for transforms and fan-out. Plan about **10-50K active sessions per coordinator process**, sharded across a fleet. Hot documents reach only low hundreds of simultaneous cursors, so the per-doc load is bounded and the doc is the unit of sharding.
 
@@ -610,32 +640,39 @@ A tuned Linux box can hold roughly 500K-1M idle WebSockets, but active editing i
 ### 💾 Durability, Offline and Presence
 
 <details>
-<summary><strong>Q11 · Senior</strong> · How do you guarantee no acknowledged keystroke is lost, and how do you keep recovery fast?</summary>
+<summary><strong>Q15 · Senior</strong> · How do you guarantee no acknowledged keystroke is lost, and how do you keep recovery fast?</summary>
 
-Persist every committed op to a replicated log keyed by `(doc_id, revision)` and make it **durable before the ack**. Options include a sharded MySQL table or Bigtable with single-row commits (fsync on commit), or Kafka partitioned by `doc_id`, where durability comes from `acks=all` replication rather than a per-message fsync. Take periodic snapshots to blob storage every N ops or M minutes, so a load reads the latest snapshot plus later ops. The snapshot interval is the lever for failover recovery time, and production targets are typically about 100-500 operations for interactive docs. Collapse consecutive inserts at the same cursor into one op, which cuts log entries by 90%+ for normal prose.
+Persist every committed op to a replicated log keyed by `(doc_id, revision)` and make it **durable before the ack**. Options include a sharded MySQL table or Bigtable with single-row commits (fsync on commit), or Kafka partitioned by `doc_id`, where durability comes from `acks=all` replication rather than a per-message fsync. Take periodic snapshots to blob storage every N ops or M minutes, so a load or a failover reads the latest snapshot plus only the ops after it. Replaying a few hundred or thousand small ops is fast, so recovery time is usually dominated by detecting the failure and electing a new coordinator. Collapse consecutive inserts at the same cursor into one op to shrink the log further.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · A user edits offline for two weeks and reconnects. What happens?</summary>
+<summary><strong>Q16 · Staff</strong> · A user edits offline for two weeks and reconnects. What happens?</summary>
 
 The client sends its `last_acked_revision` and its queue of pending ops. If the gap is small, the server rebases the queued ops one by one against each intervening op, assigns new revisions and broadcasts them. If the log entries were truncated after snapshot compaction, rebase is impossible. The server sends a snapshot and the client does a **three-way merge**: local text, the pre-offline baseline and the server's snapshot, as in `git merge`, with a conflict dialog on overlap. CRDTs handle this more gracefully by shipping the local op set for a set-union merge, which is why hybrid designs are attractive: OT on the hot path and CRDT-style IDs at the edges.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Senior</strong> · How are cursors and presence handled, and why throttle them?</summary>
+<summary><strong>Q17 · Senior</strong> · How are cursors and presence handled, and why throttle them?</summary>
 
 Presence rides the same WebSocket as a separate frame type, held in an in-memory map `session_id -> {cursor, selection, last_seen}` on the coordinator. It is fanned out as a **batched message every 100-200 ms** (about 5 Hz), not per mouse move. Per-move broadcasting creates an N x M fan-out that overwhelms the coordinator's bandwidth and client rendering. Cursor positions are transformed against incoming ops so they stay anchored to the right character. A 30 s heartbeat timeout removes stale presences, and after a coordinator restart clients rebuild presence with their next frame.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Mid</strong> · Why not order operations by client timestamp?</summary>
+<summary><strong>Q18 · Mid</strong> · Why not order operations by client timestamp?</summary>
 
 Client clocks differ by seconds or minutes, and concurrent ops from different devices can report crossed-over timestamps. The coordinator's **own monotonic revision counter** is the only ordering. Client wall-clock time is display-only, such as "last edited 3 minutes ago", and must never enter the transformation pipeline.
 
 </details>
+
+### 📖 Sources
+
+- Google Drive Blog, [Conflict resolution](https://drive.googleblog.com/2010/09/whats-different-about-new-google-docs_22.html) and [Making collaboration fast](https://drive.googleblog.com/2010/09/whats-different-about-new-google-docs.html) (2010). Google Docs' revision log, its OT transforms, and the client-server protocol with one unacknowledged change in flight.
+- Kleppmann, Bieniusa and Shapiro, [About CRDTs](https://crdt.tech/), and Figma, [How Figma's multiplayer technology works](https://www.figma.com/blog/how-figmas-multiplayer-technology-works/). Convergence without a central server, and a centralized system that borrows from CRDTs.
+- IETF, [RFC 6455: The WebSocket Protocol](https://www.rfc-editor.org/rfc/rfc6455), and WHATWG, [WebSockets Standard](https://websockets.spec.whatwg.org/). Ping and Pong frames as keepalives, and the browser API that does not expose them to page code.
+- Martin Kleppmann, [How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html). Why a lease can be outlived by a paused process, and how fencing tokens stop the stale writer.
 
 ---
 

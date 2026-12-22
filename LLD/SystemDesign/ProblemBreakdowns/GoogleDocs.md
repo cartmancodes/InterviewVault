@@ -471,17 +471,47 @@ For staff engineers, I'm expecting a degree of mastery over the problem. I'd exp
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 📐 Requirements and API
+### 🧱 Fundamentals: Operations, Merges, Sockets and Rings
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the requirements, and which non-functional constraint makes the problem tractable?</summary>
+<summary><strong>Q1 · Mid</strong> · What is operational transformation? Show it on the smallest example you can.</summary>
 
-Functional: create documents, edit concurrently, see changes in real time, and see other users' cursors and presence. Non-functional: eventual consistency, updates under 100ms, millions of concurrent users across billions of documents, durability, and **no more than 100 concurrent editors per document**. That cap removes the worry about massive throughput on one document. Google Docs makes the same choice, and extra users join as readers.
+**Operational transformation (OT)** keeps a document as a log of operations (insert text, delete text, apply a style) and, before applying another editor's operation, rewrites it so it still means the same thing in the local document. Google's own example: the text is `EASY AS 123`, and John deletes `123` at positions 9-11. At the same time Luiz starts typing `IT'S ` at the front and has typed `IT`. If Luiz applies John's delete unchanged, it removes the wrong characters, because his text has shifted by two. OT moves John's delete two places right before applying it. If the transform functions are correct, everyone who has received the same operations sees the same document.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What does the API look like, and why a WebSocket for editing?</summary>
+<summary><strong>Q2 · Mid</strong> · What is a CRDT, and how does it avoid transforming operations?</summary>
+
+A **CRDT** (conflict-free replicated data type) is a data structure whose replicas can be edited independently, even offline, and always merge to the same state, with no server deciding the order. For text it gives every character a **unique, permanent position ID** that sorts the same way everywhere, so an insert never needs adjusting. Deleted characters are kept as **tombstones**, so a delete names the character it removes rather than a position. Example: two users both type between `o` and `!` in "Hello!". Each new character gets its own ID between those two, and every replica sorts the IDs the same way, whatever order the edits arrive in. The cost is metadata per character and a document that never shrinks.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is a WebSocket, and why use one for editing instead of HTTP requests?</summary>
+
+A **WebSocket** starts as an ordinary HTTP request with an `Upgrade: websocket` header. After that handshake, the same TCP connection carries messages in both directions for as long as it stays open. With plain HTTP, the server can only answer requests, so seeing other people's keystrokes would mean polling, which is slow when it is infrequent and wasteful when it is frequent. Over a socket the server **pushes** each operation and cursor move the moment it happens, and the client sends its own edits as small messages. The cost is state: each connection lives on one server, which is why routing and reconnection become design problems.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is consistent hashing, and why does this design route connections with it?</summary>
+
+**Consistent hashing** places servers and keys on the same hash ring. Each key belongs to the first server clockwise from it. When a server joins or leaves, only the keys next to it on the ring change owner, while with `hash(key) mod N` almost every key moves when N changes. Here the key is the document ID, so every editor of one document reaches the same Document Service server, which is what lets one server order that document's operations. Example: adding a fifth server takes over part of one neighbour's range, so only the documents in that range reconnect.
+
+</details>
+
+### 📐 Requirements and API
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What are the requirements, and which non-functional constraint makes the problem tractable?</summary>
+
+Functional: create documents, edit concurrently, see changes in real time, and see other users' cursors and presence. Non-functional: eventual consistency, updates under 100ms, millions of concurrent users across billions of documents, durability, and **no more than 100 concurrent editors per document**. That cap removes the worry about massive throughput on one document. Google Docs makes a similar choice: once 100 or more people have a file open, only the owner and some editors can edit, and Google suggests publishing the file as a web page if more than 100 people need to view it.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · What does the API look like, and why a WebSocket for editing?</summary>
 
 `POST /docs` with a title returns a `docId`. Editing happens over a WebSocket at `/docs/{docId}`, with messages such as `insert`, `delete` and `updateCursor` going to the server and `update` messages coming back. Editing needs lots of bidirectional traffic between each editor and the document, which fits a WebSocket. Document metadata can sit in a simple Postgres database behind a horizontally scaled CRUD service.
 
@@ -490,42 +520,42 @@ Functional: create documents, edit concurrently, see changes in real time, and s
 ### ✍️ Concurrent Editing
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Why not send the whole document on each edit?</summary>
+<summary><strong>Q7 · Mid</strong> · Why not send the whole document on each edit?</summary>
 
 It is inefficient, potentially hundreds of KB per keystroke. It is also wrong. If two users each submit a full copy, whichever arrives last overwrites the other, so concurrent edits are lost. Sending only the **edits** fixes the size, but creates a new problem, since an edit is relative to the document state it was written against.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Explain the problem with raw edits using "Hello!" and show how OT fixes it.</summary>
+<summary><strong>Q8 · Senior</strong> · Explain the problem with raw edits using "Hello!" and show how OT fixes it.</summary>
 
 User A sends `INSERT(5, ", world")` and User B sends `DELETE(6)` meaning the "!" (positions here count from 1). If A is applied first, B's delete removes the comma, giving `Hello world!`. OT **transforms B's operation against A's** so `DELETE(6)` becomes `DELETE(13)`, which still removes the exclamation mark. Edits are collected on a single server, which transforms each against the ones before it and records them. Everyone converges on `Hello, world`.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Why do the clients also have to run the transform?</summary>
+<summary><strong>Q9 · Senior</strong> · Why do the clients also have to run the transform?</summary>
 
-Users expect to see their own edit immediately, so it is applied locally first and sent afterwards. Another user's edit may land on the server between those two points. Each site then sees operations in a different order, for example the server sees Ea, Eb and User B sees Eb, Ea. Applying OT on the client too lets every site end up with the same document.
-
-</details>
-
-<details>
-<summary><strong>Q6 · Staff</strong> · OT or CRDTs for this problem? Defend your choice.</summary>
-
-I would choose **OT**. It is low memory, well suited to text, and Google Docs uses it. It needs a central server to give a final ordering, which is fine because editors per document are capped at 100. It is tricky to implement correctly. CRDTs give every character a unique position that never changes and keep tombstones for deletions, so edits commute and no central server is needed. They suit peer-to-peer and offline use but use more memory, since the document never shrinks, are less efficient computationally and handle conflicts less elegantly. Choose CRDTs for far more collaborators or P2P, for example Yjs.
+Users expect to see their own edit immediately, so it is applied locally first and sent afterwards. Another user's edit may land on the server between those two points. Each site then sees operations in a different order, for example the server sees Ea, Eb and User B sees Eb, Ea. Applying OT on the client too lets every site end up with the same document. Google Docs keeps this manageable by sending at most one unacknowledged change at a time per client. Newer local edits wait in a pending list, and the server transforms each incoming change against everything committed since that client's last synced revision.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Where and how do you store edits, and when do you acknowledge the user?</summary>
+<summary><strong>Q10 · Staff</strong> · OT or CRDTs for this problem? Defend your choice.</summary>
 
-A `Document Operations DB`, Cassandra here, is append-only and fast to write. Partition by `documentId` and order by timestamp set by the Document Service. Acknowledge after the operation is recorded, which satisfies durability. When a client connects, push all previous operations over the WebSocket. Because everyone connects to the same server, they all start from the same place.
+I would choose **OT**. It is low memory, well suited to text, and Google Docs uses it. It needs a central server to give a final ordering, which is fine because editors per document are capped at 100. It is tricky to implement correctly. CRDTs give every character a unique position that never changes and keep tombstones for deletions, so edits commute and no central server is needed. They suit peer-to-peer and offline use but use more memory, since the document never shrinks, are less efficient computationally and handle conflicts less elegantly. Choose CRDTs for far more collaborators or P2P, for example Yjs. Figma shows a middle path: CRDT-inspired structures, simplified because its server is the central authority.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Mid</strong> · Should cursor positions and presence be stored with the document?</summary>
+<summary><strong>Q11 · Senior</strong> · Where and how do you store edits, and when do you acknowledge the user?</summary>
+
+A `Document Operations DB`, Cassandra here, is append-only and fast to write. Partition by `documentId` and order by a sequence the Document Service assigns. A per-document revision number is safer than a timestamp, because two operations can share a timestamp but never a revision. Acknowledge after the operation is recorded, which satisfies durability. When a client connects, push all previous operations over the WebSocket. Because everyone connects to the same server, they all start from the same place.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Mid</strong> · Should cursor positions and presence be stored with the document?</summary>
 
 No. Awareness is **ephemeral**. Only the current position matters, and it is meaningless once the user disconnects. The Document Service keeps cursors in memory, broadcasts changes over the same WebSocket, sends current state to newcomers and removes users on disconnect with a broadcast.
 
@@ -534,21 +564,21 @@ No. Awareness is **ephemeral**. Only the current position matters, and it is mea
 ### 🔌 Scaling Connections
 
 <details>
-<summary><strong>Q9 · Staff</strong> · One server cannot hold every connection. How do you scale the Document Service?</summary>
+<summary><strong>Q13 · Staff</strong> · One server cannot hold every connection. How do you scale the Document Service?</summary>
 
 Every user of a document must reach the same server, or you would need to know where each connected user is. Use a **consistent hash ring** across Document Service servers, maintained in ZooKeeper. A client connects over HTTP to any server, which redirects to the responsible server if the hash range is not its own. Then the connection upgrades to a WebSocket and the server loads the stored operations. Updates are passed to every client on that server.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · What goes wrong when you add or remove a Document Service server?</summary>
+<summary><strong>Q14 · Senior</strong> · What goes wrong when you add or remove a Document Service server?</summary>
 
 Consistent hashing moves only a small portion of documents, but state must move. Displaced users are disconnected and must reconnect to the right server, and the document operations must be moved too. You must track old and new rings during transitions, requests may need to go to multiple servers, failures need quick redistribution, and clients need reconnection logic. Monitor connection distribution to prevent hotspots and size servers for their connection load.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · Why terminate WebSockets at the edge of the design?</summary>
+<summary><strong>Q15 · Staff</strong> · Why terminate WebSockets at the edge of the design?</summary>
 
 WebSockets are stateful, and the hard part is the **right-to-left arrows**, meaning how internal services push to clients. Handle them at the edge and expose an internal API so other systems stay stateless and ignore connection details. Here the Document Service is that edge. The metadata service and compaction talk to it through internal calls, such as the version flip, and never hold sockets. The cost is concentrated in one tier, which must handle reconnects, hash-ring changes and connection hotspots.
 
@@ -557,25 +587,33 @@ WebSockets are stateful, and the hard part is the **right-to-left arrows**, mean
 ### 💾 Storage and Compaction
 
 <details>
-<summary><strong>Q12 · Senior</strong> · Storage grows without bound. How do you compact operations?</summary>
+<summary><strong>Q16 · Senior</strong> · Storage grows without bound. How do you compact operations?</summary>
 
 At 50KB per document, 50TB is already a lot, and a document with millions of operations makes each joining client replay all of them. Active documents also live in memory. **Snapshot and compact** operations, collapsing many into one, probably a single insert. Write the result under a new `documentVersionId` in the metadata DB and flip to it. This works around Cassandra offering only row-level transactions.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · Compare a separate Compaction Service with compacting inside the Document Service.</summary>
+<summary><strong>Q17 · Staff</strong> · Compare a separate Compaction Service with compacting inside the Document Service.</summary>
 
 A **Compaction Service** reads operations, writes a compacted set under a new version and asks the Document Service to flip. The Document Service discards the flip if the document is loaded, so compaction cannot corrupt live operations. It is a hairy orchestration and a big source of load that needs throttling. **In the Document Service**, it has exclusive ownership of the document outside scaling events and already holds the operations in memory. Compact when the last client disconnects, in a low-priority process, then write and flip the version. The risk is higher tail latency for live operations, so keep it from hogging CPU.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Senior</strong> · A document goes viral and a million people want to watch it live, but editors are capped at 100. How would you add read-only viewers, and how would you add version history?</summary>
+<summary><strong>Q18 · Senior</strong> · A document goes viral and a million people want to watch it live, but editors are capped at 100. How would you add read-only viewers, and how would you add version history?</summary>
 
 Viewers send no operations, so they do not need to sit on the single OT server that owns the document. Give them the latest snapshot, then stream the already transformed operations through a separate **fan-out tier** (pub/sub or relay servers) that the Document Service publishes to once. Viewers may lag slightly, which eventual consistency allows, and the editing server's load stays bounded by the 100 editors. For **versioning**, extend compaction. Instead of discarding old operations after a compaction, keep each compacted snapshot under its `documentVersionId`. Restoring a version then means writing that snapshot as a new version and flipping to it through the Document Service, not rewriting history in place.
 
 </details>
+
+### 📖 Sources
+
+- Google Drive Blog, [Conflict resolution](https://drive.googleblog.com/2010/09/whats-different-about-new-google-docs_22.html) and [Making collaboration fast](https://drive.googleblog.com/2010/09/whats-different-about-new-google-docs.html) (2010). How Google Docs stores a revision log, transforms changes with OT, and keeps one unacknowledged change in flight per client.
+- Kleppmann, Bieniusa and Shapiro, [About CRDTs](https://crdt.tech/), and Figma, [How Figma's multiplayer technology works](https://www.figma.com/blog/how-figmas-multiplayer-technology-works/). What CRDTs guarantee without a central server, and a production system that simplifies them because it has one.
+- IETF, [RFC 6455: The WebSocket Protocol](https://www.rfc-editor.org/rfc/rfc6455). The HTTP upgrade handshake and two-way messaging over one connection.
+- DeCandia et al., [Dynamo: Amazon's Highly Available Key-value Store](https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf) (SOSP 2007). Consistent hashing, and why a node joining or leaving only affects its neighbours.
+- Google Workspace Learning Center, [Document sharing basics in Google Docs](https://support.google.com/a/users/answer/9305685?hl=en). The 100-person limit on simultaneous editing and publishing as a web page for larger audiences.
 
 ## 📚 Related Concepts
 

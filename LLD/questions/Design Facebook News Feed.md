@@ -748,105 +748,128 @@ The edge case: two posts with identical timestamps. Use a composite cursor `(tim
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: Feeds, Sorted Sets, Caches and Cursors
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Compare fan-out on read and fan-out on write.</summary>
+
+On **read**, the feed service queries every followee's posts and merge-sorts them. Writes are O(1), but a user following 5,000 accounts triggers 5,000 queries and a merge of possibly 100K posts on every load. On **write**, an async worker pushes each post ID into every follower's Redis sorted set, so a read is a single `ZREVRANGEBYSCORE`. The cost is write amplification, which is fine for normal accounts and impossible for celebrities. Both are used in production: Twitter's 2013 home timeline pushed tweet IDs into per-user Redis lists, while Facebook's Multifeed gathers friends' recent actions at read time.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why does a Redis sorted set work well as one user's precomputed feed?</summary>
+
+A **sorted set** keeps unique members ordered by a numeric score. With the post ID as member and `createdAt` as score, the set is the feed in time order. `ZADD` costs O(log N), and re-adding a member that is already there only updates its score, so a repeated fan-out cannot create a duplicate. A page is one range read by score, such as `ZRANGE feed:{userId} (cursor -inf BYSCORE REV LIMIT 0 20`, at O(log N + M) for M results. `ZREMRANGEBYRANK feed:{userId} 0 -201` after each insert keeps only the newest 200, so memory per user stays bounded.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is a cache-aside read, and what goes wrong when a viral post's cache entry expires?</summary>
+
+In **cache-aside** (lazy loading), the service reads the cache first. On a miss it reads the database, writes the result into the cache and returns it, so only data someone asked for gets cached. The risk is a **thundering herd**: when a hot key is missing, every concurrent request misses together and hits the database at once. Facebook's memcache fix is a **lease**: the first client to miss gets a token to refill the key, and other clients are told to wait briefly and retry. On keys prone to this, leases cut the peak database query rate from 17K/s to 1.3K/s.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Why cursor pagination, and what is the cursor?</summary>
+
+New posts keep arriving at the top, so "skip 20" would produce duplicates and skips. The cursor is the `createdAt` timestamp of the oldest post on the current page, and the next page fetches posts older than it. That is stable under new writes. Two posts can share a timestamp, so use a composite `(createdAt, postId)` cursor to break ties deterministically.
+
+</details>
+
 ### 📐 Requirements and Core Design
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the requirements and the key number that drives the architecture?</summary>
+<summary><strong>Q5 · Mid</strong> · What are the requirements and the key number that drives the architecture?</summary>
 
-Users post, follow and unfollow, and view a reverse-chronological feed (optionally ranked) with infinite scroll. Non-functionals: high availability over consistency with up to 1 minute of staleness, under 500 ms latency, and **2B users** with follower counts from 1 to 100M+. The driver is the read:write ratio. Twitter's published figures give about **50:1** (300K read QPS versus 6K write QPS), so you optimize the read path.
+Users post, follow and unfollow, and view a reverse-chronological feed (optionally ranked) with infinite scroll. Non-functionals: high availability over consistency with up to 1 minute of staleness, under 500 ms latency, and **2B users** with follower counts from 1 to 100M+. The driver is the read:write ratio. Twitter's 2013 figures give about **50:1** (300K read QPS versus 6K write QPS), so you optimize the read path.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Sketch the data model and the access patterns it supports.</summary>
+<summary><strong>Q6 · Mid</strong> · Sketch the data model and the access patterns it supports.</summary>
 
 Posts are keyed by `postId` with a GSI on `(authorId, createdAt DESC)` for "latest posts by author". Follows use `PK=followerId, SK=followedId` with a reverse GSI `(followedId, followerId)` for "who follows X?". The precomputed feed is a Redis sorted set `feed:{userId}`, scored by `createdAt` with the `postId` as value. Each table is shaped for one query, so nothing needs a join.
-
-</details>
-
-<details>
-<summary><strong>Q3 · Mid</strong> · Why cursor pagination, and what is the cursor?</summary>
-
-New posts keep arriving at the top, so "skip 20" would produce duplicates and skips. The cursor is the `createdAt` timestamp of the oldest post on the current page, and the next page fetches posts older than it. That is stable under new writes. Two posts can share a timestamp, so use a composite `(createdAt, postId)` cursor to break ties deterministically.
 
 </details>
 
 ### 🔀 Fan-Out Strategy
 
 <details>
-<summary><strong>Q4 · Mid</strong> · Compare fan-out on read and fan-out on write.</summary>
+<summary><strong>Q7 · Senior</strong> · Why is fan-out on write wrong for a user with 100M followers?</summary>
 
-On **read**, the feed service queries every followee's posts and merge-sorts them. Writes are O(1), but a user following 5,000 accounts triggers 5,000 queries and a merge of possibly 100K posts on every load. On **write**, an async worker pushes each post ID into every follower's Redis sorted set, so a read is a single `ZREVRANGEBYSCORE`. The cost is write amplification, which is fine for normal accounts and impossible for celebrities.
-
-</details>
-
-<details>
-<summary><strong>Q5 · Senior</strong> · Why is fan-out on write wrong for a user with 100M followers?</summary>
-
-One post means 100M Redis writes. At even 1 μs each that is 100 seconds of serialized work, and the celebrity's job monopolizes the worker fleet and delays fan-out for everyone else. Synchronous writes from the Post Service would also hit connection limits on one host. So the Post Service enqueues one message and a worker fleet does the fan-out asynchronously.
+One post means 100M Redis writes. At even 1 μs each that is 100 seconds of serialized work, and the celebrity's job monopolizes the worker fleet and delays fan-out for everyone else. Twitter saw this for real: delivery to a million followers took about 3.5 seconds at the median, and a celebrity tweet could take up to 5 minutes to reach every follower, so replies sometimes arrived before the original. Synchronous writes from the Post Service would also hit connection limits on one host. So the Post Service enqueues one message and a worker fleet does the fan-out asynchronously.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Describe the hybrid model and how a feed is assembled.</summary>
+<summary><strong>Q8 · Senior</strong> · Describe the hybrid model and how a feed is assembled.</summary>
 
-Mark accounts above a follower threshold (for example 1M) as non-precomputed, and workers skip them. At read time the Feed Service reads the user's precomputed Redis feed, runs a live query per followed celebrity on the posts GSI (`authorId, createdAt < cursor LIMIT 20`), then merge-sorts and hydrates. The live cost is bounded because most users follow fewer than 5 celebrities. Twitter does the same: high-follower tweets are fetched and merged at read time.
+Mark accounts above a follower threshold (for example 1M) as non-precomputed, and workers skip them. At read time the Feed Service reads the user's precomputed Redis feed, runs a live query per followed celebrity on the posts GSI (`authorId, createdAt < cursor LIMIT 20`), then merge-sorts and hydrates. The live cost is bounded because most users follow few celebrities. Twitter described moving to exactly this in 2013: stop fanning out the highest-follower accounts and merge their tweets in at read time.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Walk through the trade-offs of the three strategies on write latency, read latency and freshness.</summary>
+<summary><strong>Q9 · Senior</strong> · Walk through the trade-offs of the three strategies on write latency, read latency and freshness.</summary>
 
 Fan-out on read: O(1) writes, O(followees) scatter-gather reads, always fresh. Fan-out on write: O(followers) async writes, O(1) reads, eventual freshness from queue delay, and celebrity handling is impossible at scale. Hybrid: the post call returns at once and the async fan-out runs only for accounts below the threshold, reads are O(1) plus a small live merge, and freshness is eventual for normal accounts and near-instant for celebrities. Write amplification is bounded by the follower threshold and read amplification by the celebrity count per user.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Staff</strong> · Why shard the fan-out workers by <code>authorId</code> and not <code>followerId</code>?</summary>
+<summary><strong>Q10 · Staff</strong> · Why shard the fan-out workers by <code>authorId</code> and not <code>followerId</code>?</summary>
 
-If sharded by `followerId`, a celebrity's 100M follower updates would be spread across every shard at once, which spreads the load but makes queue depth unpredictable. Sharding by `authorId` contains one author's fan-out to a specific shard, so it is predictable and isolatable and does not interfere with others posting at the same time. Also note that queue depth alone is a misleading health signal, since one message can mean 1K or 100M writes.
+If sharded by `followerId`, a celebrity's 100M follower updates would be spread across every shard at once, which spreads the load but makes queue depth unpredictable. Sharding by `authorId` contains one author's fan-out to a specific shard, so it is predictable and isolatable and does not interfere with others posting at the same time. The price is that one shard now carries the whole job, so a large fan-out still has to be split into follower chunks inside that shard, or it will be slow. Also note that queue depth alone is a misleading health signal, since one message can mean 1K or 100M writes.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · How do you decide which accounts skip fan-out? Is one global follower threshold enough?</summary>
+<summary><strong>Q11 · Senior</strong> · How do you decide which accounts skip fan-out? Is one global follower threshold enough?</summary>
 
 No. Make it a **per-account flag** updated by a background job that watches each account's fan-out cost. Cost depends on write rate as well as followers: a 5M-follower account posting weekly is cheaper than a 500K-follower account posting 50 times a day. A flag also lets you temporarily lower the threshold for specific accounts during a spike such as the Super Bowl. When an account crosses the threshold, its followers' existing feeds have to be migrated gracefully rather than switched in one step.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · A user follows someone new, then unfollows someone else. What happens to their precomputed feed?</summary>
+
+Fan-out on write only delivers **future** posts, so a new follow shows nothing until the account posts again. Backfill asynchronously: read the account's recent posts from the author GSI and `ZADD` them into the follower's feed, where the score puts them in the right place. On **unfollow**, the feed still holds that account's post IDs. Store the author with each entry, as Twitter's timeline entries do, so you can remove that author's entries, and also filter against the follow list at read time. The read-time filter catches posts that a fan-out already in flight adds after the unfollow.
 
 </details>
 
 ### 💾 Storage, Hot Keys and Correctness
 
 <details>
-<summary><strong>Q10 · Mid</strong> · Estimate the storage for precomputed feeds.</summary>
+<summary><strong>Q13 · Mid</strong> · Estimate the storage for precomputed feeds.</summary>
 
 200 posts per user times 16 bytes (post ID plus score) times 2B users is about **6.4 TB** of raw data. Redis sorted-set overhead multiplies that several times, which is one reason feeds are kept only for recently active users, and it is still a job for a sharded Redis cluster. The sorted set is capped at 200 with `ZREMRANGEBYRANK` after each insert. Deep pagination beyond 200 entries is rare, so those requests fall back to the raw DB with a scatter-gather.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · A viral post gets millions of reads/sec. Why does sharding the cache not fix it, and what does?</summary>
+<summary><strong>Q14 · Senior</strong> · A viral post gets millions of reads/sec. Why does sharding the cache not fix it, and what does?</summary>
 
 Sharding distributes keys, not the load on one key, so all traffic for the viral post still lands on one shard. A single DynamoDB partition has the same cap. Use a **replicated** cache cluster: N Redis replicas behind a load balancer, each holding a full copy, so reads spread across all N and throughput scales linearly. The price is N times the memory, with no coordination between replicas. Add a small in-process L1 cache (about 1,000 hottest posts, 1-5 second TTL) to skip even the Redis round trip.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Senior</strong> · A user who has been inactive for weeks opens the app. What happens?</summary>
+<summary><strong>Q15 · Senior</strong> · A user who has been inactive for weeks opens the app. What happens?</summary>
 
-Their precomputed feed is stale or evicted, so the system rebuilds it. Twitter reported about **3 s for a cold rebuild versus about 400 ms warm**. The same fallback to the raw DB with scatter-gather applies when someone scrolls past the 200-entry cap. This is the cost of precomputing: it is cheap for the common case and slower for rare cases.
+Their precomputed feed may be gone, because keeping one for every user wastes memory. Twitter kept home timelines in Redis only for users active in the last 30 days. For anyone else it ran **reconstruction**: look up who they follow, read each account's recent tweets from disk and write the rebuilt timeline back into Redis. That first load is slower, so serve a partial feed or a short loading state while the rebuild runs. The same fallback to the raw DB applies when someone scrolls past the 200-entry cap: cheap for the common case, slower for rare ones.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · With hybrid fan-out, how do you keep pagination consistent across the precomputed feed and the live celebrity query?</summary>
+<summary><strong>Q16 · Staff</strong> · With hybrid fan-out, how do you keep pagination consistent across the precomputed feed and the live celebrity query?</summary>
 
 Apply the **same cursor to both sources**: read the Redis feed for entries older than the cursor, run each celebrity query with `createdAt < cursor LIMIT 20`, merge, keep the top 20, and set the next cursor to the oldest returned `(createdAt, postId)`. If the live query ignored the cursor and just returned the latest posts, a celebrity post made after page 1 loaded would jump onto page 2 out of order. An extra guard is a session snapshot: the first request fixes `upperBound = now()` and every later live query uses `createdAt < min(upperBound, cursor)`, so the session sees one frozen timeline until it is refreshed. Fetch up to a full page from each source before cutting, because you cannot know in advance how the merged page splits between them.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · How do you serve users on other continents without blowing the latency budget?</summary>
+<summary><strong>Q17 · Staff</strong> · How do you serve users on other continents without blowing the latency budget?</summary>
 
 European users hitting US-origin Redis pay about 100 ms per round trip, which destroys p99. Go **multi-region active-active**: users read and write in the nearest region, and the social graph replicates across regions with last-writer-wins, which the 1-minute staleness budget makes acceptable. Posts from public accounts can be cached at CDN PoPs with a 30-second TTL so globally trending content never reaches the origin. The cost is running every stateful tier in every region and tolerating brief cross-region divergence.
 
@@ -855,39 +878,47 @@ European users hitting US-origin Redis pay about 100 ms per round trip, which de
 ### 🎯 Ranking and Degradation
 
 <details>
-<summary><strong>Q15 · Senior</strong> · Why is the ranking pipeline a multi-stage funnel?</summary>
+<summary><strong>Q18 · Senior</strong> · Why is the ranking pipeline a multi-stage funnel?</summary>
 
-A full ranking model cannot score thousands of candidates inside a 500 ms budget. A typical funnel is: candidate retrieval by ANN embedding search (about 2,000), pre-ranking with a lightweight model (about 200), full ranking with a heavy multitask NN (about 50), then reranking for diversity, integrity and business rules. Pre-ranking prunes easy negatives, and reranking applies list-level constraints such as diversity, deduplication and ad insertion that pointwise scoring cannot express.
-
-</details>
-
-<details>
-<summary><strong>Q16 · Staff</strong> · How would you score a post, and why is hide treated differently from see less?</summary>
-
-Meta's scoring is `V = w1·P(like) + w2·P(comment) + w3·P(share) + w4·P(click) - w5·P(hide)`, with learned weights and an explicit negative term. Negative signals are tiered: report is highest, hide is high and "see less" is moderate. Hiding is a strong signal about that specific post, while "show less" expresses a softer content-type preference, so they carry intentionally different weights.
+A full ranking model cannot score thousands of candidates inside a 500 ms budget. A typical funnel is: candidate retrieval by ANN embedding search (about 2,000), pre-ranking with a lightweight model (about 200), full ranking with a heavy multitask NN (about 50), then reranking for diversity, integrity and business rules. Pre-ranking prunes easy negatives, and reranking applies list-level constraints such as diversity, deduplication and ad insertion that pointwise scoring cannot express. Facebook's published version: more than 1,000 eligible posts per user per day, pass 0 keeps about 500, pass 1 scores each one, and pass 2 applies context such as content-type diversity.
 
 </details>
 
 <details>
-<summary><strong>Q17 · Staff</strong> · Why use a two-tower model for candidate retrieval instead of scoring every post with the full ranker?</summary>
+<summary><strong>Q19 · Staff</strong> · How would you score a post, and why treat hide differently from see less?</summary>
 
-The full ranker is far too expensive to run over every eligible post, so retrieval must cheaply shrink millions of candidates to about 2,000. A **two-tower model** encodes the user and the item in separate networks, so **item embeddings are generated offline daily** and only the user embedding is computed per request. An approximate nearest-neighbor index (FAISS or HNSW) then returns the closest items in under 10 ms. The trade-off is that the towers cannot model user-item interactions directly, which is exactly what the later, heavier ranking stages add.
-
-</details>
-
-<details>
-<summary><strong>Q18 · Staff</strong> · Long-term user embeddings are updated daily. How do you capture short-term intent?</summary>
-
-Feed a sequence model the user's most recent actions, for example the last 100 as `(item_embedding, action_type, timestamp)`, with negative actions such as hides as first-class inputs, as Pinterest's TransAct does. It complements the daily long-term embedding with in-session intent. Serving it needs **GPUs**, since CPU serving was about 20x slower, which is a real cost line. Training data also has to be fresh, so systems such as TikTok join features and labels in a streaming job (Flink over Kafka) so models reflect the last few minutes.
+Predict several actions per post and combine them. Meta's published form is a weighted sum, `V = w1·Y1 + w2·Y2 + … + wk·Yk`, where each Y is a predicted event such as a like, comment or share. The weights are personalized and set from what people say in surveys is meaningful to them. Negative predictions such as hide can enter the same sum with a negative weight. A hide is a strong signal about one specific post, while "show less" is a softer preference about a type of content, so a sensible design weights them differently.
 
 </details>
 
 <details>
-<summary><strong>Q19 · Senior</strong> · A celebrity storm backs up the fan-out queue and ML ranking slows down. How does the feed degrade?</summary>
+<summary><strong>Q20 · Staff</strong> · Why use a two-tower model for candidate retrieval instead of scoring every post with the full ranker?</summary>
+
+The full ranker is far too expensive to run over every eligible post, so retrieval must cheaply shrink millions of candidates to about 2,000. A **two-tower model** encodes the user and the item in separate networks, so **item embeddings can be generated offline daily** and only the user embedding is computed per request. An approximate nearest-neighbor index (FAISS or HNSW) then returns the closest items without scanning them all. The trade-off is that the towers cannot use user-item interaction features, which are usually the strongest, because that would stop the embeddings being cacheable. The later, heavier ranking stages add them back.
+
+</details>
+
+<details>
+<summary><strong>Q21 · Staff</strong> · Long-term user embeddings are updated daily. How do you capture short-term intent?</summary>
+
+Feed a sequence model the user's most recent actions, for example the last 100 as `(item_embedding, action_type, timestamp)`, with negative actions such as hides as first-class inputs, as Pinterest's TransAct does. It complements the batch long-term embedding with in-session intent. Serving it needs **GPUs**: in the paper the model needs 65 times the compute of its predecessor, and on CPU its forward latency rose from 22 ms to 712 ms at 32 times the cost, while GPU serving brought it to 8 ms at the old cost. Training data also has to be fresh, so systems such as TikTok join features and labels in a streaming job (Flink over Kafka) so models reflect the last few minutes.
+
+</details>
+
+<details>
+<summary><strong>Q22 · Senior</strong> · A celebrity storm backs up the fan-out queue and ML ranking slows down. How does the feed degrade?</summary>
 
 Degrade freshness and quality before availability. Serve the stale precomputed feeds, extended from 200 to 500 entries, while the queue drains. If ML serving latency exceeds about **300 ms**, disable ranking and fall back to reverse-chronological order. Add per-service load shedding so one overloaded tier does not cascade. This works because the requirements allow up to a minute of staleness and ranking is optional.
 
 </details>
+
+### 📖 Sources
+
+- High Scalability, [The Architecture Twitter Uses to Deal with 150M Active Users](https://highscalability.com/the-architecture-twitter-uses-to-deal-with-150m-active-users/). Twitter's timeline talk summarized: 300K reads against 6,000 writes per second, Redis home timelines for users active in 30 days, reconstruction, delivery times and merging celebrity tweets at read time.
+- Facebook Engineering, [News Feed ranking, powered by machine learning](https://engineering.fb.com/2021/01/26/core-infra/news-feed-ranking/) and [Scaling the Instagram Explore recommendations system](https://engineering.fb.com/2023/08/09/ml-applications/scaling-instagram-explore-recommendations-system/). The ranking passes and the weighted-sum score, and two-tower retrieval with offline item embeddings and ANN search.
+- Nishtala et al., [Scaling Memcache at Facebook](https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf) (NSDI 2013). Look-aside caching, leases against thundering herds, and replicating high-traffic keys within a pool instead of splitting them further.
+- Redis, [ZADD](https://redis.io/docs/latest/commands/zadd/), [ZRANGE](https://redis.io/docs/latest/commands/zrange/) and [ZREMRANGEBYRANK](https://redis.io/docs/latest/commands/zremrangebyrank/). Sorted-set costs, score updates on re-add, range reads by score and trimming by rank.
+- Xia et al. (Pinterest), [TransAct](https://arxiv.org/html/2306.00248) (KDD 2023). The last-100-actions sequence model and its CPU versus GPU serving numbers.
 
 ---
 

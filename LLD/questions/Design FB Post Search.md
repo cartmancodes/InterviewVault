@@ -540,63 +540,93 @@ The practical implication: aggressive result caching with Redis provides a large
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: Tokens, Ordered Lists and Change Streams
+
+<details>
+<summary><strong>Q1 · Mid</strong> · How does a post get into an inverted index, and why must a search query go through the same steps?</summary>
+
+Ingestion **analyzes** the post: lowercase it, strip punctuation, split it into words and optionally drop stopwords. Then it adds the post ID to each word's posting list, so "The cat sat on the mat" files the post under `{cat, sat, mat}`. The query must be analyzed by the same rules, or the tokens won't match: a search for "Cat" has to become `cat` to find that post. Elasticsearch states the same rule: in most cases the index analyzer and the search analyzer should be the same. Changing the rules later, for example adding stemming, means re-indexing old posts, because their stored tokens were made under the old rules.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why does storing a posting list already in ranked order make a top-N query cheap?</summary>
+
+If each list is stored in the order results will be shown, a top-20 query reads the first 20 entries and stops, however long the list is. Otherwise the service must fetch every matching ID, look up the sort field for each and sort them all, which for a keyword with 10M posts blows the 500 ms budget. Facebook's Unicorn works this way: every posting list is sorted by a per-document sort-key, highest first, so the most important results are read first. The price is that the order is fixed when you write. A value that keeps changing, such as a like count, must be rewritten in the index every time it moves, which is why this design keeps one list per sort order and limits like updates.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is change data capture, and what problem does it solve here?</summary>
+
+**Change data capture (CDC)** reads the database's own commit log and turns every committed insert, update and delete into an event. Debezium does this for Postgres through **logical decoding** of the WAL and publishes the events to Kafka. It removes the **dual-write problem**: if the Post Service wrote to Postgres and then published to Kafka itself, a crash between the two would leave a post that never reaches the index. With CDC, an event exists only if the row was committed. It is not exactly-once, though: after a connector fault Debezium can send duplicates, so consumers must be idempotent. Facebook's posts index was kept current the same way, by subscribing to MySQL changes through a system called Wormhole.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · How does Redis Cluster decide which node stores <code>idx:likes:cat</code>, and what does that mean for multi-word queries?</summary>
+
+Redis Cluster does not use consistent hashing. It maps every key to one of **16,384 hash slots** with `CRC16(key) mod 16384`, and each primary owns a set of slots. Adding a node moves whole slots to it. `idx:likes:cat` and `idx:likes:mat` usually land in different slots on different nodes. Multi-key commands such as `ZINTERSTORE` work only when every key is in the same slot, so a two-word intersection has to run in the Search Service. Hash tags such as `{cat}` can force keys into one slot, but that only suits keys that belong together, like `idx:likes:{cat}` and `idx:recency:{cat}`.
+
+</details>
+
 ### 📐 Requirements and Data Model
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the requirements and the hardest constraints for post search?</summary>
+<summary><strong>Q5 · Mid</strong> · What are the requirements and the hardest constraints for post search?</summary>
 
 Users create posts, like them and search by keyword, sorted by **recency or like count**. The targets are **p50 search latency under 500 ms**, index freshness within **one minute**, and every post retrievable even if older posts surface more slowly. Availability on the read path matters more than strong consistency, so like counts can be eventually consistent. The hard parts are write volume (posts and likes both touch the index), read latency, and skewed keywords where one token maps to tens of millions of posts.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Why does the search endpoint use a cursor and not page numbers?</summary>
+<summary><strong>Q6 · Mid</strong> · Why does the search endpoint use a cursor and not page numbers?</summary>
 
-The index shifts underneath the user: new posts appear and like counts change. A cursor encodes the last seen timestamp for recency, or the last seen `(likeCount, postId)` tuple for likes, so pages stay stable against concurrent writes. Page numbers would repeat or skip results.
+The index shifts underneath the user: new posts land at the head and like counts change, so page numbers repeat or skip results. A cursor records where the last page ended: `(createdAt, postId)` for recency or `(likeCount, postId)` for likes. The post ID breaks ties, so two posts with the same value are neither skipped nor repeated. Seeking by value needs a structure you can seek by value, such as a sorted set scored by `createdAt`. A plain Redis list only supports positions, and those shift on every `LPUSH`. On the likes sort, a post whose count rises between pages can still appear twice, which is usually acceptable.
 
 </details>
 
 ### 🗂️ The Inverted Index
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Explain an inverted index and how a post gets into it.</summary>
-
-It flips "post contains words" into "word appears in posts": each token maps to a posting list of post IDs. When a post arrives, lowercase it, strip punctuation, split on whitespace and optionally drop stopwords. "The cat sat on the mat" becomes `{cat, sat, mat}`, and the post ID is added to each token's list. A search looks up the lists instead of scanning posts.
-
-</details>
-
-<details>
-<summary><strong>Q4 · Senior</strong> · Why keep two structures per token, and what are they?</summary>
+<summary><strong>Q7 · Senior</strong> · Why keep two structures per token, and what are they?</summary>
 
 One posting list cannot cheaply serve both sort orders. `idx:recency:<token>` is a Redis list with `LPUSH` on insert and `LTRIM` to cap it, so the head is the newest. `idx:likes:<token>` is a Redis sorted set scored by like count, so `ZREVRANGE` returns the top-N in O(log N + page size). Without precomputed order, a popular keyword would need millions of IDs pulled, hydrated and sorted inside the 500 ms budget.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · How do you handle multi-word queries like "cat mat"?</summary>
+<summary><strong>Q8 · Senior</strong> · How do you handle multi-word queries like "cat mat"?</summary>
 
-You must intersect the posting lists. Naive intersection of two huge sorted sets is expensive, so pull a bounded window (for example top 1k) from each and intersect in memory. That is fast but approximate: a post that sits outside either window is missed. For hot phrases, precompute **bigram or shingle indexes** keyed on the ordered pair so it is a single read. With Elasticsearch, a boolean `must` clause does the intersection natively. The two token lookups hit different shards in parallel, so latency is the slower of the two, not the sum.
+You must intersect the posting lists. Naive intersection of two huge sorted sets is expensive, so pull a bounded window (for example top 1k) from each and intersect in memory. That is fast but approximate: a post that sits outside either window is missed. For hot phrases, precompute **bigram or shingle indexes** keyed on the ordered pair so it is a single read. In the token-sharded Redis index the two lookups hit different shards in parallel, so latency is the slower of the two, not the sum. With Elasticsearch, a boolean `must` clause does the intersection natively, inside each document shard.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Mid</strong> · The Redis index is lost. What is your recovery story?</summary>
+<summary><strong>Q9 · Mid</strong> · The Redis index is lost. What is your recovery story?</summary>
 
-Redis RDB/AOF gives crash recovery, but the **source of truth is Postgres**. Rebuild by replaying the Kafka topics, or by running a backfill that reads all posts from Postgres and re-indexes them. This is why the index is treated as a derived, rebuildable view.
+Redis RDB/AOF gives crash recovery, but the **source of truth is Postgres**. Rebuild by replaying the Kafka topics, which only covers what is still inside Kafka's retention, or by running a backfill that reads all posts from Postgres and re-indexes them. This is why the index is treated as a derived, rebuildable view.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · The interviewer asks for suggestions as the user types. Can you reuse this index?</summary>
+
+No. Typeahead is a **prefix lookup over past queries**, not a keyword lookup over posts, and it runs on every keystroke. The usual structure is a trie, or a precomputed list of the top suggestions for each prefix built from query logs. In Redis, keep one sorted set per prefix scored by query frequency and read it with `ZREVRANGE`. One sorted set cannot do both prefix matching and frequency ranking, because `ZRANGEBYLEX` only gives a defined result when every member has the same score.
 
 </details>
 
 ### 🔀 Sharding and Hot Keys
 
 <details>
-<summary><strong>Q7 · Senior</strong> · How do you shard the index, and what is the downside of that key?</summary>
+<summary><strong>Q11 · Senior</strong> · How do you shard the index, and what is the downside of that key?</summary>
 
-Shard by **token**: hash the token to a Redis shard (Redis Cluster maps each key to one of 16,384 hash slots). A single-keyword search needs only one shard round-trip. The downside is hot tokens such as `bts` or `ukraine`, which can saturate one shard. Mitigate with read replicas for hot shards and, as a last resort, **key splitting** into `idx:likes:ukraine#0..N`, with reads fanning out and merging. Splitting adds code complexity, so it is only for extreme cases.
+Shard by **token**: hash the token to a Redis shard (Redis Cluster maps each key to one of 16,384 hash slots). A single-keyword search needs only one shard round-trip. The downside is hot tokens such as `bts` or `ukraine`, which can saturate one shard. Mitigate with read replicas for hot shards and, as a last resort, **key splitting** into `idx:likes:ukraine#0..N`, with reads fanning out and merging. Splitting adds code complexity, so it is only for extreme cases. Elasticsearch takes the other side of this trade: it shards by document and sends every query to all shards.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · A keyword matches 10M posts. How do you stop memory per token from exploding?</summary>
+<summary><strong>Q12 · Senior</strong> · A keyword matches 10M posts. How do you stop memory per token from exploding?</summary>
 
 Cap each `idx:recency:*` and `idx:likes:*` at about 1k-10k entries. The cap must be high enough that the top-N for either sort order is fully inside the hot index. Overflow lives in cold storage (Elasticsearch warm and cold nodes, or S3-backed segments) and is read only when someone pages past the cap. Tokens not searched for weeks are demoted, then warmed on first query, at higher latency for that request.
 
@@ -605,46 +635,60 @@ Cap each `idx:recency:*` and `idx:likes:*` at about 1k-10k entries. The cap must
 ### ❤️ Likes, Freshness and Ranking
 
 <details>
-<summary><strong>Q9 · Staff</strong> · A viral post gets 50k likes/sec. Why can you not update the index on every like?</summary>
+<summary><strong>Q13 · Staff</strong> · A viral post gets 50k likes/sec. Why can you not update the index on every like?</summary>
 
 Each like would update `idx:likes:<token>` for every token in the post. A post with 20 tokens at 1,000 likes/sec is 20,000 Redis writes/sec, and 50k likes/sec is about **1M writes/sec** at the same token shards. Instead, update the index only at **milestones**: powers of 2 at the low end and powers of 10 at the high end, which collapses a million likes into roughly 20 writes per token. The authoritative counter stays in Postgres, and the index score is an approximation good enough for ordering.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · If index scores are approximate, how do users still see correct like counts?</summary>
+<summary><strong>Q14 · Staff</strong> · If index scores are approximate, how do users still see correct like counts?</summary>
 
 The sort order comes from the approximate indexed score, but the Search service does **query-time reconciliation**: after pulling the top-N IDs, it reads the authoritative like count from the Like service or Post DB for display. Milestone scores stay within a small factor of the true count, so ordering is approximately right, though posts between the same two milestones can swap. The consumer emitting milestones is stateful, so it checkpoints the last indexed milestone.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · How does a new post reach the index within a minute without a dual-write problem?</summary>
+<summary><strong>Q15 · Senior</strong> · How does a new post reach the index within a minute?</summary>
 
-The Post service writes only to Postgres. **Debezium CDC** reads the WAL and publishes `post-created` to the `post-events` Kafka topic, so there is no case where the DB write succeeds but a separate publish fails. Indexing workers tokenize and issue `LPUSH` and `ZADD` using Redis pipelining. End to end this is roughly 1-5 seconds, inside the one-minute SLA. Watch Kafka consumer lag and autoscale consumers on it.
+The Post service writes only to Postgres, and Debezium turns the committed row into a `post-created` event on the `post-events` Kafka topic. Indexing workers tokenize it and issue `LPUSH` and `ZADD` using Redis pipelining. The page puts this at roughly 1-5 seconds end to end, but the minute is shared with any result-cache and CDN TTL, so set those from what is left. Watch Kafka consumer lag, because lag is the freshness delay, and autoscale consumers on it up to the partition count.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · Kafka delivers at least once. What breaks in the indexer, and how do you handle it?</summary>
+<summary><strong>Q16 · Senior</strong> · A user edits or deletes a post. How does the index catch up?</summary>
+
+CDC already carries updates and deletes, so the indexer receives them the same way as creates. For an **edit**, remove the post ID from tokens that left the text and add it to new ones. That needs the old text, either from Debezium's before-image (Postgres sends full old rows only with `REPLICA IDENTITY FULL`) or from a stored token list per post. For a **delete**, remove the ID from every token's structures with `LREM` and `ZREM`. The cleanup is asynchronous, so the Search Service should also drop any result whose hydrated post is missing or deleted.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Staff</strong> · Kafka delivers at least once. What breaks in the indexer, and how do you handle it?</summary>
 
 `LPUSH` of an already-indexed post ID creates a duplicate in the recency list. Either accept duplicates and dedupe the hydrated results page at read time, or store recency as a sorted set scored by `created_at`, where a replayed `ZADD` is a no-op. `ZADD` of a like milestone is idempotent for the same score, but a replayed older milestone could lower the score, so write it with `ZADD ... GT` to only ever raise it. If a worker crashes, the consumer group hands its partition to another worker from the last committed offset.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Senior</strong> · Why not sort at query time, and what would real ranking add?</summary>
+<summary><strong>Q18 · Senior</strong> · The problem allows only two sort orders. What would real ranking add, and why can't it be precomputed the same way?</summary>
 
-Query-time sorting means materializing a posting list that may have 10M IDs, fetching like counts and doing an N log N sort. A precomputed `ZREVRANGE` of the top 20 replaces that with an O(log N + page size) lookup. The problem allows only two sort orders. In production, BM25 alone is wrong for social search, because a close friend's lower-scoring post beats a stranger's high-scoring one. Real ranking adds social-graph distance, engagement, author authority and freshness decay.
+In production, BM25 alone is wrong for social search, because a close friend's lower-scoring post beats a stranger's high-scoring one. Real ranking adds social-graph distance, engagement, author authority and freshness decay. Facebook's own posts search scored results on well over a hundred ranking features combined by a ranking model. Some of those depend on who is searching, so no single list per keyword can be stored in final order the way the recency and likes lists are. Use the precomputed lists to fetch a bounded candidate set cheaply, then score only those candidates at query time.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · Where does caching help in search, and where does it not?</summary>
+<summary><strong>Q19 · Staff</strong> · Where does caching help in search, and where does it not?</summary>
 
-Cache the first page of results per `(keyword, sort_by)` with a TTL under the freshness SLA, about 30-60 seconds. The long tail dominates: roughly 90% of queries are unique and cannot be cached, so only the 10% of trending or common queries benefit, and heavy investment gives diminishing returns. For logged-out, unpersonalized results, `Cache-Control: public, s-maxage=30` lets CDN edges absorb trending queries. Deep pagination falls through to Elasticsearch scatter-gather, whose cost scales with shard count.
+Cache the first page of results per `(keyword, sort_by)`, and for logged-out, unpersonalized results let CDN edges absorb trending queries with `Cache-Control: public, s-maxage=N`. Staleness **stacks**: a result cached just before a post was indexed can live its full TTL in the result cache and then a full TTL at the edge, so ingestion lag plus both TTLs must fit inside the one-minute SLA. The page's 30-60 seconds for the result cache plus 30 seconds at the CDN does not fit. The long tail dominates: the page estimates that roughly 90% of queries are unique and cannot be cached, so only trending or common queries benefit and heavy investment gives diminishing returns. Deep pagination falls through to Elasticsearch scatter-gather, whose cost scales with shard count.
 
 </details>
+
+### 📖 Sources
+
+- Elastic, [Index and search analysis](https://www.elastic.co/docs/manage-data/data-store/text-analysis/index-search-analysis). Why the same analyzer should normally run at index time and at query time.
+- Curtiss et al., [Unicorn: A System for Searching the Social Graph](https://www.vldb.org/pvldb/vol6/p1150-curtiss.pdf) (VLDB 2013), and Facebook Engineering, [Under the hood: Building posts search](https://engineering.fb.com/2013/10/24/core-infra/under-the-hood-building-posts-search/). Posting lists sorted by a sort-key, document partitioning, updates from MySQL changes via Wormhole, and ranking on over a hundred features.
+- Debezium, [PostgreSQL connector](https://debezium.io/documentation/reference/stable/connectors/postgresql.html). Logical decoding of committed changes, at-least-once delivery after faults, and `REPLICA IDENTITY FULL` for old row values.
+- Redis, [Cluster specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/), [ZADD](https://redis.io/docs/latest/commands/zadd/) and [ZRANGEBYLEX](https://redis.io/docs/latest/commands/zrangebylex/). Hash slots, same-slot multi-key commands and hash tags, the `GT` option, and why lexicographic ranges need equal scores.
 
 ---
 
