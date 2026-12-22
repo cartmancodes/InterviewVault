@@ -532,24 +532,54 @@ About 30% of the modern web requires JavaScript execution to render meaningful c
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🎯 Requirements and Estimates
+### 🧱 Fundamentals: The Building Blocks
 
 <details>
-<summary><strong>Q1 · Mid</strong> · Do the back-of-envelope math for crawling 10B pages in 5 days.</summary>
+<summary><strong>Q1 · Mid</strong> · What is the difference between at-most-once and at-least-once processing, and why can't a crawl frontier simply promise exactly-once?</summary>
 
-Throughput is 10B / (5 x 86,400 seconds), about 23,000 pages per second. At roughly 2 MB of HTML per page that is about 20 PB of raw HTML. The frontier at about 100 bytes per URL record is roughly 1 TB. The same 23,000 per second applies to DNS lookups, which is why DNS becomes a bottleneck.
+The order of two steps decides it: doing the work, and acknowledging the message (deleting it from SQS, or committing a Kafka offset). **Ack first, then work** is **at-most-once**: a crash after the ack drops the URL for good. **Work first, then ack** is **at-least-once**: nothing is lost, but a crash between the two steps hands the URL to another worker, which processes it again. A crawler chooses at-least-once, because a lost URL silently shrinks coverage while a repeat costs one extra fetch. Exactly-once is not available from the queue, because the fetch is an HTTP request to someone else's server, outside anything the queue can roll back. The best you can do is at-least-once delivery with effects that are safe to repeat.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What are the main components and how does data flow between them?</summary>
+<summary><strong>Q2 · Mid</strong> · A site's <code>robots.txt</code> has <code>Disallow: /private/</code> and <code>Allow: /private/press/</code>. May you fetch <code>/private/press/2024</code>, and how do you decide in general?</summary>
+
+Yes. Under RFC 9309 the crawler first picks the group whose `User-agent` matches its own name, falling back to the `*` group, and merges groups that name it twice. Within the group it matches each rule's path against the start of the URL path, and the **most specific match**, the one with the most characters, wins. `/private/press/` is longer than `/private/`, so the allow applies. If an allow and a disallow are equally specific, allow should win, and a URL that matches no rule is allowed.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · How does a Bloom filter answer "have we seen this URL?", and what does each kind of mistake cost a crawler?</summary>
+
+A **Bloom filter** is a bit array plus k hash functions. Adding a URL sets the k bits its hashes point to, and a lookup checks those k bits. Any 0 means the URL was never added, so there are no **false negatives**: a seen URL is never fetched again. All 1s means "probably seen", and sometimes that is a **false positive**: a new URL is skipped, which costs coverage, not correctness. Example: at a 1% false-positive rate, 1B URLs fit in about 1.2 GB, and about 1 new URL in 100 is wrongly dropped. A plain Bloom filter cannot delete entries, so it cannot mark a URL as due for a recrawl.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What happens in a DNS lookup, and what does the TTL on the answer let a crawler do?</summary>
+
+The crawler asks a **recursive resolver** for the host's IP. On a cache miss the resolver asks a root server, then the top-level-domain servers (such as `.com`), then the domain's **authoritative** servers, and returns the address. Each answer carries a **TTL**, the time it may be cached. A crawler that caches host to IP for that TTL pays the lookup once for thousands of URLs on the same host. The Mercator crawler found that waiting on DNS took 87% of each thread's elapsed time until it built a resolver that ran lookups in parallel.
+
+</details>
+
+### 🎯 Requirements and Estimates
+
+<details>
+<summary><strong>Q5 · Mid</strong> · Do the back-of-envelope math for crawling 10B pages in 5 days.</summary>
+
+Throughput is 10B / (5 x 86,400 seconds), about 23,000 pages per second. Be careful with the 2 MB per page figure: that is the whole page with images and scripts (the HTTP Archive median was about 2.3 to 2.7 MB in 2024), while the median HTML alone was about 18 KB. So 10B pages of raw HTML is roughly 180 TB, and 20 PB is the bound only if you download every resource. The frontier at about 100 bytes per URL record is roughly 1 TB. Without caching, 23,000 pages a second also means 23,000 DNS lookups a second, which is why DNS becomes a bottleneck.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · What are the main components and how does data flow between them?</summary>
 
 Seed URLs feed a durable **URL frontier**. Stateless **fetcher workers** download pages under per-domain politeness and store raw HTML in object storage. **Parser workers** extract text and discover links, which go through dedup and loop back into the frontier. A metadata store, Redis for politeness state and the seen set, and a Kafka topic `pages.extracted` for downstream consumers complete the picture. Fetchers and parsers scale independently because everything is pull-based from queues.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Why separate the frontier service from the fetcher service?</summary>
+<summary><strong>Q7 · Mid</strong> · Why separate the frontier service from the fetcher service?</summary>
 
 They have different scaling profiles. The frontier is I/O-bound (reading and writing URL queues, dedup checks) and wants high storage throughput. Fetchers are network-bound and want high concurrency with non-blocking I/O. Coupling them in one binary prevents scaling each independently.
 
@@ -558,85 +588,107 @@ They have different scaling profiles. The frontier is I/O-bound (reading and wri
 ### 🧭 The URL Frontier and Politeness
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Why is a single FIFO queue the wrong frontier, and what replaces it?</summary>
+<summary><strong>Q8 · Senior</strong> · Why is a single FIFO queue the wrong frontier, and what replaces it?</summary>
 
 URLs from one domain cluster together and get bulk-fetched, effectively DDoSing the host. Use two levels: **front queues** bucket URLs by priority (estimated PageRank, recency of last crawl, depth from seed, content quality), and **back queues** hold URLs for exactly one host, each drained at that domain's allowed rate. A router moves URLs from front to back and a scheduler respects crawl delay. Priority decides what to crawl next and the back queues decide when it is polite to do so.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Why must the frontier be durable, and what storage fits at 10B URLs?</summary>
+<summary><strong>Q9 · Senior</strong> · Why must the frontier be durable, and what storage fits at 10B URLs?</summary>
 
-At 10B URLs you cannot rebuild the frontier from scratch, so an in-memory frontier is a single point of failure that defeats fault tolerance. Treat it as a durable log (Kafka with compaction, or RocksDB). Acknowledge a URL only after a successful fetch, or let it redeliver after a visibility timeout. At about 1 TB, Redis-only is ruled out.
+At 10B URLs you cannot rebuild the frontier from scratch, so an in-memory frontier is a single point of failure that defeats fault tolerance. Keep it in a disk-backed queue or log such as Kafka, SQS or RocksDB. A URL leaves only after a successful fetch: in SQS you delete the message after the store, and an unacknowledged message comes back after its visibility timeout; in Kafka you commit the offset after the store. At about 1 TB, Redis-only is ruled out.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · How do you enforce politeness across many fetchers?</summary>
+<summary><strong>Q10 · Senior</strong> · How do you enforce politeness across many fetchers?</summary>
 
 Default to 1 request per second per domain, overridden by `Crawl-Delay`. Track `next_fetch_time` per domain in Redis and re-queue early URLs with a delay instead of sleeping a thread. Treat `Retry-After` as authoritative and use exponential backoff with about plus or minus 20 percent jitter after 429 or 503. Most importantly, route every URL of a domain to the same fetcher shard with `hash(domain) % N`. Without that you need a distributed lock on the hot path. Also halve the rate for a domain with over 10 percent 5xx, and remove persistent 404 or 410 URLs.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Mid</strong> · What do you do with robots.txt, including when it cannot be fetched?</summary>
+<summary><strong>Q11 · Senior</strong> · You route domains to fetcher shards with <code>hash(domain) % N</code>. What happens when you add shards?</summary>
 
-Fetch it before any other request to a new domain, parse `Disallow`, `Allow`, `Crawl-Delay` and `Sitemap`, and cache the rules in Redis with a 24-hour TTL. Check every URL against the rules and mark disallowed ones so they are not rediscovered. If robots.txt is unreachable (503 or timeout), do not assume the web is open: apply conservative defaults and slow to 0.1 request per second until it is available. Also honor `nofollow`, and use sitemaps as a shortcut into the frontier, since `lastmod` helps recrawl scheduling.
+Almost every domain changes owner, because changing N changes the result of the modulo for most keys. Each moved domain's politeness state (`next_fetch_time`, back queue, robots cache) is now on the wrong shard, and during the move two shards can hit the same host. Note that `hash % N` is not consistent hashing. Two fixes: use consistent hashing, so adding a shard moves only the domains on the slice it takes over, or hash domains into many fixed partitions (for example Kafka partitions) and move whole partitions between shards. Either way, hand politeness state over with the partition.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Mid</strong> · What do you do with robots.txt, including when it cannot be fetched?</summary>
+
+Fetch it before any other request to a new domain, parse `Disallow`, `Allow`, `Crawl-Delay` and `Sitemap`, and cache the rules in Redis with a 24-hour TTL, the longest RFC 9309 recommends using a cached copy while the site is reachable. Check every URL against the rules and mark disallowed ones so they are not rediscovered. If the fetch returns 4xx, the file is unavailable and you may crawl the site. If it returns 5xx or times out, the file is unreachable and you must treat the whole site as disallowed, retrying later, and only after a long outage (the RFC's example is 30 days) may you treat it as unavailable or keep using a cached copy. Also honor `nofollow`, and use sitemaps as a shortcut into the frontier, since `lastmod` helps recrawl scheduling.
 
 </details>
 
 ### 🧬 Deduplication
 
 <details>
-<summary><strong>Q8 · Senior</strong> · How do you deduplicate URLs at billions of entries?</summary>
+<summary><strong>Q13 · Senior</strong> · How do you deduplicate URLs at billions of entries?</summary>
 
 Normalize first (lowercase scheme and host, sort query parameters, strip fragments and tracking parameters like `utm_source` and `fbclid`, resolve relative paths), then check a Bloom filter. An exact set of 1B URLs at 32 bytes needs about 32 GB, while a Bloom filter at 1 percent false positives needs about 1.2 GB. It has no false negatives, so a seen URL is never re-crawled, but at 1 percent about one new URL in a hundred is wrongly skipped, which is millions of pages at this scale. To recover them, do an exact lookup (DynamoDB) only when the filter says "maybe seen", so the exact store is hit rarely.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · How do you detect duplicate content, including near-duplicates?</summary>
+<summary><strong>Q14 · Senior</strong> · How do you detect duplicate content, including near-duplicates?</summary>
 
 Use two stages. A SHA-256 of the HTML is cheap and catches verbatim copies. **SimHash** gives a 64-bit fingerprint where similar documents have a small Hamming distance, and a distance of 3 or less marks a near-duplicate that is not re-indexed. This catches mobile versus desktop pages, paginated versions, session-ID variants and CDN mirrors that an exact hash misses. Only novel content reaches the text store.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Staff</strong> · You have billions of stored SimHashes. How do you find any within 3 bits of a new one in milliseconds?</summary>
+
+A hash table only finds exact matches, and probing every fingerprint within 3 bits of the new one takes 41,664 lookups for 64-bit fingerprints, which is far too many. The Google paper's trick uses the pigeonhole principle. Split the 64 bits into blocks: if two fingerprints differ in at most 3 bits, some blocks must match exactly. Keep a few copies of the fingerprint table, each permuted so a different set of blocks forms the leading bits, and sorted. For a query, find the exact matches on those leading bits in each table, then check the full Hamming distance on the small set of candidates. More tables means faster queries and more storage.
 
 </details>
 
 ### 🕸️ Scale, Traps and Failure
 
 <details>
-<summary><strong>Q10 · Senior</strong> · What is a spider trap and how do you defend against it?</summary>
+<summary><strong>Q16 · Senior</strong> · What is a spider trap and how do you defend against it?</summary>
 
 It is an infinitely expanding URL space, accidental (calendar `?month=next`) or malicious, that eats the crawl budget. Layer defenses: a max depth (typically 15 to 20), a per-domain URL cap (for example 1M per run) with an alert, URL normalization, discovery-rate monitoring (flag more than 10K new URLs per minute from one domain), and detection of repeated path segments such as `/a/b/a/b/`. Pure BFS is also avoided because it wastes budget on pagination and near-duplicates.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · A fetcher crashes mid-download. What do you lose?</summary>
+<summary><strong>Q17 · Staff</strong> · A fetcher crashes mid-download. What do you lose?</summary>
 
 Nothing, if the frontier follows ack-after-fetch semantics. The in-flight URL is unacked, so it redelivers after the visibility timeout and another fetcher retries it. Fetchers and parsers are stateless, with Redis and the metadata store as the only shared state. Writes to storage use deterministic paths such as `raw/{crawl_id}/{date}/{sha1(url)}.html.gz`, so a retry overwrites the same immutable object, and downstream dedup handles any repeat.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · Parsers slow down because the text store is slow. What happens and what do you watch?</summary>
+<summary><strong>Q18 · Staff</strong> · Parsers slow down because the text store is slow. What happens and what do you watch?</summary>
 
 Parser consumers lag and queue depth grows. Fetchers do not need to slow unless the frontier itself backs up. Be careful with autoscaling on queue depth here: when the bottleneck is the store, more parsers only add load to it, so cap parser concurrency to what the store can absorb and let the durable queue buffer the backlog. Watch the age of the oldest unprocessed message and the store's write latency, not just depth, to tell "we are producing fast" from "downstream is slow". When the store is healthy, parsers scale freely because they have no politeness constraints and no domain affinity.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · Why does DNS become a bottleneck, and how do you fix it?</summary>
+<summary><strong>Q19 · Staff</strong> · Why does DNS become a bottleneck, and how do you fix it?</summary>
 
-At 23,000 pages per second you need about 23,000 lookups per second, and the default OS stub resolver blocks a thread per lookup and keeps no shared cache. In order of increasing scale: a per-process cache honoring TTLs, an async resolver library such as `c-ares`, a local recursive resolver (Unbound or BIND) per fetcher host, multiple upstream providers for failover since public resolvers rate-limit crawlers, and pre-resolving domains in batch. Domains that fail after 3 retries are marked unreachable.
+At 23,000 pages per second an uncached crawler needs about 23,000 lookups per second, and the default OS stub resolver blocks a thread per lookup and keeps no shared cache. In order of increasing scale: a per-process cache honoring TTLs, an async resolver library such as `c-ares`, a local recursive resolver (Unbound or BIND) per fetcher host, multiple upstream providers for failover since public resolvers rate-limit crawlers, and pre-resolving domains in batch. Domains that fail after 3 retries are marked unreachable.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Mid</strong> · How would you lay out storage?</summary>
+<summary><strong>Q20 · Mid</strong> · How would you lay out storage?</summary>
 
 Raw HTML in S3 as gzip immutable objects (30 days in Standard, then Glacier). Text as Parquet partitioned by domain and crawl date for columnar scans. Metadata in DynamoDB with `url_hash` as the key and a GSI on `domain`. Redis Cluster with RedisBloom for the seen set and per-domain `next_fetch_time` and error counts. The frontier in Kafka partitioned by `hash(domain)`. Downstream consumers read the `pages.extracted` topic, fully decoupled from the crawl.
 
 </details>
+
+### 📖 Sources
+
+- Allan Heydon and Marc Najork, [Mercator: A Scalable, Extensible Web Crawler](https://webpages.charlotte.edu/sakella/courses/cloud09/papers/Mercator.pdf). The per-host frontier subqueues, fingerprint-based URL-seen and content-seen tests, and the DNS bottleneck it measured and fixed.
+- IETF, [RFC 9309: Robots Exclusion Protocol](https://www.rfc-editor.org/rfc/rfc9309.html). Group selection, most-specific-match rules, 4xx versus 5xx handling and the 24-hour cache limit.
+- Gurmeet Singh Manku, Arvind Jain and Anish Das Sarma (Google), [Detecting Near-Duplicates for Web Crawling](https://static.googleusercontent.com/media/research.google.com/en//pubs/archive/33026.pdf). SimHash, k = 3 for 64-bit fingerprints, the 41,664-probe naive lookup and the permuted-table solution.
+- HTTP Archive, [Web Almanac 2024: Page Weight](https://almanac.httparchive.org/en/2024/page-weight). Median total page weight versus median HTML size.
+- AWS, [What is DNS?](https://aws.amazon.com/route53/what-is-dns/) and [Amazon SQS visibility timeout](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html). Recursive and authoritative resolvers, the root and TLD steps and resolver caching, and SQS's at-least-once delivery with messages that reappear when not deleted.
 
 ---
 
