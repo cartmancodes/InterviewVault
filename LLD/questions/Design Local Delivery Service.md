@@ -481,24 +481,54 @@ A user standing exactly at the boundary between two geohash cells may be equidis
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is a geohash, and why must a nearby search also check the eight neighbouring cells?</summary>
+
+A **geohash** encodes a latitude and longitude as a short string by halving the map again and again, so each extra character names a smaller cell. Points that share a long prefix are close together, which turns "nearby" into a cheap prefix or key lookup in an ordinary index or cache. The reverse does not hold: two points a few metres apart on either side of a cell border can share a short prefix or none. A user near the edge of their cell can be closer to a DC in the next cell than to any DC in their own. So query the user's cell plus its **8 neighbours**, which libraries compute directly.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · How does a spatial index such as PostGIS GiST answer "which delivery polygons contain this point?"</summary>
+
+In two passes. The index is an **R-tree** that stores each polygon's bounding box, not the polygon, so it quickly returns the zones whose box contains the point. The database then runs the exact `ST_Contains` test only on those candidates. For example, the user's point may fall inside the boxes of three DC zones but inside the real polygon of only one, because that zone's edge follows a river. `ST_Contains` uses the index automatically once it exists. Without one, every polygon is tested.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is the difference between pessimistic and optimistic locking, and where does <code>UPDATE … WHERE available &gt; 0</code> fit?</summary>
+
+**Pessimistic** locking takes a lock before reading, for example `SELECT ... FOR UPDATE`, and other writers wait until the transaction ends. **Optimistic** locking reads without a lock and checks at write time that nothing changed, often with a version column (`... WHERE id = ? AND version = ?`), so it suits low contention: under heavy contention many writers lose and must retry. The conditional decrement borrows the optimistic shape (the rule lives in the `WHERE` clause and the caller checks rows affected), but no lock spans the earlier read, and it still takes a row lock for the update itself. Unlike a version check, a writer that waits on that lock re-checks `available > 0` against the new value. With 5 units left, two concurrent buyers both succeed, and a buyer fails only when stock has truly run out.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is a cache-aside (lazy-loading) cache, and what does its TTL bound?</summary>
+
+The service checks Redis first. On a **miss** it reads the database (a replica here), writes the result into the cache with a time to live, and returns it. Later readers get the cached copy until it expires. The TTL caps how long a stale value can survive when an invalidation is missed: with a 30 to 60 second TTL, a browse count is at most about a minute old. The costs are extra round trips on every miss and data only as fresh as the last fill, which is why this design pairs the TTL with invalidation on order commits.
+
+</details>
+
 ### 📐 Requirements and Data Model
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What is the core of a GoPuff-style design, and what scale numbers do you work with?</summary>
+<summary><strong>Q5 · Mid</strong> · What is the core of a GoPuff-style design, and what scale numbers do you work with?</summary>
 
 Two patterns meet: **geospatial** (which DCs can reach this user within about an hour) and **inventory** (never sell the same physical unit twice). In scope are availability queries for a location and atomic order placement. Targets are 10,000 DCs, 100,000 SKUs, about 10M orders a day (roughly 115 per second on average, several times that at peak) and about 20,000 availability queries per second, with p99 under 100 ms on reads. Availability results may be seconds stale, but order commits must reflect the truth.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What are the entities, and which one is contended?</summary>
+<summary><strong>Q6 · Mid</strong> · What are the entities, and which one is contended?</summary>
 
 `Item` is the global SKU, `DistributionCenter` has a location, delivery zone polygon and hours, `Inventory` is the quantity of an item at a DC keyed by `(itemId, dcId)`, and `Order` is the purchase. `DistributionCenter` rarely changes and drives the hot read path. `Inventory` rows take the write contention, one decrement per order line. Catalog and inventory are kept as separate data domains because catalog changes over days while inventory changes per second.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Why does <code>POST /orders</code> take a location, and why doesn't the client choose the DC?</summary>
+<summary><strong>Q7 · Mid</strong> · Why does <code>POST /orders</code> take a location, and why doesn't the client choose the DC?</summary>
 
 The server re-validates that the resolved DC still covers the location and has stock at commit time, since the browse results may be stale. The client sees only aggregate `quantity` across eligible DCs, so the server owns DC selection. A failed check returns `409 Conflict`, and the order either succeeds atomically or fails cleanly.
 
@@ -507,44 +537,37 @@ The server re-validates that the resolved DC still covers the location and has s
 ### 🗺️ Geospatial Search
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Why is a plain Haversine radius query wrong for finding nearby DCs?</summary>
+<summary><strong>Q8 · Senior</strong> · Why is a plain Haversine radius query wrong for finding nearby DCs?</summary>
 
 Straight-line distance ignores roads and barriers. A DC across a river with no nearby bridge can be 0.5 miles away yet 15 minutes by road, and traffic changes drive time a lot in dense cities. Calling a travel-time API for all 10K DCs per request would be far too costly and slow. Filter in stages instead: a cheap bounding-box or radius prefilter (served by the spatial index) to shortlist candidate DCs, then `ST_Contains` against their hand-drawn delivery polygons (which encode road reachability), then a travel-time API call on the few survivors for a true ETA. The prefilter must run before the polygon test, because its job is to limit how many polygons get tested.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Compare PostGIS, geohash, H3 and Elasticsearch for the geospatial index.</summary>
+<summary><strong>Q9 · Senior</strong> · Compare PostGIS, geohash, H3 and Elasticsearch for the geospatial index.</summary>
 
-**PostGIS with a GIST index** is the default here since inventory already lives in Postgres, it handles polygon containment in O(log n), and it needs one line of DDL. **Geohash** is cheap and cache-friendly, but you must query the user's cell plus the 8 neighbours, or a user near a cell boundary misses a DC. **H3** hexagons are more uniform, which suits "within N minutes" shapes, and give a natural shard key. **Elasticsearch `geo_shape`** supports polygon containment and can combine with catalog search, at higher operational cost. Start with PostGIS and move only if the geo layer becomes a bottleneck or search is folded in.
-
-</details>
-
-<details>
-<summary><strong>Q6 · Mid</strong> · A user stands exactly on the border between two geohash cells. What goes wrong?</summary>
-
-Two DCs can be equally close but fall in different cells, so querying only the user's own cell misses one entirely. Always query the user's cell plus its **8 neighbours**. Neighbour lookup is O(1) via a library, so it is a standard pattern and not a performance concern. Delivery polygons and H3 reduce this edge-case distortion.
+**PostGIS with a GiST index** is the default here: inventory already lives in Postgres, its R-tree narrows candidates by bounding box before the exact polygon test, and it needs one line of DDL. **Geohash** is cheap and cache-friendly, but you must query the user's cell plus the 8 neighbours, or a user near a cell boundary misses a DC. **H3** hexagons have six neighbours all at the same distance, which suits "within N minutes" shapes, and give a natural shard key. **Elasticsearch `geo_shape`** supports polygon containment and can combine with catalog search, at higher operational cost. Start with PostGIS and move only if the geo layer becomes a bottleneck or search is folded in.
 
 </details>
 
 ### 🔒 Inventory Consistency
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Why keep orders and inventory in the same database instead of Redis for inventory?</summary>
+<summary><strong>Q10 · Senior</strong> · Why keep orders and inventory in the same database instead of Redis for inventory?</summary>
 
 Splitting them creates a distributed transaction: a crash between "write order" and "decrement inventory" leaves them out of sync. Fixing that needs compensating logic and distributed locks, and overlapping items can deadlock. Putting `Inventory` and `Order` in one relational store gives a single ACID transaction that checks stock, decrements and writes the order, committing together or not at all. That is the simplest route to strong consistency without distributed locking.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · Two users buy the last unit at the same moment. Walk through what happens.</summary>
+<summary><strong>Q11 · Senior</strong> · Two users buy the last unit at the same moment. Walk through what happens.</summary>
 
-Use an optimistic conditional decrement: `UPDATE inventory SET available = available - 1 WHERE ... AND available > 0`. Exactly one statement matches, so one user gets `1 row affected` and a `201`, and the other sees `0 rows affected` and gets a `409`. The row lock lasts only for the statement: in Postgres the second `UPDATE` waits for the first to commit, then re-checks `available > 0` against the new value and matches nothing. No lock is held across a separate read and write, and the conflict path is explicit and deterministic. For hot items this is preferable to `SERIALIZABLE` isolation, which produces serialization failures that need retry logic.
+Use a conditional decrement: `UPDATE inventory SET available = available - 1 WHERE ... AND available > 0`. Exactly one statement matches, so one user gets `1 row affected` and a `201`, and the other sees `0 rows affected` and gets a `409`. In Postgres the second `UPDATE` waits on the first one's row lock until that transaction commits, then re-checks `available > 0` against the new value and matches nothing. The row lock lasts until commit, so keep the order transaction short. No lock is held across a separate read and write, and the conflict path is explicit and deterministic. For hot items this is preferable to `SERIALIZABLE` isolation, which produces serialization failures that need retry logic.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · How does the soft reserve and hard commit pattern work, and what does it buy you?</summary>
+<summary><strong>Q12 · Senior</strong> · How does the soft reserve and hard commit pattern work, and what does it buy you?</summary>
 
 At checkout initiation the service soft-reserves by incrementing a `reserved` counter, with a TTL (for example 10 minutes), without touching `available`. The reserve must itself be a conditional update that succeeds only if `available - reserved` still covers the quantity, or reservations could exceed stock. On payment success it hard-commits: decrement `available`, increment `sold`, delete the reservation. On failure, timeout or TTL expiry the reservation is released by a background job. This avoids holding a DB lock during a slow external payment call while still preventing double-sells, and abandoned carts return stock automatically. It extends the basic single-transaction decrement for when a slow payment step sits between checkout and commit, which is otherwise out of scope.
 
@@ -553,39 +576,54 @@ At checkout initiation the service soft-reserves by incrementing a `reserved` co
 ### ⚡ Read Scaling and Sharding
 
 <details>
-<summary><strong>Q10 · Senior</strong> · How do you serve 20K availability queries per second?</summary>
+<summary><strong>Q13 · Senior</strong> · How do you serve 20K availability queries per second?</summary>
 
 Two layers, deliberately on a weaker consistency tier. First, a **Redis cache** keyed by something coarse like `(h3_cell, itemId_batch)` with a 30 to 60 second TTL, which collapses most of the load into a few origin fetches per window. Second, **Postgres read replicas** serve cache misses, where a few seconds of lag is fine. Writes always go to the primary. The browse count commits to nothing, so staleness is acceptable.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · The cache says 5 left but the item is sold out. How do you keep the system honest?</summary>
+<summary><strong>Q14 · Staff</strong> · The cache says 5 left but the item is sold out. How do you keep the system honest?</summary>
 
-Browse and checkout are **two consistency tiers over one inventory number**. A stale browse count only sets expectations. `POST /orders` never reads cache or replicas and uses the primary's conditional write, so an oversold item is rejected with a `409` at write time. To limit staleness, the Orders Service publishes invalidations for affected cache keys on commit, so the cache never serves oversold state longer than the TTL even in the worst case. The UX cost is an occasional "sorry, gone" at checkout.
+Browse and checkout are **two consistency tiers over one inventory number**. A stale browse count only sets expectations. `POST /orders` never reads cache or replicas and uses the primary's conditional write, so an oversold item is rejected with a `409` at write time. To limit staleness, the Orders Service publishes invalidations for affected cache keys on commit, so most stale counts clear at once. The invalidation is not a hard bound: a miss right after it can refill the key from a replica that has not yet replayed the commit, and that stale count then lives for another full TTL. Refilling from the primary just after a write, or deleting the key a second time once replication catches up, closes that gap. The UX cost is an occasional "sorry, gone" at checkout.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · The single Postgres primary becomes the write bottleneck. How do you shard?</summary>
+<summary><strong>Q15 · Staff</strong> · The single Postgres primary becomes the write bottleneck. How do you shard?</summary>
 
 Shard by **geography**, for example by H3 resolution-4 cell or the first three digits of the zip code, giving dozens to hundreds of shards. A user in Los Angeles never orders from a DC in Boston, so there is no cross-shard transaction in the common case. Catalog stays globally replicated since it is small and read-heavy, while inventory and orders follow the shard key. Route order writes by resolving the DC's region first. For the rare order that spans regions near a boundary, reject multi-DC fulfillment (or use two-phase commit), and the better recommendation is to design away from cross-shard orders instead of building 2PC for a fraction of a percent of traffic.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · A user sits between two DCs. How do you pick which one fulfils the order?</summary>
+<summary><strong>Q16 · Staff</strong> · A user sits between two DCs. How do you pick which one fulfils the order?</summary>
 
 Not simply nearest-first. If DC-A is 2 km away but 90 percent full and DC-B is 3 km away at 20 percent full, DC-B may fulfil and dispatch faster. Use a **capacity-weighted score** combining a distance penalty with the current fill ratio, and evaluate item availability at each candidate DC in the same query. This lowers the chance that the nearest DC is sold out at peak. The trade-off is a more complex selection query and a score that needs tuning.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · What are the failure modes and how does the design degrade gracefully?</summary>
+<summary><strong>Q17 · Staff</strong> · What are the failure modes and how does the design degrade gracefully?</summary>
 
 Read paths survive partial failure because they rest on cache and replicas, and the in-memory polygon cache (refreshed about every five minutes) means only the travel-time lookup depends on an external call. If that provider is slow, fall back to polygon-only eligibility. If the cache is cold or down, replicas serve reads at higher latency. Orders are the strict path: they need the primary, and a failed or conflicting decrement returns a clean `409` instead of a partial order because everything is in one transaction. Early on, with no polygons, fall back to a configurable radius and document the shortcoming.
 
 </details>
+
+<details>
+<summary><strong>Q18 · Staff</strong> · How would CQRS with change data capture change the availability read path, and what does it cost?</summary>
+
+The write side stays a Postgres transaction with the conditional decrement. A **CDC** tool such as Debezium reads the database's change log and publishes each inventory change to Kafka, and consumers keep a denormalised `(h3_cell, itemId) -> quantity` view in a fast key-value store. Availability reads hit only that view, so read scaling no longer touches Postgres. The costs: the view lags the primary, so checkout must still use the primary's write; the pipeline is one more system to run and rebuild; and Martin Fowler warns that for most systems CQRS adds risky complexity. Reach for it only once the cache and replicas stop being enough.
+
+</details>
+
+### 📖 Sources
+
+- Wikipedia, [Geohash](https://en.wikipedia.org/wiki/Geohash). How prefixes name nested cells, and why points close together near a cell edge can share no prefix.
+- PostGIS workshop, [Spatial Indexing](https://postgis.net/workshops/postgis-intro/indexing.html). The R-tree over bounding boxes and the two-pass query: index filter first, exact test second.
+- PostgreSQL, [Transaction Isolation](https://www.postgresql.org/docs/current/transaction-iso.html) and [Explicit Locking](https://www.postgresql.org/docs/current/explicit-locking.html). How a concurrent `UPDATE` waits and re-checks its `WHERE` clause, and that row locks are held until the transaction ends.
+- AWS, [Caching strategies for Memcached](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html). Lazy loading, write-through and adding a TTL, with the cost of each.
+- Martin Fowler, [CQRS](https://martinfowler.com/bliki/CQRS.html). Separate models for updates and reads, and why CQRS adds risky complexity for most systems.
 
 ---
 
