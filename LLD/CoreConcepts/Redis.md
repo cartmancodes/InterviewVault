@@ -938,150 +938,234 @@ Master those, and Redis becomes the most reliable performance lever in your stac
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧵 Core Behaviour
+### 🧱 Fundamentals
 
 <details>
-<summary><strong>Q1 · Mid</strong> · Redis is single-threaded. Why is it still so fast?</summary>
+<summary><strong>Q1 · Mid</strong> · What is Redis, and what is its most common job in a system design?</summary>
 
-Data lives in **memory**, so reads and writes run at RAM speed, and command execution on one thread needs no locks, so there is no coordination overhead. Each command, including `INCR`, `LPUSH` and `ZADD`, is atomic by default. Network I/O can use extra threads since Redis 6, but command logic stays single-threaded. The trade-off is that one slow command blocks every client.
+**Redis** is an in-memory server for data structures: strings, hashes, lists, sets, sorted sets, streams and more, each with its own atomic commands. Its most common job is a **cache** in front of a slower database, used cache-aside: the app checks Redis first, and on a miss it reads the database and writes the result back to Redis with a TTL. On this page's numbers a Redis GET takes about 0.5ms, while the database fallback takes about 50ms. The same speed and atomic commands make it a common choice for rate limiters, locks, leaderboards and light queues.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Why is <code>KEYS *</code> dangerous in production, and what do you use instead?</summary>
+<summary><strong>Q2 · Mid</strong> · Redis runs commands on a single thread. Why is it still so fast?</summary>
 
-`KEYS` is O(N) over the whole keyspace and blocks the single thread, so on a 10M-key database it can freeze every client for seconds. Use **`SCAN`** (and `SSCAN`, `HSCAN`, `ZSCAN`), which iterate with a cursor in small steps. The same applies to `SMEMBERS` and `HGETALL` on huge collections and `LRANGE key 0 -1` on a giant list.
+Data lives in **memory**, so reads and writes run at RAM speed, and command execution on one thread needs no locks, so there is no coordination overhead. Each command, including `INCR`, `LPUSH` and `ZADD`, is atomic by default. Since Redis 6, optional I/O threads can handle socket reads and writes, but command logic stays on the main thread. The trade-off is that one slow command blocks every client.
 
 </details>
 
 <details>
 <summary><strong>Q3 · Mid</strong> · Which Redis structure would you use for a leaderboard, and which for counting unique visitors?</summary>
 
-Use a **sorted set** for the leaderboard: `ZADD` to update scores, `ZREVRANGE` for the top 10 and `ZRANK` for a user's rank, all O(log N). For unique visitors at huge scale use **HyperLogLog**, which estimates cardinality in about 12KB. The trade-off is that HyperLogLog gives an approximate count and cannot list who visited. A set gives exact membership but memory grows with the number of members.
+Use a **sorted set** for the leaderboard: `ZADD` to update scores, `ZREVRANGE` for the top 10 and `ZRANK` for a user's rank, all O(log N). For unique visitors at huge scale use **HyperLogLog**, which estimates cardinality in at most 12KB with a standard error of 0.81%. The trade-off is that HyperLogLog gives an approximate count and cannot list who visited. A set gives exact membership, but its memory grows with the number of members.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Mid</strong> · When should you not use Redis as your main store?</summary>
+<summary><strong>Q4 · Mid</strong> · You set a TTL on a key. How does Redis actually remove it when it expires?</summary>
+
+In two ways. **Passively**: when a client touches a key whose time has passed, Redis deletes it and answers as if it never existed. **Actively**: a background cycle repeatedly samples a few keys that have a TTL and deletes the expired ones, so keys nobody reads still get cleaned up. An expired key can therefore sit in memory for a while, but no client ever reads it. For example, `EXPIRE session:abc123 1800` makes the session disappear 30 minutes later with no cleanup job of your own.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What is the difference between RDB and AOF, and what can you lose on a crash with each?</summary>
+
+**RDB** takes periodic point-in-time snapshots: compact and quick to restart, but a crash loses everything since the last snapshot. **AOF** appends every write to a log: with `appendfsync everysec` (the default fsync policy) you lose up to about 1 second, and with `always` almost nothing, but writes are slower. AOF files are larger and replay on startup is slower. AOF is off until you set `appendonly yes`. Once on, hybrid persistence (Redis 4.0+) starts the AOF with an RDB snapshot, giving a fast restart and a durable tail.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · What is pipelining, and why does it speed up Redis calls so much?</summary>
+
+Normally each command costs a full network **round trip**: send, wait, read the reply. **Pipelining** sends many commands without waiting and reads all the replies at the end, so you pay the round trip once. It also cuts the `read()` and `write()` system calls on the server, which raises throughput. On this page's numbers, 10 sequential GETs take about 5ms and 10 pipelined GETs about 0.6ms. Pipelining is not atomic: other clients' commands can run between yours, so use `MULTI` or a Lua script when that matters.
+
+</details>
+
+### 🧵 Core Behaviour
+
+<details>
+<summary><strong>Q7 · Mid</strong> · Why is <code>KEYS *</code> dangerous in production, and what do you use instead?</summary>
+
+`KEYS` is O(N) over the whole keyspace and blocks the single thread, so on a 10M-key database it can freeze every client for seconds. Use **`SCAN`** (and `SSCAN`, `HSCAN`, `ZSCAN`), which iterate with a cursor in small steps. The same applies to `SMEMBERS` and `HGETALL` on huge collections and `LRANGE key 0 -1` on a giant list.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Mid</strong> · When should you not use Redis as your main store?</summary>
 
 Avoid it for **multi-MB values** (a single 50MB `SET` blocks everyone for tens of milliseconds), for data where **no loss is tolerable** (even AOF `everysec` can lose about 1 second of writes), for **complex queries** (no joins or SQL), and when the **working set exceeds RAM**, since memory costs far more per GB than SSD. In those cases use Postgres or a transactional log, with Redis as a cache in front.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Redis p99 latency suddenly spikes. How do you investigate?</summary>
+<summary><strong>Q9 · Senior</strong> · Redis p99 latency suddenly spikes. How do you investigate?</summary>
 
 Remember that every command competes for one thread, so look for something blocking it. Check `SLOWLOG GET` first, since the culprit is usually a `KEYS`, `HGETALL` or another O(N) command. Then look for oversized keys with `redis-cli --bigkeys`, a long-running Lua script, a `BGSAVE` fork on a write-heavy instance, and connection pool sizing (too few queue at the client, too many burn CPU). Fixing it means replacing O(N) commands with cursors, splitting big keys and rightsizing pools.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Staff</strong> · One Redis instance tops out around 100K-200K ops/sec. How do you scale beyond that?</summary>
+<summary><strong>Q10 · Staff</strong> · One Redis instance tops out around 100K-200K ops/sec. How do you scale beyond that?</summary>
 
-Throughput is bound by one core, so adding cores does not help. Scale **out**: add replicas for read-heavy traffic (accepting stale reads), or use **Redis Cluster** to shard writes across primaries. Also reduce load per request with pipelining (10 sequential GETs cost about 5ms versus about 0.6ms pipelined) and with an in-process L1 cache. Each step has a cost: replicas add lag, and Cluster restricts multi-key operations to one slot.
+Commands run on one core, so extra cores help only through I/O threads, which offload socket reads and writes on Redis 6+. Beyond that, scale **out**: add replicas for read-heavy traffic (accepting stale reads), or use **Redis Cluster** to shard writes across primaries. Also cut the load per request with pipelining and an in-process L1 cache. Each step has a cost: replicas add lag, and Cluster restricts multi-key operations to one slot.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · Redis or Memcached for a cache? What decides it?</summary>
+
+**Memcached** is a simple multithreaded cache of string values, so one large node can use many cores, and you scale it by adding and removing nodes. **Redis** adds data structures, snapshots and AOF, replication, pub/sub, Lua scripting and cluster sharding. Pick Memcached for a plain object cache where scaling up across cores matters most. Pick Redis when you need richer types, atomic multi-step logic or data that survives a restart, which is why it is the usual default in designs that also need counters, locks or leaderboards.
 
 </details>
 
 ### 💾 Durability and Availability
 
 <details>
-<summary><strong>Q7 · Mid</strong> · What is the difference between RDB and AOF, and what can you lose on a crash with each?</summary>
-
-**RDB** takes periodic point-in-time snapshots: compact and quick to restart, but a crash loses everything since the last snapshot. **AOF** appends every write to a log: with `appendfsync everysec` (the default) you lose up to about 1 second, with `always` almost nothing but slower writes. AOF files are larger and replay on startup is slower. Hybrid persistence (Redis 4.0+) starts the AOF with an RDB snapshot, giving fast restart and a durable tail.
-
-</details>
-
-<details>
-<summary><strong>Q8 · Senior</strong> · How would you configure persistence for a session store versus a pure cache?</summary>
+<summary><strong>Q12 · Senior</strong> · How would you configure persistence for a session store versus a pure cache?</summary>
 
 For a **session store**, use AOF `everysec` plus periodic RDB for backups, a common production setup, accepting up to about 1 second of loss. For a **pure cache**, you can disable both, since data can be rebuilt from the source. Watch the cost of RDB: `BGSAVE` forks, and on a write-heavy 100GB instance copy-on-write can briefly push memory to 150-200GB, so provision RAM for that or snapshot from a replica.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · A Redis primary fails and Sentinel promotes a replica. What data can you lose, and how do you reduce it?</summary>
+<summary><strong>Q13 · Senior</strong> · A Redis primary fails and Sentinel promotes a replica. What data can you lose, and how do you reduce it?</summary>
 
-Replication is **asynchronous**, so writes the primary acknowledged but had not yet sent to the replica are lost on promotion. Sentinel detects failure through a quorum and clients ask it who the primary is. You can use `WAIT` to make the primary wait for N replica acknowledgements, but it is best-effort, not synchronous replication. If you cannot tolerate that loss, Redis should not be the system of record.
+Replication is **asynchronous**, so writes the primary acknowledged but had not yet sent to the replica are lost on promotion. Sentinel detects failure through a quorum and clients ask it who the primary is. `WAIT` makes the primary wait for N replica acknowledgements, which makes it more likely, but not certain, that the promoted replica has the write. If you cannot tolerate that loss, Redis should not be the system of record.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · How does Redis Cluster route keys, and what are the traps with multi-key operations?</summary>
+<summary><strong>Q14 · Staff</strong> · How does Redis Cluster route keys, and what are the traps with multi-key operations?</summary>
 
-Cluster maps each key to one of 16,384 slots with `CRC16(key) mod 16384`, and each primary owns a range, so clients route directly. Multi-key commands and Lua scripts only work if all keys share a slot. **Hash tags** such as `{user:123}:cart` force colocation by hashing only the part in braces. Over-tagging defeats sharding, because everything lands on one node and becomes a hot spot. During resharding, clients may see `ASK` redirects, which cluster-aware clients handle.
+Cluster maps each key to one of 16,384 slots with `CRC16(key) mod 16384`, and each primary owns a range. Clients cache the slot map and route directly. A node that does not own the slot replies **MOVED** with the new owner, and the client updates its map. During a slot migration it may reply **ASK**, a one-time redirect that does not change the map. Multi-key commands and Lua scripts only work if all keys share a slot. **Hash tags** such as `{user:123}:cart` force that by hashing only the part in braces, but over-tagging puts everything on one node and makes it a hot spot.
 
 </details>
 
 ### ⚛️ Atomicity and Memory
 
 <details>
-<summary><strong>Q11 · Senior</strong> · Compare MULTI/EXEC, WATCH and Lua for an atomic read-modify-write. Which do you pick?</summary>
+<summary><strong>Q15 · Senior</strong> · Compare MULTI/EXEC, WATCH and Lua for an atomic read-modify-write. Which do you pick?</summary>
 
 `MULTI/EXEC` runs queued commands without interleaving but has **no rollback** on logical errors, and you cannot branch on a value you read inside it. `WATCH` adds optimistic locking: `EXEC` aborts if a watched key changed, so you retry, which is fine under low contention and wasteful under high contention. A **Lua script** runs the whole read-and-write as one indivisible operation in one round trip with no retries. Prefer Lua, with the caveat that a slow script blocks the entire server.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Senior</strong> · How do you build a safe distributed lock on Redis?</summary>
+<summary><strong>Q16 · Senior</strong> · How do you build a safe distributed lock on Redis?</summary>
 
-Acquire with `SET lock:resource <random_token> NX PX 30000`, so only one client wins and the lock expires on its own. Release with a Lua script that deletes the key **only if the stored token matches**, because a plain `DEL` could remove a lock that someone else acquired after yours expired. Limits: if the work outlasts the TTL the lock is lost, and since replication is async, a failover can promote a replica that never saw the lock. For strict correctness, add fencing or use a stronger coordinator.
+Acquire with `SET lock:resource <random_token> NX PX 30000`, so only one client wins and the lock expires on its own. Release with a Lua script that deletes the key **only if the stored token matches**, because a plain `DEL` could remove a lock that someone else acquired after yours expired. Limits: a process pause, such as a long GC, can outlast the TTL while the holder still thinks it owns the lock, and with async replication a failover can promote a replica that never saw the lock. For correctness, the protected storage should check a **fencing token**, a number that rises with every grant, and reject writes carrying an older one.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · Design a rate limiter on Redis. How do you keep it correct under concurrency?</summary>
+<summary><strong>Q17 · Staff</strong> · Design a rate limiter on Redis. How do you keep it correct under concurrency?</summary>
 
 Use a **token bucket** stored in a hash holding the token count and last-update time, updated by a **Lua script** so the read, refill, decrement and write happen atomically and concurrent requests cannot oversell tokens. One call per request is a single round trip. Key per user or API key so load spreads across cluster slots. Trade-offs: a very hot key concentrates load on one node, and you must decide whether to fail open or closed if Redis is down.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Mid</strong> · When Redis hits <code>maxmemory</code>, what happens, and which eviction policy would you choose for a cache?</summary>
+<summary><strong>Q18 · Mid</strong> · When Redis hits <code>maxmemory</code>, what happens, and which eviction policy would you choose for a cache?</summary>
 
 Redis must evict or refuse writes, depending on `maxmemory-policy`. For a general cache use **`allkeys-lru`**, or **`allkeys-lfu`** when access is skewed with a long tail. Use `volatile-lru` for mixed data where only some keys have TTLs, and `noeviction` for critical data, which rejects writes with an OOM error. LRU is approximate: Redis samples 5 keys by default and evicts the worst, and more samples gives better accuracy at more CPU.
+
+</details>
+
+<details>
+<summary><strong>Q19 · Staff</strong> · One key, such as a flash-sale counter or a celebrity's profile, gets a huge share of traffic in Redis Cluster. What do you do?</summary>
+
+A key lives in exactly one slot, so one primary takes all of that traffic, and adding nodes does not help. For reads, cache the value in-process for a short TTL, or read it from that shard's replicas and accept slight staleness. For a counter, split it into several keys with different names, so they hash to different slots, then increment a random one and sum them on read. Each fix trades freshness or read cost for spreading the load.
 
 </details>
 
 ### 🌊 Caching and Messaging Patterns
 
 <details>
-<summary><strong>Q15 · Senior</strong> · A hot key expires and 1,000 requests miss at once. How do you protect the database?</summary>
+<summary><strong>Q20 · Senior</strong> · A hot key expires and 1,000 requests miss at once. How do you protect the database?</summary>
 
 That is a **thundering herd**. Use **stale-while-revalidate**: store `fresh_until` and `stale_until` with the value, serve stale data instantly after the fresh window, and refresh in the background. Add a **single-flight** lock (`SET ... NX PX`) so only one request does the refresh while the rest get stale data. Without that lock, 1,000 stale reads would trigger 1,000 refreshes. The cost is bounded staleness.
 
 </details>
 
 <details>
-<summary><strong>Q16 · Staff</strong> · How do you choose the fresh and stale windows for SWR, and what happens if the database goes down?</summary>
+<summary><strong>Q21 · Staff</strong> · How do you choose the fresh and stale windows for SWR, and what happens if the database goes down?</summary>
 
 The oldest data a user can see is roughly `stale_until` minus the time the entry was written (a key nobody reads during the stale window is served at full age on the next read), so set it to what the product tolerates. For example, 60s fresh and 30 minutes stale. If the database is down, readers keep getting stale data until `stale_until`, and a circuit breaker can extend that window instead of surfacing errors. Past `stale_until` the entry is dead and the next read must load synchronously. Add probabilistic early refresh to avoid bunching refreshes at the deadline, and cache not-found results with a shorter TTL.
 
 </details>
 
 <details>
-<summary><strong>Q17 · Senior</strong> · Why is deleting a cache key after a DB write not race-safe, and what is the fix?</summary>
+<summary><strong>Q22 · Senior</strong> · Why is deleting a cache key after a DB write not race-safe, and what is the fix?</summary>
 
 Reader A misses the cache, reads the old value from the DB, and is slow. Writer B updates the DB and deletes the key. Then A writes its old value into the cache, so the cache is stale until the TTL. The fix is **versioned keys**: keep `product:123:ver` and read `product:123:v{ver}`, and on a write do `INCR` on the version. Readers then miss cleanly on the new key, and a late write lands on the orphaned old key, which TTL or eviction cleans up. It costs one extra read per lookup.
 
 </details>
 
 <details>
-<summary><strong>Q18 · Staff</strong> · Compare cache invalidation strategies and say which you default to.</summary>
+<summary><strong>Q23 · Staff</strong> · Compare cache invalidation strategies and say which you default to.</summary>
 
 **TTL only** is trivial and fine when staleness is tolerable. **Delete on write** is cheap but racy: a slow reader that loaded the old value before the write can put it back into the cache after the delete. **Version increment** is race-free and cheap, so it is a good default for programmatic invalidation. **CAS via Lua** helps when concurrent writers compete to fill the cache. **CDC-based invalidation** covers many systems off one source of truth, at the highest complexity. Pick the simplest one whose failure mode your data can tolerate.
 
 </details>
 
 <details>
-<summary><strong>Q19 · Senior</strong> · Pub/Sub or Streams for a job queue? What do you lose with Pub/Sub?</summary>
+<summary><strong>Q24 · Senior</strong> · Pub/Sub or Streams for a job queue? What do you lose with Pub/Sub?</summary>
 
 Use **Streams** when you need acks and replay, and remember they are only as durable as AOF and replication. If loss is unacceptable, use Kafka or a database. Pub/Sub is fire-and-forget: a subscriber that is disconnected misses the message forever, and there is no ack, replay or consumer group. A slow subscriber is disconnected when its output buffer overflows. Streams add persistence, consumer groups, `XACK` for at-least-once delivery and replay. Pub/Sub still fits cache invalidation and presence, and a good pattern is Pub/Sub as the "wake up" with the real work in a durable store.
 
 </details>
 
 <details>
-<summary><strong>Q20 · Staff</strong> · You use Pub/Sub for fan-out in Redis Cluster and adding nodes does not help. Why, and what do you do?</summary>
+<summary><strong>Q25 · Staff</strong> · You use Pub/Sub for fan-out in Redis Cluster and adding nodes does not help. Why, and what do you do?</summary>
 
 Classic `PUBLISH` is broadcast to **every node** in the cluster, so more nodes does not add throughput and every publish costs cluster-wide. On Redis 7+, switch to **sharded Pub/Sub** (`SPUBLISH`/`SSUBSCRIBE`), which routes by slot like a normal key. Otherwise use a separate Redis instance for messaging or move durable fan-out to Streams. Remember that subscribers hold a dedicated connection that cannot run normal commands.
 
 </details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is a common Redis misconception, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "Redis is single-threaded, so it never uses more than one CPU core."</summary>
+
+Commands run on one main thread, but Redis is not one thread overall. Side threads handle `UNLINK`, lazy freeing and slow I/O such as AOF fsync, a forked child writes RDB snapshots, and since Redis 6 optional I/O threads can read and write client sockets. To run more commands in parallel, you still run more instances or shard.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "If one command inside <code>MULTI</code>/<code>EXEC</code> fails, Redis rolls back the transaction."</summary>
+
+Redis has **no rollback**. A command that fails while it runs, such as `INCR` on a string, returns an error and the other queued commands still execute. Only an error caught while queuing, such as a syntax error, makes `EXEC` refuse the whole transaction. Use `WATCH` or a Lua script when a failure must stop the rest.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "When memory fills up, Redis evicts the least recently used keys."</summary>
+
+Only if you configure it. On 64-bit systems `maxmemory` defaults to 0, meaning no limit, and the default `maxmemory-policy` is `noeviction`, which returns errors on writes once the limit is hit. A cache needs both a `maxmemory` value and a policy such as `allkeys-lru`. Even then, LRU is approximated by sampling a few keys, not tracked exactly.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "<code>WAIT</code> makes Redis replication synchronous, so a failover cannot lose an acknowledged write."</summary>
+
+The Redis docs say `WAIT` does not make Redis strongly consistent. It only blocks until N replicas confirm the write. A failover then makes a best effort to promote a replica that has it, which makes loss less likely but does not rule it out.
+
+</details>
+
+<details>
+<summary><strong>M5</strong> · "Redis persists every write with AOF out of the box."</summary>
+
+AOF is off by default (`appendonly no`). Out of the box Redis only takes RDB snapshots, by default after an hour with at least one change, after 5 minutes with at least 100 changes, or after 60 seconds with at least 10,000 changes. A crash can lose everything since the last snapshot until you turn AOF on.
+
+</details>
+
+### 📖 Sources
+
+- Redis documentation: [Key eviction](https://redis.io/docs/latest/develop/reference/eviction/), [Transactions](https://redis.io/docs/latest/develop/using-commands/transactions/), [WAIT](https://redis.io/docs/latest/commands/wait/) and [Persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/). Eviction policies and approximated LRU, no rollback in transactions, why `WAIT` is not strong consistency, and RDB versus AOF fsync policies.
+- Redis documentation: [Pipelining](https://redis.io/docs/latest/develop/using-commands/pipelining/), [EXPIRE](https://redis.io/docs/latest/commands/expire/), [HyperLogLog](https://redis.io/docs/latest/develop/data-types/probabilistic/hyperloglogs/) and [Cluster specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/). Round trips and syscalls saved by pipelining, passive and active expiry, the 12KB and 0.81% figures, and hash slots, hash tags and MOVED and ASK redirects.
+- Redis, [redis.conf](https://github.com/redis/redis/blob/unstable/redis.conf). The defaults: `maxmemory-policy noeviction`, `appendonly no`, the RDB save points, `appendfsync everysec`, and the side threads and optional I/O threads.
+- Martin Kleppmann, [How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html). Why a lock with a TTL fails under process pauses, and fencing tokens.
+- AWS, [Redis OSS vs. Memcached](https://aws.amazon.com/elasticache/redis-vs-memcached/). Memcached's multithreaded design against Redis's data structures, snapshots, replication and pub/sub.
