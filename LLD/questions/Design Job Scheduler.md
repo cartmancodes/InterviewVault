@@ -522,24 +522,58 @@ Job metadata (schedule, status, last_run_at, next_run_at) belongs in the schedul
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: The Building Blocks
+
+<details>
+<summary><strong>Q1 · Mid</strong> · How does a scheduler find the jobs due in the next few seconds without evaluating every cron expression on every tick?</summary>
+
+It computes each job's next firing time once and stores it as `nextRunAt` in UTC, when the job is saved and again after every firing. A **B-tree index** on that column keeps rows sorted by time, so "due within the next 30 seconds" becomes a range scan that reads only the matching rows. For example, the API's `0 9 * * *` in `America/Los_Angeles` is stored as `nextRunAt = 2026-04-21T16:00:00Z`, which is 9:00 Pacific daylight time. The cost of a tick then grows with the jobs due soon, not with the total number of jobs.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Explain at-most-once, at-least-once and exactly-once in terms of when a worker acknowledges its message.</summary>
+
+- **At-most-once**: acknowledge first, then do the work. A crash in between loses the job.
+- **At-least-once**: do the work, then acknowledge. A crash in between makes the job run again.
+- **Exactly-once** would need the work and the acknowledgement to happen as one atomic step. A database and a queue cannot share one transaction without two-phase commit, so systems build it from at-least-once plus idempotent handlers.
+
+A scheduler picks at-least-once, because a lost job is a correctness bug and a duplicate can be made harmless.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is an idempotency key, and why is <code>hash(jobId, scheduledFor)</code> a good one for runs?</summary>
+
+An **idempotency key** is an ID that travels with a request so the receiver can tell a repeat from new work. The handler stores the key with its side effect in the same transaction, for example a row with a unique constraint on `idempotencyKey` that also records the `charge_id`. A repeat finds the row and returns the earlier result instead of charging twice. `hash(jobId, scheduledFor)` is the same for every retry and redelivery of one firing, but different for the next firing, so tomorrow's run is never mistaken for a duplicate. Adding `attempt` to the hash would make each retry look like new work.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is a lease, and why does the dispatcher's leader election use one?</summary>
+
+A **lease** is a lock with an expiry that the holder must keep renewing. The active dispatcher holds a lease, typically 5 to 10 seconds, in a coordination service such as ZooKeeper or etcd. If it dies, it stops renewing and a standby takes over once the lease runs out. A lock without expiry would let a crashed leader block dispatch forever. The costs are a gap of up to one lease period with no dispatching, and the risk that a paused leader wakes up after its lease has passed and still acts, which fencing tokens address.
+
+</details>
+
 ### 📐 Requirements and Data Model
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What requirements and numbers do you pin down for a job scheduler?</summary>
+<summary><strong>Q5 · Mid</strong> · What requirements and numbers do you pin down for a job scheduler?</summary>
 
 Functional scope is one-shot, recurring (cron or interval) and immediate jobs, plus status and paginated run history. DAGs, cancelling in-flight jobs and rich notifications are out of scope. The non-functionals are **timeliness** (start within about two seconds of `T`), **at-least-once** execution (losing a job is worse than running it twice), idempotency support, bursty fan-in at round-minute boundaries, and roughly 10K dispatches per second sustained with spikes an order of magnitude higher. Durability beats raw latency: a lost schedule is a correctness bug, a slightly late fire is only an SLO miss.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · What are the core entities, and why is a Run its own row instead of a status on the Job?</summary>
+<summary><strong>Q6 · Mid</strong> · What are the core entities, and why is a Run its own row instead of a status on the Job?</summary>
 
 The entities are **Job** (definition, `schedule`, `nextRunAt`, `timezone`, `maxRetries`, `missedJobPolicy`), **Run** (one row per attempt) and **Worker** (ephemeral, with a heartbeat). A Run holds `scheduledFor`, `status`, `attempt`, `idempotencyKey` and `outputRef`. Making runs first-class rows gives durable history, retry counts and idempotency that do not depend on queue state. It also lets a recurring job keep one Job row while accumulating many Run rows.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Why does <code>POST /jobs</code> do so little work, and what is the <code>idempotencyKey</code> on it for?</summary>
+<summary><strong>Q7 · Mid</strong> · Why does <code>POST /jobs</code> do so little work, and what is the <code>idempotencyKey</code> on it for?</summary>
 
 It only parses the schedule, computes `nextRunAt` and writes one row, so creation stays cheap and the hard work happens later off the hot path in the dispatcher. The `idempotencyKey` on create deduplicates the creation call itself, for example when a client retries. That is a different concern from the per-run key `hash(jobId, scheduledFor)`, which protects downstream handlers from duplicate executions.
 
@@ -548,58 +582,72 @@ It only parses the schedule, computes `nextRunAt` and writes one row, so creatio
 ### ⏱️ Dispatch and Leadership
 
 <details>
-<summary><strong>Q4 · Senior</strong> · A naive <code>SELECT ... WHERE next_run_at &lt;= now()</code> poll stops working. How do you evolve the dispatch loop?</summary>
+<summary><strong>Q8 · Senior</strong> · A naive <code>SELECT ... WHERE next_run_at &lt;= now()</code> poll stops working. How do you evolve the dispatch loop?</summary>
 
-The naive scan costs O(total jobs), and `next_run_at` is constantly rewritten, which hurts the index. Step one is a B-tree index plus a bounded **lookahead window** (for example 30 seconds), batching with `FOR UPDATE SKIP LOCKED` so several dispatchers in a shard can cooperate. Next, **time-bucketed tables** partitioned by minute so each tick touches only a small recent partition, and old partitions are dropped by DDL. At the top tier, pre-load the next few minutes into an in-process **min-heap** keyed on `nextRunAt`, touching the DB only on bucket load and run write. The trade-off is that the heap must be rebuilt on restart, so bucket loading on failover has to be fast.
-
-</details>
-
-<details>
-<summary><strong>Q5 · Senior</strong> · Why does the dispatcher need a leader, and what goes wrong with a plain Redis <code>SETNX</code> lock?</summary>
-
-Several dispatchers reading the same due window would double-fire jobs, so each shard has one lease holder. With plain `SETNX`, a leader can pause (GC), its lease expires, a second node takes over, and then the first resumes still believing it is leader, so two dispatchers fire the same jobs. The fix is **fencing tokens**: each acquisition returns a monotonically increasing token, every enqueue carries it, and the queue rejects stale tokens. etcd and ZooKeeper give you this natively through revision numbers or zxid. Redis needs extra token generation.
+The naive scan costs O(total jobs), and `next_run_at` is constantly rewritten, which hurts the index. Step one is a B-tree index plus a bounded **lookahead window** (for example 30 seconds), batching with `FOR UPDATE SKIP LOCKED` so several dispatchers in a shard can cooperate: each skips rows another has already locked instead of waiting. Next, **time-bucketed tables** partitioned by minute so each tick touches only a small recent partition, and old partitions are dropped by DDL. At the top tier, pre-load the next few minutes into an in-process **min-heap** keyed on `nextRunAt`, touching the DB only on bucket load and run write. The trade-off is that the heap must be rebuilt on restart, so bucket loading on failover has to be fast.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · How do you scale the dispatcher beyond one leader, and what happens during failover?</summary>
+<summary><strong>Q9 · Senior</strong> · Why does the dispatcher need a leader, and what goes wrong with a plain Redis <code>SETNX</code> lock?</summary>
+
+Several dispatchers reading the same due window would double-fire jobs, so each shard has one lease holder. With plain `SETNX`, a leader can pause (GC), its lease expires, a second node takes over, and then the first resumes still believing it is leader, so two dispatchers fire the same jobs. The fix is **fencing tokens**: each acquisition returns a monotonically increasing token, every write carries it, and the receiver rejects a token lower than one it has already seen. ZooKeeper's zxid or znode version can serve as the token. The follow-up: the check must happen where the write lands, and queues such as SQS or Kafka do not check tokens. So fence the record of the dispatch, for example with a conditional write on the run row or a unique key on `(jobId, scheduledFor)` so a second insert for the same firing fails.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · How do you scale the dispatcher beyond one leader, and what happens during failover?</summary>
 
 Partition jobs by `hash(jobId) % N` and give each shard its own lease, so leadership for different shards can sit on different hosts (six shards can run on three hosts with two leases each). This scales roughly linearly until the coordination service becomes the bottleneck, which is usually well past a hundred shards. On leader loss, jobs in that shard fire late by at most about one lease TTL (typically 5 to 10 seconds). Keep standbys pre-connected so lease acquisition is the only step, and watch a per-shard **dispatch lag** metric (actual minus scheduled fire time).
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · Why does clock skew matter, and what do you do about it?</summary>
+<summary><strong>Q11 · Staff</strong> · Why does clock skew matter, and what do you do about it?</summary>
 
 A dispatcher whose clock is five seconds slow fires its whole shard five seconds late, and one that is five seconds fast fires jobs before their intended time, which some handlers treat as a correctness violation. All dispatchers run NTP or chrony with strict drift bounds, and you monitor per-host skew. A threshold of about plus or minus 500ms is a reasonable starting alert at scale. Skew also undermines time-based leases, since each host judges lease expiry by its own clock. That is one more reason fencing tokens, not timing alone, must stop two dispatchers firing the same jobs.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · Tens of thousands of jobs are due at exactly <code>HH:00:00</code>. How do you keep that spike from blowing the timeliness SLO?</summary>
+
+Work ahead of the spike. Load the due rows into the in-memory heap minutes early, so firing is a heap pop rather than a burst of DB reads. Write run rows and publish in batches. Scale workers ahead of known schedules rather than after queue depth climbs. Also change the demand where you can: many jobs only need "hourly", not "at :00". AWS spreads its own periodic work by adding jitter to scheduled timers, using a fixed offset per host so a job always fires at the same point. Offer that as an option, and keep exact-second firing for jobs that truly need it.
 
 </details>
 
 ### 🔁 Delivery Guarantees and Retries
 
 <details>
-<summary><strong>Q8 · Senior</strong> · Can you offer exactly-once execution? What do you promise instead?</summary>
+<summary><strong>Q13 · Senior</strong> · Can you offer exactly-once execution? What do you promise instead?</summary>
 
-Not as a primitive: it would need a distributed transaction across the job DB and the queue. The honest answer is **at-least-once plus an idempotency key, composed into effective exactly-once at the handler**. The layers are: queue redelivery on crash, a worker CAS claim (`DISPATCHED` to `RUNNING`) so only one worker runs a given run at a time, handler-side dedup using the key as a unique side-effect row, and a transactional outbox where the handler must record completion and a side effect together. Duplicate deliveries then see the claim taken and drop.
+Not as a primitive: it would need a distributed transaction across the job DB and the queue. The honest answer is **at-least-once plus an idempotency key, composed into effective exactly-once at the handler**. The layers are: queue redelivery on crash, a worker CAS claim (`DISPATCHED` to `RUNNING`) so only one worker runs a given run at a time, handler-side dedup using the key as a unique side-effect row, and a transactional outbox where the handler must record completion and a side effect together. Duplicate deliveries then see a live claim and drop. The claim needs an expiry, or a dead claimant strands the run.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · The dispatcher crashes between writing the run and publishing to the queue. How do you avoid losing or duplicating the job?</summary>
+<summary><strong>Q14 · Staff</strong> · The dispatcher crashes between writing the run and publishing to the queue. How do you avoid losing or duplicating the job?</summary>
 
 There is no atomic operation across the DB write and the queue publish. Use the **transactional outbox**: write the run row and an outbox message in one DB transaction, and have a relay publish to the queue and delete the outbox row on acknowledgement. The DB is the source of truth and the queue only a delivery mechanism, so a crash leaves a durable outbox row that gets published after recovery. The cost is possible duplicate publishes, which the idempotency key and the worker CAS claim absorb.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Mid</strong> · Design the retry policy. What retries, how long to wait, and where do failures end up?</summary>
+<summary><strong>Q15 · Staff</strong> · A worker wins the CAS from <code>DISPATCHED</code> to <code>RUNNING</code>, then crashes. The queue redelivers the message. What happens?</summary>
+
+With a bare status CAS, the run is lost. The second worker sees `RUNNING`, assumes someone else owns it and drops the message, while the real owner is dead. That breaks at-least-once. Make the claim a **lease**: the CAS also writes `workerId`, `attempt` and a `claimExpiresAt` longer than the job's timeout. Another worker may take over only when the claim has expired, bumping `attempt` in the same atomic update. Long jobs renew the claim as a heartbeat, and the final status write is conditional on the current `attempt`, so a slow first worker cannot overwrite its replacement's result.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Mid</strong> · Design the retry policy. What retries, how long to wait, and where do failures end up?</summary>
 
 Classify failures: `RETRY_TRANSIENT` (network, 5xx) retries with backoff, `RETRY_RATE_LIMITED` (429) retries with a longer backoff that respects `Retry-After`, and `FAIL_PERMANENT` (bad payload, auth error) goes straight to dead-letter. Use `delay = min(base * 2^attempt, cap) + random(0, jitter)`. Jitter is essential so a fleet that failed together does not retry together. After `maxRetries` the run goes to a DLQ with its error trail, while a recurring job stays scheduled. Keep DLQ drain human-triggered, since an automatic drain can re-amplify the original outage.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · A single job crashes the worker process every time it runs. How do you stop it taking down the fleet?</summary>
+<summary><strong>Q17 · Staff</strong> · A single job crashes the worker process every time it runs. How do you stop it taking down the fleet?</summary>
 
 That is a **poison job**: the queue keeps redelivering it and each delivery kills another worker. Count delivery attempts on the broker side and force it to the DLQ after `N` attempts even if the worker never classified the failure. This protection is independent of the application-level `maxRetries` and is a safety net against unhandled panics. Alert on DLQ growth so a human triages it.
 
@@ -608,25 +656,40 @@ That is a **poison job**: the queue keeps redelivering it and each delivery kill
 ### 🕰️ Time, Recovery and Scale
 
 <details>
-<summary><strong>Q12 · Senior</strong> · How do you handle time zones and DST for a job like "every day at 2:00 AM"?</summary>
+<summary><strong>Q18 · Senior</strong> · How do you handle time zones and DST for a job like "every day at 2:00 AM"?</summary>
 
 On spring-forward, 2:00 AM does not exist so the job could be skipped. On fall-back, 2:00 AM occurs twice so it could fire twice. Store `nextRunAt` in UTC alongside the cron expression and time zone, and recompute it after each dispatch with a time-zone-aware library backed by IANA data. Define an explicit policy: for a missing time, advance to the next valid occurrence, and for an ambiguous time, take the first occurrence or skip to the next cycle. Keep tz data fresh, because governments change DST rules at short notice.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Mid</strong> · The scheduler was down for two hours and ten jobs were missed. What happens on recovery?</summary>
+<summary><strong>Q19 · Mid</strong> · The scheduler was down for two hours and ten jobs were missed. What happens on recovery?</summary>
 
 It depends on a per-job `missedJobPolicy`. `SKIP` discards missed firings, which suits cache refreshes. `BACKFILL_ALL` enqueues one run per missed firing, for audit or billing events. `BACKFILL_ONCE` runs only the most recent missed firing, for daily reports. On recovery the dispatcher scans for `nextRunAt` in the past and applies the policy. Cap backfill depth (for example 100 runs), so a job paused for a month does not flood the workers when resumed.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · Why keep job output out of the Runs table, and how does the design change from thousands to 100M+ jobs a day?</summary>
+<summary><strong>Q20 · Senior</strong> · Why keep job output out of the Runs table?</summary>
 
-Output can be gigabytes per run and is read rarely, while metadata is hit on every dispatcher tick. Mixing them bloats the table and slows the indexed dispatcher queries. So output streams to object storage with only `outputRef` in the row, and retention is independent (output can expire after 30 days while metadata stays for compliance). For scale, the stages are: single process, then a leader lock plus outbox, then sharded leases with time-bucketed tables and Kafka, then an in-memory heap with fair queuing, and finally multi-region active-active with per-tenant fleets. Each step is triggered by a concrete limit, such as a single-process SPOF, one dispatcher as a ceiling, or the DB choking on top-of-hour fan-in.
+Output can be gigabytes per run and is read rarely, while metadata is hit on every dispatcher tick. Mixing them bloats the table and slows the indexed dispatcher queries. So workers stream output to object storage and store only `outputRef` in the row. Retention is then independent: output can expire after 30 days under an object-storage lifecycle rule while metadata stays for years for compliance. Streaming also avoids holding a large result in worker memory.
 
 </details>
+
+<details>
+<summary><strong>Q21 · Staff</strong> · How does the design change from a few thousand to 100M+ jobs a day, and what triggers each step?</summary>
+
+The stages are: a single process, then a leader lock plus outbox, then sharded leases with time-bucketed tables and Kafka, then an in-memory heap with fair queuing, and finally multi-region active-active with per-tenant fleets. Each step is triggered by a concrete limit: a single-process SPOF, one dispatcher as the throughput ceiling, the DB choking on top-of-hour fan-in, then a regional outage's blast radius. Tie each step to the metric that shows it, such as per-shard dispatch lag, rather than building ahead of need.
+
+</details>
+
+### 📖 Sources
+
+- Martin Kleppmann, [How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html). Covers leases, the paused-holder problem, fencing tokens checked by the storage side, and ZooKeeper's zxid as a token.
+- PostgreSQL, [SELECT: the locking clause](https://www.postgresql.org/docs/current/sql-select.html). Covers `FOR UPDATE SKIP LOCKED` for several consumers working one table without blocking.
+- Chris Richardson, microservices.io, [Pattern: Transactional outbox](https://microservices.io/patterns/data/transactional-outbox.html). Covers writing the message in the same database transaction and relaying it to the broker, instead of two-phase commit.
+- AWS Builders' Library, [Timeouts, retries, and backoff with jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/). Covers retry amplification, jitter on retries, and jittering periodic jobs with a consistent per-host offset.
+- AWS, [SQS standard queues](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/standard-queues.html) and [Visibility timeout](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html). Covers at-least-once delivery with duplicates, and redelivery when a consumer does not delete a message in time.
 
 ---
 
