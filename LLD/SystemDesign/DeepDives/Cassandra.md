@@ -417,111 +417,206 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧱 Data Model and Partitioning
+### 🧱 Fundamentals
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What is the difference between a partition key and a clustering key?</summary>
+<summary><strong>Q1 · Mid</strong> · What is Cassandra, and what problem was it built to solve?</summary>
+
+Cassandra is a distributed, **wide-column** NoSQL database built to take a very high volume of writes and stay available when machines fail. Facebook built it for inbox search. It borrows partitioning and replication from Amazon's **Dynamo** and its storage engine (Memtables flushed to SSTables) from Google's **Bigtable**. There is no leader: any node can accept a request, and data is spread over many cheap machines. A chat app storing billions of messages per day, read mostly by channel, is the typical fit.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is the difference between a partition key and a clustering key?</summary>
 
 The **partition key** decides which partition, and so which nodes, hold the row. The **clustering key** decides the sort order of rows inside that partition. Together they form the primary key. For example, in `PRIMARY KEY ((channel_id, bucket), message_id)` the partition key is `(channel_id, bucket)` and the clustering key is `message_id`.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Why does Cassandra use consistent hashing instead of <code>hash(value) % num_nodes</code>?</summary>
+<summary><strong>Q3 · Mid</strong> · Why does Cassandra use consistent hashing instead of <code>hash(value) % num_nodes</code>?</summary>
 
-With modulo hashing, changing the node count remaps most values, so data would move between nodes in bulk. Load can also be uneven. With **consistent hashing** on a ring, adding or removing a node only affects one adjacent node. Cassandra then maps many **vnodes** to each physical node to even out load, and bigger machines can own more vnodes.
+With modulo hashing, changing the node count remaps most values, so data would move between nodes in bulk. Load can also be uneven. With **consistent hashing** on a ring, adding or removing a node only moves the data next to it on the ring. Cassandra then gives each physical node several positions on the ring, called **vnodes**, to even out load, and bigger machines can own more vnodes.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · How does Cassandra choose replicas for a key, and how do you stop one failure from taking out all copies?</summary>
+<summary><strong>Q4 · Mid</strong> · A client writes a row with consistency level <code>ONE</code> and replication factor 3. What happens?</summary>
+
+The node the client contacts becomes the **coordinator**. It hashes the partition key to find the three replicas and sends the write to **all three**. The consistency level only sets how many acknowledgements it waits for before answering the client, here one. The other two replicas still receive the write, or get it later through a hint or repair if they were down. So `ONE` buys lower latency and higher availability, not fewer copies.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What does <code>QUORUM</code> mean, and why does QUORUM on both reads and writes give you visible writes?</summary>
+
+`QUORUM` needs a majority of replicas, `n/2 + 1`, to respond. With 3 replicas that is 2. A write quorum and a read quorum must share at least one replica, so a read always touches a node that saw the latest write. The general rule is **W + R > RF**. Using `ONE` for both gives better availability and latency but no such guarantee.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · Why are Cassandra writes fast?</summary>
+
+A write is appended to the **commit log** (a write-ahead log for durability) and put in the in-memory **Memtable**. It is later flushed to an immutable **SSTable**. Nothing is updated in place, so writes are almost entirely appends. Updates and deletes are new entries, and a delete writes a **tombstone**. The trade-off is that reads may have to merge several files, and compaction rewrites data in the background.
+
+</details>
+
+### 🗂️ Data Model and Partitioning
+
+<details>
+<summary><strong>Q7 · Senior</strong> · How does Cassandra choose replicas for a key, and how do you stop one failure from taking out all copies?</summary>
 
 It hashes the key to a vnode and scans clockwise for more vnodes until it has the replication factor, skipping vnodes on a physical node already chosen. For production use **NetworkTopologyStrategy**, which is data center and rack aware and spreads replicas across racks and data centers. `SimpleStrategy` only scans clockwise and suits testing or simple deployments.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · You model chat messages with <code>PRIMARY KEY (channel_id, message_id)</code> and the busiest channels get slow. What went wrong and how do you fix it?</summary>
+<summary><strong>Q8 · Senior</strong> · You model chat messages with <code>PRIMARY KEY (channel_id, message_id)</code> and the busiest channels get slow. What went wrong and how do you fix it?</summary>
 
-All of a channel's messages live in one partition, so busy channels create very large partitions, and those hurt performance. The partition also grows forever. Discord's fix was to add a `bucket` to the partition key, covering 10 days of data, so the key became `((channel_id, bucket), message_id)`. Partitions stay bounded and recent reads usually hit one partition. The cost is that reading old or inactive channels may need to touch several buckets.
+All of a channel's messages live in one partition, so busy channels create very large partitions, and those hurt performance. Discord saw partitions over 100 MB. The partition also grows forever, and it cannot be spread across the cluster. Discord's fix was to add a `bucket` to the partition key, covering 10 days of data, so the key became `((channel_id, bucket), message_id)`. Partitions stay bounded and recent reads usually hit one partition. The cost is that reading old or inactive channels may need to touch several buckets.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Product wants to look up users by email, but the table is keyed by <code>user_id</code>. What are your options?</summary>
+
+Cassandra finds data by partition key. A query on any other column has to ask every node, and `ALLOW FILTERING` makes it scan. Your options:
+
+- **A second table** keyed by `email`, written alongside the first. This is the standard answer for a frequent query.
+- A **Storage Attached Index** (SAI) on `email`. It avoids the extra table, but the coordinator has to query replicas across token ranges, so it suits less frequent queries.
+- A **materialized view**. Cassandra marks these experimental and disables them by default, so avoid them in production.
 
 </details>
 
 ### ⚖️ Consistency and Availability
 
 <details>
-<summary><strong>Q5 · Mid</strong> · What does <code>QUORUM</code> mean, and why does QUORUM on both reads and writes give you visible writes?</summary>
-
-`QUORUM` needs a majority of replicas, `n/2 + 1`, to respond. With 3 replicas that is 2. A write quorum and a read quorum must share at least one replica, so a read always touches a node that saw the latest write. Using `ONE` for both gives better availability and latency but no such guarantee.
-
-</details>
-
-<details>
-<summary><strong>Q6 · Senior</strong> · Your interviewer says the system needs strong consistency and multi-row transactions. Is Cassandra a fit?</summary>
+<summary><strong>Q10 · Senior</strong> · Your interviewer says the system needs strong consistency and multi-row transactions. Is Cassandra a fit?</summary>
 
 Usually not. Cassandra leans toward availability, offers no ACID multi-row transactions, and only gives atomic and isolated writes at the row level within a partition. **Lightweight transactions** (`IF` conditions, run with Paxos) give compare-and-set on a single partition, but they are slow and are not general transactions. QUORUM reads and writes get you visibility of writes, but not transactions or joins. For strict consistency pick a relational or other transactional store, and keep Cassandra for availability-first, write-heavy parts.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · How do two replicas that disagree on a column get resolved?</summary>
+<summary><strong>Q11 · Senior</strong> · Your cluster spans two data centers. Why do most teams use <code>LOCAL_QUORUM</code> instead of <code>QUORUM</code>?</summary>
 
-Every column carries a write timestamp, and conflicts resolve by **last write wins**. That is simple and needs no coordination, but it means a concurrent update with an earlier timestamp is silently lost. This is acceptable for data like browse counts and risky for data that must merge.
+`QUORUM` counts a majority of **all** replicas, so a request often waits on a replica in the other data center and pays cross-region latency. `LOCAL_QUORUM` needs a majority only in the coordinator's own data center. Reads then see the latest write made **in that data center**, which is enough when each client is homed to one region. The trade-off is that a write in one region may not yet be visible in the other. `EACH_QUORUM` needs a majority in every data center when you truly need that.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · How do two replicas that disagree on a column get resolved?</summary>
+
+Every column carries a write timestamp, and conflicts resolve by **last write wins**, column by column. That needs no coordination, and updates to different columns of one row never conflict. But a concurrent update with an earlier timestamp is silently lost, and correctness depends on clocks, so nodes and clients must run NTP. This is fine when the newest value is the right one, such as a user's last-seen time, and risky for data that must merge, such as a counter that two clients increment at once.
 
 </details>
 
 ### 💾 Storage Engine and Failures
 
 <details>
-<summary><strong>Q8 · Mid</strong> · Why are Cassandra writes fast?</summary>
+<summary><strong>Q13 · Senior</strong> · Walk me through a read. Why can reads be slower than writes?</summary>
 
-A write is appended to the **commit log** (a write-ahead log for durability) and put in the in-memory **Memtable**. It is later flushed to an immutable **SSTable**. Nothing is updated in place, so writes are almost entirely appends. Updates and deletes are new entries, and a delete writes a **tombstone**. The trade-off is that writes are favoured over reads.
-
-</details>
-
-<details>
-<summary><strong>Q9 · Senior</strong> · Walk me through a read. Why can reads be slower than writes?</summary>
-
-A write is one append, but a read may have to look in several places and merge them. Cassandra checks the Memtable first, then a **bloom filter** per SSTable says which SSTables might hold the key. It reads those candidates and merges the row, with the newest timestamp winning for each column, because a key's columns can be spread across several SSTables. **Compaction** merges SSTables and removes deleted rows with their tombstones, so reads touch fewer files.
+A write is one append, but a read may have to look in several places and merge them. Cassandra checks the Memtable, then a **bloom filter** per SSTable says which SSTables might hold the key. It reads those candidates and merges the row, with the newest timestamp winning for each column, because a key's columns can be spread across several SSTables. **Compaction** merges SSTables and removes deleted rows with their tombstones, so reads touch fewer files.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · A replica goes offline for a few minutes during writes. What happens to those writes, and what if it is down for a long time?</summary>
+<summary><strong>Q14 · Staff</strong> · Why does a delete write a tombstone instead of removing the data, and what can go wrong?</summary>
+
+If a replica is down during the delete and the others simply erased the row, the next repair would see the row only on the stale replica and copy it back. The deleted data returns as a **zombie**. A **tombstone** is a timestamped delete marker that repair copies like any other write. Tombstones are kept for `gc_grace_seconds`, 10 days by default, and then dropped at compaction. Two consequences: run repair more often than the grace period, and avoid access patterns that read through piles of tombstones, which slow reads badly.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Senior</strong> · A replica goes offline for a few minutes during writes. What happens to those writes, and what if it is down for a long time?</summary>
 
 The coordinator stores a **hint** for the offline node and replays it when the node returns, so short outages do not lose writes. Hints are only kept for a limited window (3 hours by default), so a node that is gone longer must be brought back in sync by a full **repair** (anti-entropy, `nodetool repair`) or rebuilt. Read repair alone only fixes the rows that happen to be read. Cassandra also does not treat a failed node as truly down until an administrator decommissions or rebuilds it, which stops brief glitches from triggering a data rebalance.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · How does the cluster know which nodes are alive without a central coordinator?</summary>
+<summary><strong>Q16 · Staff</strong> · How does the cluster know which nodes are alive without a central coordinator?</summary>
 
 Nodes share cluster state through **gossip**, a peer-to-peer protocol with `generation` and `version` numbers per node so old information is ignored. Each node uses a **Phi Accrual Failure Detector** to decide on its own whether a peer is reachable. Gossip is biased toward **seed nodes** so that no sub-cluster forms that never hears about the rest. Any node can act as the query coordinator, so there is no single point of failure.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Staff</strong> · You store sensor readings with a 30-day TTL. Which compaction strategy fits, and why?</summary>
+
+**Time Window Compaction Strategy** (TWCS). It groups SSTables by time window, so once every row in a window has expired, Cassandra drops the whole SSTable instead of compacting tombstones one by one. That reclaims disk far more reliably than size-tiered or leveled compaction. It works best when data arrives roughly in time order, so avoid writing old timestamps into new windows.
 
 </details>
 
 ### 🎤 Modeling and Design Judgment
 
 <details>
-<summary><strong>Q12 · Senior</strong> · How is modeling data in Cassandra different from a relational database?</summary>
+<summary><strong>Q18 · Senior</strong> · How is modeling data in Cassandra different from a relational database?</summary>
 
 It is **query-driven**, not entity-driven. There are no joins or foreign keys and queries serve one table, so you start from the access patterns and design a table for each. You then **denormalize**, duplicating data across tables. For each table decide the partition key, the expected partition size, the clustering key and what to copy in.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · Design the Ticketmaster seat browsing data model in Cassandra.</summary>
+<summary><strong>Q19 · Staff</strong> · Design the Ticketmaster seat browsing data model in Cassandra.</summary>
 
-Start from the UX. A `tickets` table keyed by `event_id` alone puts a 10,000+ ticket event in one partition and forces aggregation work on every view. Use `PRIMARY KEY ((event_id, section_id), seat_id)` so each section is its own partition and an event spreads over several nodes. For the venue map, add a denormalized `event_sections` table with `num_tickets` and `price_floor`, partitioned by `event_id`. Events have fewer than 100 sections, so that read hits one partition. Eventual consistency is fine because the checkout step can verify the seat against a consistent database.
+Start from the UX. A `tickets` table keyed by `event_id` alone puts a 10,000+ ticket event in one partition and forces aggregation work on every view. Use `PRIMARY KEY ((event_id, section_id), seat_id)` so each section is its own partition and an event spreads over several nodes. For the venue map, add a denormalized `event_sections` table with `num_tickets` and `price_floor`, partitioned by `event_id`. Events usually have fewer than 100 sections, so that read hits one partition. Eventual consistency is fine because the checkout step can verify the seat against a consistent database.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · When would you choose Cassandra, and when would you avoid it?</summary>
+<summary><strong>Q20 · Staff</strong> · When would you choose Cassandra, and when would you avoid it?</summary>
 
-Choose it when you need availability, horizontal scale, high write throughput, flexible or sparse columns, and you have clear access patterns. Avoid it when you need strict consistency, multi-table joins or ad hoc aggregations. If you need occasional extra queries, a **Storage Attached Index** or a materialized view can avoid maintaining another denormalized table by hand, at some cost in performance or complexity.
+Choose it when you need availability, horizontal scale, high write throughput, flexible or sparse columns, and you have clear access patterns. Avoid it when you need strict consistency, multi-table joins or ad hoc aggregations. A strong answer names the follow-up cost: every new query pattern usually means a new table that the application keeps in sync.
 
 </details>
+
+### 🪤 Spot the Mistake
+
+Each claim below appears in popular Cassandra explainers, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "Each Cassandra node gets 256 vnodes by default."</summary>
+
+That was the default before Cassandra 4.0. Tokens were originally picked at random, so many were needed for balance. Version 3.x added a token allocator that balances the ring with far fewer tokens, and since 4.0 the shipped configuration uses `num_tokens: 16`. Fewer tokens per node means each node shares data with fewer peers, which improves availability.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "With consistency level <code>ONE</code>, a write goes to only one replica."</summary>
+
+Writes are always sent to every replica. The consistency level only decides how many acknowledgements the coordinator waits for before replying. Replicas that miss the write catch up through hints, read repair or anti-entropy repair.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "A read checks SSTables from newest to oldest and returns the first match."</summary>
+
+A row's columns can be spread across the Memtable and several SSTables. Cassandra reads every candidate the bloom filters allow and merges the cells, keeping the newest timestamp for each column. Stopping at the first file would return a partial or stale row.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "If a node was down for days, read repair will bring it back in sync."</summary>
+
+Read repair only fixes rows that someone happens to read, and hints stop being stored after 3 hours by default. A long-absent node needs anti-entropy repair (`nodetool repair`, which compares Merkle trees) or a rebuild. If it was gone longer than `gc_grace_seconds`, deleted data on it can come back as zombies.
+
+</details>
+
+<details>
+<summary><strong>M5</strong> · "A logged batch is a transaction across all the partitions it touches."</summary>
+
+A logged batch guarantees that all its writes eventually apply or none do. It is isolated only within a single partition, it cannot read and then decide, and spanning many partitions costs performance. The CQL docs say plainly that batches are not a full analogue of SQL transactions.
+
+</details>
+
+### 📖 Sources
+
+- Apache Cassandra, [Dynamo architecture](https://cassandra.apache.org/doc/latest/cassandra/architecture/dynamo.html). Covers the token ring and vnodes, replication strategies, consistency levels including `LOCAL_QUORUM`, writes going to all replicas, last write wins per column, gossip and failure detection.
+- Apache Cassandra, [Tombstones](https://cassandra.apache.org/doc/latest/cassandra/managing/operating/compaction/tombstones.html). Covers why deletes are markers, zombies, and the 10-day `gc_grace_seconds` default.
+- Apache Cassandra, [Data manipulation (CQL)](https://cassandra.apache.org/doc/latest/cassandra/developing/cql/dml.html). Covers lightweight transactions with Paxos and what logged and unlogged batches do and do not guarantee.
+- Apache Cassandra, [Hints](https://cassandra.apache.org/doc/latest/cassandra/managing/operating/hints.html), [Production recommendations](https://cassandra.apache.org/doc/latest/cassandra/getting-started/production.html), [TWCS](https://cassandra.apache.org/doc/latest/cassandra/managing/operating/compaction/twcs.html), and the shipped config files for [3.11](https://raw.githubusercontent.com/apache/cassandra/cassandra-3.11/conf/cassandra.yaml) and [4.0](https://raw.githubusercontent.com/apache/cassandra/cassandra-4.0/conf/cassandra.yaml). Covers the 3-hour hint window, the move from `num_tokens: 256` to `16` in 4.0, and time-window compaction for TTL data.
+- Discord Engineering, [How Discord Stores Billions of Messages](https://discord.com/blog/how-discord-stores-billions-of-messages). Covers the `(channel_id, bucket)` partition key, the 100 MB partition warning, and tombstone trouble in practice.
 
 ## 📚 Related Concepts
 

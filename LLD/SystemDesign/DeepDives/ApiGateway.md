@@ -283,54 +283,91 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🚪 Role and Request Flow
+### 🧱 Fundamentals
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What is an API Gateway for, and what is its core job?</summary>
+<summary><strong>Q1 · Mid</strong> · What is an API Gateway, and what problem does it solve?</summary>
 
-It is a single entry point that **routes** each client request to the right backend service. Routing is the core reason it exists. Authentication, rate limiting, SSL termination and caching are middleware layered on top. Candidates often list the middleware and forget to say that routing is the point.
+It is a single entry point that **routes** each client request to the right backend service. Routing is the core reason it exists. Without it, every client must know which service lives where, make several round trips to build one screen, and reach services that are all exposed to the internet. With it, clients call one address, for example `/orders/42`, and the internal layout can change without breaking them. Authentication, rate limiting, SSL termination and caching are middleware layered on top. Candidates often list the middleware and forget to say that routing is the point.
 
 </details>
 
 <details>
 <summary><strong>Q2 · Mid</strong> · Walk me through what happens to a request that reaches the gateway.</summary>
 
-The gateway validates the request (URL, headers, body format), applies middleware such as auth and rate limiting, and routes it to a backend service using its routing table. The service responds, the gateway transforms the response if needed, and it can optionally cache the result. Validating first matters because a malformed request is rejected cheaply and never reaches the backend.
+1. **Validate** the request: URL, required headers, body format.
+2. **Apply middleware** such as auth and rate limiting.
+3. **Route** it to a backend service using the routing table.
+4. The service processes it and responds.
+5. **Transform** the response into the format the client expects.
+6. Optionally **cache** the result.
+
+Validating first matters because a malformed request is rejected cheaply and never reaches the backend.
 
 </details>
 
 <details>
 <summary><strong>Q3 · Mid</strong> · How does the gateway decide which service gets a request?</summary>
 
-It keeps a **routing table** that maps requests to services, typically by URL path, HTTP method, query parameters and headers. For example, `/users/*` goes to the user service and `/orders/*` goes to the order service. The lookup is a quick match, so it adds little latency.
+It keeps a **routing table** that maps requests to services, typically by URL path, HTTP method, query parameters and headers. For example, `/users/*` goes to the user service and `/orders/*` goes to the order service. The lookup is a quick match, so it adds little latency. Because clients only see the public paths, you can split a service or move it behind a new path without changing any client.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Clients speak HTTP and JSON, but an internal service speaks gRPC. Where does the translation happen?</summary>
+<summary><strong>Q4 · Mid</strong> · How is an API Gateway different from a load balancer?</summary>
+
+A **load balancer** spreads traffic across healthy copies of a service. Some layer 7 load balancers can also pick a target by path, but they do not do API work. An **API Gateway** is a reverse proxy that understands the API: it sends different paths to different services and applies auth, API keys, per-client rate limits and response transforms on the way. Real systems often use both. A load balancer such as AWS ELB or NGINX spreads clients across gateway instances, and the gateway then balances across the instances of each backend service.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What is a cross-cutting concern, and why handle it in the gateway?</summary>
+
+A **cross-cutting concern** is a job every service needs that has nothing to do with its business logic, such as authentication, TLS termination, rate limiting or logging. Moving it into the gateway is called **gateway offloading**. Each team stops reimplementing it slightly differently, and specialist work like certificate management lives in one place. For example, the gateway terminates the client's TLS connection, so the order and payment services never handle public certificates. The cost is that every offloaded job adds processing time to every request.
+
+</details>
+
+### 🚪 Role and Request Flow
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Clients speak HTTP and JSON, but an internal service speaks gRPC. Where does the translation happen?</summary>
 
 In the gateway. It turns the client's HTTP request into the internal gRPC call, then turns the gRPC response back into JSON. Services can then use whatever protocol is most efficient, and clients never need to know. The trade-off is that the gateway now holds mapping logic that must change whenever the service contract changes. In practice this translation is relatively uncommon.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · A mobile product page needs data from five services. Should the app call all five?</summary>
+
+No. Let the gateway, or a small aggregation service behind it, do **request aggregation**. The app sends one request, the gateway calls the five services in parallel and returns one combined response. This matters most for mobile and browser clients, where every round trip crosses a slow network. The trade-off is that the gateway now depends on all five services, so it needs timeouts and a plan for a partial response when one of them is slow or down.
 
 </details>
 
 ### 📈 Caching and Scaling
 
 <details>
-<summary><strong>Q5 · Senior</strong> · What responses should the gateway cache, and what should it not?</summary>
+<summary><strong>Q8 · Senior</strong> · What responses should the gateway cache, and what should it not?</summary>
 
-Cache frequently accessed data that changes rarely and is **not user specific**, where the same input gives the same result. Do not cache per-user responses, because one user could be served another user's data. Invalidate with a TTL or with events, and keep the cache in memory or in a shared store such as Redis. A per-instance in-memory cache is simple but each gateway instance holds its own copy, while Redis is shared at the cost of an extra network hop.
+Cache frequently accessed data that changes rarely and is **not user specific**, where the same input gives the same result. A shared cache keyed only by URL must never hold per-user responses, because one user could be served another user's data. If you do cache per-user data, the user's identity has to be part of the **cache key**. Invalidate with a TTL or with events. A per-instance in-memory cache is simple but each gateway instance holds its own copy, while Redis is shared at the cost of an extra network hop.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Traffic doubles. How do you scale the gateway, and why is that easy?</summary>
+<summary><strong>Q9 · Senior</strong> · Traffic doubles. How do you scale the gateway, and why is that easy?</summary>
 
 Add more gateway instances behind a load balancer. Gateways are typically **stateless**, so any instance can serve any request and no state has to move. Keep shared state, such as a response cache or rate-limit counters, outside the instance. A dedicated load balancer such as AWS ELB or NGINX usually handles client-to-gateway balancing, while the gateway balances across backend instances.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · Your users are spread across the world and latency to a single-region gateway is too high. What do you do?</summary>
+<summary><strong>Q10 · Senior</strong> · How does a gateway rate-limit clients, and what does a throttled client see?</summary>
+
+Most gateways use a **token bucket**. Tokens are added at a steady rate, the bucket's capacity sets the allowed **burst**, and each request spends one token. When the bucket is empty, the gateway rejects the request with **429 Too Many Requests**, and the client should back off and retry. AWS API Gateway works this way and lets you set limits per account, per stage, per method and per API key. With many gateway instances, the counters must live in a shared store such as Redis, or each instance enforces only its share of the limit.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Staff</strong> · Your users are spread across the world and latency to a single-region gateway is too high. What do you do?</summary>
 
 Deploy gateways in several regions, like a CDN, and use **GeoDNS** to send users to the nearest one. The hard part is **configuration synchronization**: routing rules and policies must stay consistent across regions, or users in different regions get different behaviour. Plan how config is rolled out and what happens when a region has a stale routing table.
 
@@ -339,25 +376,72 @@ Deploy gateways in several regions, like a CDN, and use **GeoDNS** to send users
 ### 🎤 Design Judgment
 
 <details>
-<summary><strong>Q8 · Senior</strong> · When would you add an API Gateway to a design, and when would you leave it out?</summary>
+<summary><strong>Q12 · Senior</strong> · When would you add an API Gateway to a design, and when would you leave it out?</summary>
 
-Add one with a **microservices** architecture. Without it, clients must know about and call many services directly, which couples them to the internal layout and complicates client code. Leave it out for a simple monolith or a system with a single client type, where it only adds a component and complexity.
-
-</details>
-
-<details>
-<summary><strong>Q9 · Staff</strong> · The gateway is on every request path. What risks does that create, and how do you address them?</summary>
-
-It becomes a single point of failure and a possible bottleneck, since every request passes through it. Mitigate this by running it stateless on many instances behind a load balancer, and by deploying it in multiple regions. Keep the gateway thin: heavy business logic and slow middleware there add latency to every call and make it harder to scale.
+Add one with a **microservices** architecture. Without it, clients must know about and call many services directly, which couples them to the internal layout and complicates client code. Leave it out for a simple monolith or a system with a single client type, where it only adds a component and complexity. In an interview, say "I'll add an API Gateway for routing and basic middleware" and move on.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · Which concerns belong in the gateway, and which should stay in the services?</summary>
+<summary><strong>Q13 · Senior</strong> · Web, mobile and third-party clients need very different APIs. One gateway or several?</summary>
+
+Consider a **Backend for Frontend** (BFF): one gateway per kind of client, usually owned by the team that builds that client. Mobile gets small, aggregated responses, the web gets richer ones, and partners get a stable public API. One shared gateway serving everyone tends to grow every client's special cases and becomes a release bottleneck for all of them. The cost is more deployables and some duplicated code, so a useful rule is "one experience, one BFF".
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · The gateway is on every request path. What risks does that create, and how do you address them?</summary>
+
+It becomes a single point of failure and a possible bottleneck, and it adds a network hop to every call. Mitigate this by running it stateless on many instances behind a load balancer, and by deploying it in multiple regions. Keep the gateway thin: heavy business logic and slow middleware there add latency to every call and make it harder to scale. Also make sure clients cannot reach the services directly, or they bypass the gateway's auth and rate limits.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Staff</strong> · Which concerns belong in the gateway, and which should stay in the services?</summary>
 
 Put cross-cutting, request-level concerns that are the same for every service in the gateway: **authentication**, **rate limiting**, SSL termination, IP allow or deny lists and request validation. Then each team does not reimplement them slightly differently. Keep business logic and fine-grained **authorization** (may this user edit this order?) in the service that owns the data needed to decide. Rate-limit counters must live in a shared store such as Redis, because gateway instances are stateless. The trade-off: every rule moved into the gateway is one more thing a shared team must change and redeploy, and a gateway full of business logic becomes a bottleneck for both traffic and teams.
 
 </details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is a common shortcut in explanations of API Gateways, and each is wrong or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "An API Gateway is just a load balancer with a different name."</summary>
+
+A load balancer spreads requests across copies of a service. A layer 7 load balancer may also route by path, but a gateway goes further: it routes by path, method or header and applies auth, API keys, per-client rate limits and transforms. The two usually work together: a load balancer in front of the gateway fleet, and the gateway balancing across each service's instances.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "Once the gateway has authenticated a request, the services behind it can trust anything that reaches them."</summary>
+
+Only if nothing can reach the services except through the gateway, and even then not fully. If a service is reachable directly, a client can skip the gateway's auth, throttling and logging. Lock the services down so they accept traffic only from the gateway, authenticate the gateway to them, and keep fine-grained authorization in each service.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "A rate limit set at the gateway is a hard ceiling on requests."</summary>
+
+Usually it is a target, not an exact cap. A token bucket deliberately allows a burst above the steady rate, and AWS API Gateway documents its throttles as best-effort. In a fleet where each instance counts on its own, the real total can exceed the limit. Size backends for the burst, not only the steady rate.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "Put all the aggregation and business logic in one central gateway so the services stay simple."</summary>
+
+That turns the gateway into a new monolith that every team must change and redeploy. Gateway offloading is for shared, request-level concerns, and business logic stays in the services. When clients need different aggregations, split the gateway per client type (Backend for Frontend) instead of growing one.
+
+</details>
+
+### 📖 Sources
+
+- Chris Richardson (microservices.io), [Pattern: API Gateway / Backends for Frontends](https://microservices.io/patterns/apigateway.html). Covers the gateway as single entry point, routing vs fan-out, protocol translation, and the costs of an extra hop and an extra component.
+- Microsoft, [The API gateway pattern versus direct client-to-microservice communication](https://learn.microsoft.com/en-us/dotnet/architecture/microservices/architect-microservice-container-applications/direct-client-to-microservice-communication-versus-the-api-gateway-pattern). Covers coupling, round trips and attack surface without a gateway, request aggregation, and the risk of a bloated single gateway.
+- Microsoft Azure Architecture Center, [Gateway Offloading pattern](https://learn.microsoft.com/en-us/azure/architecture/patterns/gateway-offloading). Covers cross-cutting concerns, TLS termination, gateway bypass, and keeping business logic out of the gateway.
+- Sam Newman, [Backends For Frontends](https://samnewman.io/patterns/architectural/bff/). Covers one backend per user experience and why a general-purpose API backend becomes a bottleneck.
+- Amazon Web Services, [Throttle requests to your REST APIs](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-request-throttling.html) and [Cache settings for REST APIs](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-caching.html). Covers the token bucket, 429 responses, best-effort limits, and cache keys.
 
 ## 📚 Related Concepts
 
