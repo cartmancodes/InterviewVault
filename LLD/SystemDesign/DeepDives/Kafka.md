@@ -749,7 +749,7 @@ Answer the question below to find your gaps.
 
 ## 🧪 Practice Questions
 
-> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it. The questions draw on this page and on the newsletter posts listed under Sources. The **Spot the Mistake** set uses claims from popular explainers that are wrong, outdated or simplified too far.
+> Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it. The questions draw on this page and on the official documentation and newsletter posts listed under Sources. The **Spot the Mistake** set uses claims from popular explainers that are wrong, outdated or simplified too far.
 
 ### 🧱 Fundamentals: Start From the Log
 
@@ -783,7 +783,7 @@ No. Kafka orders records only inside a partition, by offset. Records on differen
 <details>
 <summary><strong>Q4 · Mid</strong> · How does a producer choose a partition for a keyed message, and for a message with no key?</summary>
 
-With a key, the default partitioner hashes the key (murmur2) and takes the result modulo the partition count. The same key always goes to the same partition, as long as the partition count doesn't change. Without a key, modern clients use a **sticky** partitioner. It fills a batch for one partition, then moves to another.
+With a key, the Java client's default partitioner hashes the key (murmur2) and takes the result modulo the partition count. The same key always goes to the same partition, as long as the partition count doesn't change. Without a key, modern clients use a **sticky** partitioner. It fills a batch for one partition, then moves to another.
 
 </details>
 
@@ -832,7 +832,7 @@ One topic can serve both patterns at the same time.
 <details>
 <summary><strong>Q10 · Mid</strong> · A topic has 6 partitions. You run 8 consumers in one group. What happens?</summary>
 
-Six consumers each own one partition and two sit idle. Within a group, each partition goes to at most one consumer, so the partition count limits the group's parallelism. The idle consumers take over partitions when active ones fail.
+Six consumers each own one partition and two sit idle. Within a consumer group, each partition goes to at most one consumer, so the partition count limits the group's parallelism. The idle consumers take over partitions when active ones fail. If you need more workers than partitions and don't need per-partition order, **share groups** (production-ready since Kafka 4.2) let several consumers read one partition and acknowledge records one by one.
 
 </details>
 
@@ -901,7 +901,7 @@ The leader handles all writes and, by default, all reads. Followers fetch from t
 <details>
 <summary><strong>Q18 · Senior</strong> · What is the ISR, and how does a replica leave it?</summary>
 
-The ISR (in-sync replica set) is the leader plus every follower that has caught up. A follower is removed if it hasn't caught up within `replica.lag.time.max.ms`, or if its broker loses its session with the cluster. It rejoins once it catches up.
+The ISR (in-sync replica set) is the leader plus every follower that has caught up. A follower is removed if it hasn't caught up within `replica.lag.time.max.ms`, or if its broker stops heartbeating to the controller within `broker.session.timeout.ms`. It rejoins once it catches up.
 
 </details>
 
@@ -1034,14 +1034,14 @@ Kafka is not a blob store. Keep messages small, since the default maximum is abo
 <details>
 <summary><strong>Q35 · Senior</strong> · A viral ad sends 60% of clicks to one partition while consumers on other partitions sit idle. What do you do?</summary>
 
-Adding consumers won't help, because a group cannot split one partition. Counting clicks is commutative, so salt the key: add a small random suffix to `ad_id` to spread one ad across several partitions, then sum the partial counts downstream. If the work depended on order, as with balances or an order book, isolate the hot key on its own partition instead.
+Adding consumers won't help, because a consumer group cannot split one partition. Counting clicks is commutative, so salt the key: add a small random suffix to `ad_id` to spread one ad across several partitions, then sum the partial counts downstream. If the work depended on order, as with balances or an order book, isolate the hot key on its own partition instead.
 
 </details>
 
 <details>
 <summary><strong>Q36 · Senior</strong> · When would you choose a database table or SQS instead of Kafka?</summary>
 
-A **database table** works at modest volume when you need per-message handling Kafka doesn't offer. Workers claim rows with `SELECT … FOR UPDATE SKIP LOCKED` in Postgres, and the job can commit in the same transaction as your data. **SQS** gives per-message retries, visibility timeouts and dead letter queues out of the box. Choose **Kafka** for high throughput, ordered partitions, replay and many independent consumer groups on the same data.
+A **database table** works at modest volume when you need per-message handling Kafka doesn't offer. Workers claim rows with `SELECT … FOR UPDATE SKIP LOCKED` in Postgres, and the job can commit in the same transaction as your data. **SQS** gives per-message retries, visibility timeouts and dead letter queues out of the box. Choose **Kafka** for high throughput, ordered partitions, replay and many independent consumer groups on the same data. **Share groups**, production-ready since Kafka 4.2, also give Kafka per-record acknowledgement and delivery-attempt counting for queue-style work, without per-partition order.
 
 </details>
 
@@ -1080,7 +1080,7 @@ It means every **in-sync** replica has the write. If followers drop out of the I
 <details>
 <summary><strong>M3</strong> · "Sequential disk access is faster than random memory access."</summary>
 
-This compares throughput with latency. A random RAM access takes around 100 ns, far less than any disk access. The real point is that sequential disk throughput comes much closer to memory than random disk I/O does. Kafka also serves recent data from the page cache, which is in RAM.
+The bare claim goes too far. Kafka's own design doc says only that sequential disk access *can in some cases* be faster than random memory access, and that is a statement about bulk throughput. One random memory access is still far faster than one disk access. The useful point is the gap between linear and random disk I/O: the doc's example array does about 600 MB/sec of linear writes but about 100 kB/sec of random writes. Kafka also serves recent data from the page cache, which is in RAM.
 
 </details>
 
@@ -1116,7 +1116,7 @@ Kafka uses long polling. A fetch waits on the broker until data is available or 
 
 - Hussein Nasser, [Apache Kafka Architecture](https://hnasr.substack.com/p/apache-kafka-architecture). Covers the log-first walkthrough, queue vs pub/sub by group ID, and long polling.
 - Vivek Bansal, [What makes Kafka so fast and efficient?](https://vivekbansal.substack.com/p/what-makes-kafka-so-fast-and-efficient). Covers throughput vs latency, sequential I/O and zero-copy.
-- AlgorithmForum, [Why is Kafka Fast?](https://algorithmforum.substack.com/p/why-is-kafka-fast). Covers sequential I/O and `sendfile()`.
+- Apache Kafka, [Design](https://kafka.apache.org/44/design/design/) and [Upgrade notes](https://kafka.apache.org/44/getting-started/upgrade/). The official account of the page cache, `sendfile()` and why TLS disables it, long polling, the ISR, unclean leader election, compaction, transactions and share groups.
 - ByteByteGo, [Why is Kafka so fast? How does it work?](https://blog.bytebytego.com/p/why-is-kafka-so-fast-how-does-it). Covers records, segments, the KRaft control plane and the replication flow.
 - System Design Nuggets, [Stop Using Databases for Messaging](https://designgurus.substack.com/p/stop-using-databases-for-messaging). Covers the append-only log vs database writes.
 - 2 Minute Streaming: [acks and min.insync.replicas](https://blog.2minutestreaming.com/p/kafka-acks-min-insync-replicas-explained), [the high watermark](https://blog.2minutestreaming.com/p/kafka-high-watermark-offset) and [KRaft](https://blog.2minutestreaming.com/p/kafka-raft-kraft-kip-500).

@@ -869,153 +869,268 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: From Documents to Shards
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is Elasticsearch, and what does it do that a database's own index does not?</summary>
+
+Elasticsearch is a **distributed search engine** built on the Apache Lucene library. It stores JSON documents and indexes them for full-text search with relevance ranking, plus filtering, sorting, aggregations and geo queries, spread across shards on many nodes. A B-tree index in a relational database finds rows by an exact value or a prefix. It cannot cheaply answer "which documents contain these words, ranked by how well they match". Example: a bookstore search for "great american novel" under $15, ranked by relevance, with a count per category beside the results.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is an inverted index, and why does it make keyword search fast?</summary>
+
+An **inverted index** maps each term to the list of documents that contain it, called its postings list. Finding every book with "lazy" becomes one lookup of "lazy" instead of a scan of every document. It is a copy of the data organized for retrieval, built when documents are indexed. It answers "which documents match", not "what is this document's price". For sorting and aggregations Elasticsearch uses **doc values**, which store one field for all documents in a columnar layout.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is the difference between a <code>text</code> field and a <code>keyword</code> field, and what does an analyzer do?</summary>
+
+A `text` field goes through an **analyzer** when it is indexed: character filters, exactly one tokenizer, then token filters such as lowercasing or stemming. "The QUICK brown foxes jumped" becomes terms like `quick`, `brown`, `fox`, `jump`. The query string goes through the same analyzer, so a search for "Quick fox" still matches. A `keyword` field is indexed as one exact value, which suits IDs, tags, exact filters, sorting and aggregations. A common mapping indexes a title both ways: `text` for search and a `keyword` sub-field for sorting.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · You index a document and search for it straight away. It is not found. Why?</summary>
+
+Elasticsearch is **near real-time**. A new document sits in an in-memory buffer until a **refresh** writes it to a new segment and opens that segment for search. By default a refresh runs every second, but only on indices that have received a search in the last 30 seconds. An idle shard refreshes when the next search arrives. You can make a write wait with the `?refresh` option or call the refresh API, at the cost of more, smaller segments.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · How does Elasticsearch decide which shard holds a document, and why can't you change the primary shard count in place?</summary>
+
+It hashes the **routing value**, which is the document's `_id` by default, and takes it modulo the number of primary shards. Changing the shard count would change where every document belongs, so `number_of_shards` is fixed when the index is created. To change it you split or shrink the index, or reindex into a new one. Custom routing, for example by `user_id`, puts all of one user's documents on one shard, so a search for that user hits one shard instead of all of them. The risk is a hot shard when one routing value is much bigger than the rest.
+
+</details>
+
 ### 🔑 Concepts and Modeling
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What is the difference between a <code>keyword</code> field and a <code>text</code> field?</summary>
+<summary><strong>Q6 · Mid</strong> · Why not simply map every field of your document?</summary>
 
-A `keyword` field is treated as one whole value, which suits exact lookups and sorting, like an `id`. A `text` field is tokenized, so searches can ask whether a title contains a word. Choosing the type in the **mapping** decides what each field can do.
-
-</details>
-
-<details>
-<summary><strong>Q2 · Mid</strong> · Why not simply map every field of your document?</summary>
-
-Every mapped field adds memory overhead to each index. If a `User` has 10 fields and you only search by 2, mapping all 10 wastes memory on 8. A lot of query performance tuning happens through the mapping and cluster parameters, so map only what you search on.
+Every mapped field costs heap memory and disk. With dynamic mapping on, Elasticsearch creates a mapping for every new field it sees, so documents with arbitrary keys cause a **mapping explosion**. That is why `index.mapping.total_fields.limit` defaults to 1000. Map only the fields you search, filter, sort or aggregate on, and turn dynamic mapping off for the rest. For arbitrary key-value data, the `flattened` type maps the whole object as one field.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · Should book reviews be nested in the book document or stored in a separate index?</summary>
+<summary><strong>Q7 · Senior</strong> · Should book reviews be nested in the book document or stored in a separate index?</summary>
 
-It depends on update and query patterns. If reviews rarely change and are queried often, nesting them in the book documents is efficient. If they update often, use a separate index. This mirrors the normalization versus denormalization trade-off. Remember that Elasticsearch is not relational, so you want queries answered by 1 or 2 queries on denormalized data.
+It depends on update and query patterns. A `nested` field stores each review as a separate hidden document beside the book, so a query can require that the same review says "excellent" and has a rating of at least 4. A plain array of objects loses that pairing. The costs:
+
+- Changing one review reindexes the whole book with all its reviews.
+- Nested queries are more expensive.
+- One document may hold at most 10,000 nested objects by default.
+
+Nest reviews that rarely change and are read with the book. Put frequently written or unbounded reviews in their own index. This mirrors the denormalization trade-off in SQL.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Two clients update the same document at once. How do you avoid lost updates?</summary>
+<summary><strong>Q8 · Senior</strong> · Two clients update the same document at once. How do you avoid lost updates?</summary>
 
-Use **optimistic concurrency control** with the document's `_version`. An update that names the expected version fails with an error if the version has changed, and the client can retry. Also prefer the `_update` endpoint for partial changes, so you do not overwrite other fields by sending the entire document. Requests may reach nodes out of order, so explicit update semantics matter.
+Use **optimistic concurrency control** with sequence numbers. Every write returns `_seq_no` and `_primary_term`. Read the document, then write with `if_seq_no` and `if_primary_term`. If anyone changed it in between, the write fails with a conflict, and the client re-reads and retries. Since 7.0 the internal `_version` cannot be used for this, because a primary failover could reuse a version number. When syncing from a source database, index with `version_type=external` and the source's version, so an older event never overwrites a newer one.
 
 </details>
 
 ### 🔎 Search and Pagination
 
 <details>
-<summary><strong>Q5 · Mid</strong> · Why is Elasticsearch search fast? What is an inverted index?</summary>
+<summary><strong>Q9 · Mid</strong> · How does Elasticsearch rank results by default, and how would you order them by rating instead?</summary>
 
-An **inverted index** maps each token to the documents that contain it. Finding all books with "lazy" is a lookup instead of an `O(n)` scan. It works by copying the data and organizing the copy for retrieval. For sorting and aggregations, **doc values** hold a single field in a columnar, contiguous layout.
-
-</details>
-
-<details>
-<summary><strong>Q6 · Mid</strong> · How does Elasticsearch rank results by default, and how would you order them by rating instead?</summary>
-
-By relevance score, `_score`. Modern Elasticsearch computes it with **BM25** by default, a refinement of TF-IDF: a term scores higher when it is frequent in the document and rare across the index, with diminishing returns for repeats and a correction for document length. You can override the order with a `sort` on one or more fields (such as rating, then `_score`), a script, or a nested sort. Sorting reads **doc values**, so sort on `keyword` or numeric fields, not tokenized `text`.
+By relevance score, `_score`. Elasticsearch has computed it with **BM25** by default since 5.0. BM25 refines TF-IDF: a term scores higher when it is frequent in the document and rare across the index, with diminishing returns for repeats and a correction for document length. You can override the order with a `sort` on one or more fields (such as rating, then `_score`), a script, or a nested sort. Sorting reads **doc values**, so sort on `keyword` or numeric fields, not tokenized `text`.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · A user pages deep into results with <code>from</code> and <code>size</code> and it gets slow. Why, and what do you use instead?</summary>
+<summary><strong>Q10 · Senior</strong> · What is the difference between query context and filter context, and where does a price range belong?</summary>
 
-Past about 10,000 results the cluster must retrieve and sort all the preceding documents on every request, which is very expensive. Use `search_after`, which starts each page from the sort values of the last result. The trade-offs: the client must keep state, you can only move forward with no random page access, and results can miss documents if data is updated or deleted between pages.
-
-</details>
-
-<details>
-<summary><strong>Q8 · Staff</strong> · You need a stable view while a user pages through results that are being updated. What do you do?</summary>
-
-Combine a **point in time** (PIT) with `search_after`. Create a PIT, search with it, add `search_after` for later pages, and close the PIT when done. It gives a consistent view even while the index changes. The cost is more overhead than the other pagination methods, since it is stateful.
+**Query context** asks "how well does this document match?" and computes a score. **Filter context** asks a yes-or-no question and skips scoring. Filters are faster, use less CPU, and Elasticsearch caches the ones used often. For "great books under $15 in Fiction", put the `match` on title in `must`, and the price range and the category `term` in `filter`. A range in `must` still works, but it spends effort scoring a condition that is really yes or no, and it loses the filter cache.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · You are designing a Yelp-style "Italian restaurants within 2 miles, sorted by rating" search. How does Elasticsearch fit?</summary>
+<summary><strong>Q11 · Senior</strong> · A user pages deep into results with <code>from</code> and <code>size</code> and it gets slow. Why, and what do you use instead?</summary>
 
-Map the location as `geo_point`, or `geo_shape` for delivery zones or boundaries. Run a `geo_distance` query combined with other filters in a `bool` query, then sort by rating. Under the hood it uses structures such as geohashes, BKD trees and R-tree-like structures, so queries stay fast across millions of documents.
+Each shard must load the hits for the requested page plus every earlier page, and the coordinating node sorts them all. Page 500 costs far more than page 1. By default Elasticsearch refuses to page past 10,000 hits this way (`index.max_result_window`). Use `search_after`: pass the sort values of the last hit, with a unique tiebreaker in the sort. The trade-offs: the client keeps state, you can only move forward, and without a point in time a refresh between requests can make hits skip or repeat across pages.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Staff</strong> · You need a stable view while a user pages through results that are being updated. What do you do?</summary>
+
+Open a **point in time** (PIT) and run each `search_after` request against it. A PIT is a lightweight view of the index as it was when opened, so refreshes do not shift results between pages. Every PIT search also adds an implicit `_shard_doc` tiebreaker. The cost: an open PIT stops old segments from being deleted after merges, so it holds extra disk and file handles until it expires or is closed. Keep `keep_alive` short and close the PIT when done. The scroll API is no longer recommended for deep pagination.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Senior</strong> · You are designing a Yelp-style "Italian restaurants within 2 miles, sorted by rating" search. How does Elasticsearch fit?</summary>
+
+Map the location as `geo_point`, and use `geo_shape` for delivery zones or boundaries. Put a `geo_distance` filter of 2 miles and a `term` filter on cuisine in the bool query's filter context, then sort by rating. Lucene indexes points in a **block k-d (BKD) tree**, the structure it also uses for numeric ranges, so it narrows latitude and longitude together. A B-tree on latitude alone would still return a whole band of the globe. Shapes are split into triangles that are stored in a BKD tree, and geohash or geotile grids are used in aggregations, such as clustering pins on a map.
 
 </details>
 
 ### 🏗️ Cluster Internals
 
 <details>
-<summary><strong>Q10 · Mid</strong> · Walk me through the node types in a cluster.</summary>
+<summary><strong>Q14 · Mid</strong> · Walk me through the node roles in a cluster.</summary>
 
-The **master** node coordinates the cluster and is the only one that can add or remove nodes or create and delete indices. **Data** nodes store data and run searches. **Coordinating** nodes receive client requests, send them to the right nodes and merge results. **Ingest** nodes transform data before indexing, and **machine learning** nodes handle ML tasks. One instance can hold several roles, and big deployments use dedicated hosts.
+- **Master-eligible** nodes: one is elected master and manages the cluster state, such as index creation, shard allocation and membership.
+- **Data** nodes store shards and run indexing and searches. They can be split into hot, warm, cold and frozen tiers.
+- **Ingest** nodes run pipelines that transform documents before indexing.
+- **ML** nodes run machine learning jobs.
+
+Coordination is not a role. Every node coordinates the requests it receives, and a node with no roles is a coordinating-only node. One node can hold several roles. Large clusters separate dedicated master nodes from data nodes.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · Walk me through how a search executes across shards.</summary>
+<summary><strong>Q15 · Senior</strong> · Walk me through how a search executes across shards.</summary>
 
 The coordinating node distributes the query to the relevant shards, which run it in parallel. In the **query phase** each shard returns matching document IDs and scores, and the coordinating node merges and sorts them. In the **fetch phase** it pulls the `_source` for the top IDs. The cheapest queries avoid loading `_source` documents, for example aggregation-only queries or ones that read only fields kept in the index.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Senior</strong> · What are shards and replicas for? How do you scale for more data versus more read traffic?</summary>
+<summary><strong>Q16 · Senior</strong> · What are shards and replicas for? How do you scale for more data versus more read traffic?</summary>
 
 **Shards** split documents and their index structures across nodes, which scales data and performance. **Replicas** are exact copies of shards. They give high availability and more read throughput, since the coordinating node can spread searches across primary and replica copies. Read throughput scales with the number of copies: if one copy of a shard handles `X` searches per second, a primary plus `Y` replicas handles about `X * (Y + 1)`, all else equal. Replicas do not help writes, since every write is applied to every copy. Add shards for more data or write volume (the shard count is fixed when the index is created, short of a split or reindex), and add replicas for read traffic and availability. Each shard maps 1:1 to a Lucene index.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Senior</strong> · Why are Lucene segments immutable, and what does that do to updates and deletes?</summary>
+<summary><strong>Q17 · Senior</strong> · Why are Lucene segments immutable, and what does that do to updates and deletes?</summary>
 
 Immutable segments are easy to cache and compress, simplify concurrent reads, make crash recovery easier and make writes fast, since new documents go to new segments. A delete only marks the document as deleted, and an update is a soft delete plus a new insert. The old data is cleaned up when segments merge. So updates cost more than inserts, and Elasticsearch suits rapidly changing data poorly.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · Searching "bill nye": "bill" has millions of postings and "nye" a few hundred. How should the engine execute it?</summary>
+<summary><strong>Q18 · Senior</strong> · An index request returns success and the node crashes a second later. Why is the document not lost?</summary>
 
-The query planner uses statistics on fields, popular keywords and document lengths to choose a plan. A good plan starts from the rare term, "nye", and intersects with or checks the common one, instead of scanning the millions of "bill" entries first. The plans can differ by orders of magnitude in cost.
+Because of the **translog**. Lucene only persists data during a commit, which is too expensive to run on every write. So each shard copy also appends the operation to its translog. By default (`index.translog.durability=request`) Elasticsearch acknowledges a write only after the translog is fsynced on the primary and every allocated replica. On restart, operations since the last Lucene commit are replayed from it. A **flush** is a Lucene commit plus a new translog. Setting durability to `async` (fsync every 5 seconds by default) buys throughput but can lose recent acknowledged writes. Refresh controls visibility, while the translog and flush control durability.
 
 </details>
 
 <details>
-<summary><strong>Q15 · Staff</strong> · You run a large cluster. How would you split node roles and hardware, and handle old data that is rarely queried?</summary>
+<summary><strong>Q19 · Staff</strong> · Searching "bill nye": "bill" has millions of postings and "nye" a few hundred. How should the engine execute it?</summary>
 
-Use dedicated hosts per role when the cluster is large. Ingest hosts are typically CPU bound with many processors, while data hosts need high disk I/O or more memory. Coordinating nodes act as the frontend, and a master-eligible set elects one active master, with the others on standby. Data nodes can be **hot, warm, cold or frozen**, depending on how likely the data is to be queried, such as recent data, and whether it can change. That keeps cheap storage for old data without slowing recent searches.
+Start from the rare term. Postings lists are sorted by document ID, so Lucene can **leapfrog**: take the next "nye" document, then skip ahead in the "bill" list to that ID instead of walking its millions of entries. The work scales with the few hundred "nye" candidates. For the phrase it then checks positions only on those candidates, confirming that "nye" comes right after "bill". This runs inside Lucene on each shard, not in a planner on the coordinating node, and the choices can differ in cost by orders of magnitude.
+
+</details>
+
+<details>
+<summary><strong>Q20 · Staff</strong> · You run a large cluster. How would you split node roles and hardware, and handle old data that is rarely queried?</summary>
+
+Use dedicated hosts per role when the cluster is large. Ingest hosts are typically CPU bound with many processors, while data hosts need high disk I/O or more memory. Run three dedicated master-eligible nodes so one can fail and a majority remains. Put data nodes into **hot, warm, cold and frozen** tiers by how often the data is queried and whether it still changes, and let a lifecycle policy move indices to cheaper tiers as they age. Recent searches stay fast while old data sits on cheap storage.
+
+</details>
+
+<details>
+<summary><strong>Q21 · Staff</strong> · How many shards should an index have?</summary>
+
+Elastic's general guidance is shards of 10 GB to 50 GB with under about 200 million documents each. Too many small shards is **oversharding**. Every shard and segment carries memory and CPU overhead, and each shard searches on one thread, so searching a thousand 50 MB shards costs far more than one 50 GB shard. Shards that are too large slow searches and recovery after a failure. For time-based data, roll over to a new index by size or age instead of guessing one shard count up front. By default a cluster also caps each node at 1,000 non-frozen shards.
+
+</details>
+
+<details>
+<summary><strong>Q22 · Staff</strong> · How does Elasticsearch elect a master without a split brain?</summary>
+
+Master-eligible nodes form a **voting configuration**. Electing a master or committing a new cluster state needs a majority of it. Since 7.0 Elasticsearch maintains that configuration itself as nodes join and leave, so a network split leaves at most one side with a majority, and the docs say it cannot suffer split brain however it is configured. Run three master-eligible nodes so losing one keeps a majority. With an even number, Elasticsearch leaves one node out of the voting configuration, so an even split still leaves one side able to proceed.
 
 </details>
 
 ### 🎤 Interview Judgment
 
 <details>
-<summary><strong>Q16 · Senior</strong> · Where does Elasticsearch sit in a typical design, and where is the source of truth?</summary>
+<summary><strong>Q23 · Senior</strong> · Where does Elasticsearch sit in a typical design, and where is the source of truth?</summary>
 
 The authoritative data stays in a store like Postgres or DynamoDB. Writes go there, then **change data capture** feeds a pipeline that denormalizes and indexes into Elasticsearch, and search reads hit Elasticsearch. The index is eventually consistent and fed asynchronously.
 
 </details>
 
 <details>
-<summary><strong>Q17 · Staff</strong> · What goes wrong if the CDC pipeline fails or lags?</summary>
+<summary><strong>Q24 · Staff</strong> · What goes wrong if the CDC pipeline fails or lags?</summary>
 
-The search index drifts from the source of truth, so users see stale or missing results. That is one of the most common sources of bugs with Elasticsearch. Design for it: monitor the lag, make the pipeline retryable, and accept that results can be stale, sometimes significantly. Do not use the index for anything that must be current.
+The search index drifts from the source of truth, so users see stale or missing results. That is one of the most common sources of bugs with Elasticsearch. Design for it:
+
+- Monitor the lag.
+- Make the pipeline retryable and idempotent. Use the source row's ID as `_id` and its version as an external version, so replays and out-of-order events cannot roll a document back.
+- Keep a way to rebuild the index from the source.
+
+Do not use the index for anything that must be current.
 
 </details>
 
 <details>
-<summary><strong>Q18 · Senior</strong> · Can you use Elasticsearch as your primary database?</summary>
+<summary><strong>Q25 · Senior</strong> · Can you use Elasticsearch as your primary database?</summary>
 
-Usually not. It is a search engine first, and earlier versions had consistency and durability problems. It is built for read-heavy work, so a write-heavy workload needs another option or a write buffer. Fields such as like counts or impression counts that update constantly make it struggle, because every update is a soft delete plus insert.
+Usually not. It is a search engine first, and earlier versions had consistency and durability problems. New writes only become searchable after a refresh, and there are no multi-document transactions. It is built for read-heavy work, so a write-heavy workload needs another option or a write buffer. Fields such as like counts or impression counts that update constantly make it struggle, because every update is a soft delete plus an insert.
 
 </details>
 
 <details>
-<summary><strong>Q19 · Mid</strong> · When should you not reach for Elasticsearch at all?</summary>
+<summary><strong>Q26 · Mid</strong> · When should you not reach for Elasticsearch at all?</summary>
 
 When your data is small, under about 100k documents, or rarely changes. A simple query against the primary store, for example Postgres with a full-text index, may be enough and faster. Only introduce Elasticsearch when that proves insufficient, and be ready to justify the choice.
 
 </details>
 
 <details>
-<summary><strong>Q20 · Staff</strong> · An interviewer says "pretend Elasticsearch does not exist". Which of its ideas would you reuse?</summary>
+<summary><strong>Q27 · Staff</strong> · An interviewer says "pretend Elasticsearch does not exist". Which of its ideas would you reuse?</summary>
 
-Reuse **immutability** at the right layer, which helps caching, compression and simpler concurrency. Separate query execution from storage, as coordinating and data nodes do. Index for your access patterns, with an inverted index for lookups and columnar doc values for sorting. Use a query planner with statistics. Remember the cost of distribution, which is consistency and partition trade-offs.
+Reuse **immutability** at the right layer, which helps caching, compression and simpler concurrency. Separate query execution from storage, as coordinating and data nodes do. Index for your access patterns, with an inverted index for lookups and columnar doc values for sorting. Drive the cheapest, most selective condition first. Remember the cost of distribution, which is consistency and partition trade-offs.
 
 </details>
+
+### 🪤 Spot the Mistake
+
+Each claim below appears in popular Elasticsearch explainers, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "Elasticsearch ranks results with TF-IDF by default."</summary>
+
+Outdated. Elasticsearch 5.0 made **BM25** the default. It keeps the TF-IDF idea of rewarding frequent-in-document, rare-in-index terms, but it caps how much repeated terms add and normalizes for field length.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "A document is searchable as soon as the index call returns."</summary>
+
+Search is near real-time. A document becomes searchable after the next **refresh**, which runs every second by default on indices that have been searched in the last 30 seconds. Use the `?refresh` option on the write when a test or a flow needs read-your-writes.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "If one shard copy handles X searches per second, Y replicas give you X × Y, and they speed up writes too."</summary>
+
+A primary plus `Y` replicas is `Y + 1` copies, so reads scale to about `X * (Y + 1)`. Writes do not scale at all: every write is applied to every copy, so replicas add write work. To raise write throughput, add primary shards.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "<code>search_after</code> guarantees you never miss or repeat a document across pages."</summary>
+
+Only against a fixed view. If a refresh happens between requests, the order can change and hits can be skipped or repeated. Open a **point in time** and include a unique tiebreaker in the sort, which a PIT adds for you as `_shard_doc`.
+
+</details>
+
+<details>
+<summary><strong>M5</strong> · "Set <code>minimum_master_nodes</code> to N/2 + 1 or the cluster will split-brain."</summary>
+
+Outdated. Since 7.0 that setting is ignored. Elasticsearch maintains a voting configuration of master-eligible nodes itself, needs a majority of it to elect a master, and does not suffer split brain however it is configured.
+
+</details>
+
+### 📖 Sources
+
+- Elastic, [Near real-time search](https://www.elastic.co/docs/manage-data/data-store/near-real-time-search), [Translog settings](https://www.elastic.co/docs/reference/elasticsearch/index-settings/translog) and [_routing field](https://www.elastic.co/docs/reference/elasticsearch/mapping-reference/mapping-routing-field). Covers refresh and its 1-second default, translog durability and flush, and how a document is routed to a shard.
+- Elastic, [Paginate search results](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/paginate-search-results), [Optimistic concurrency control](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/optimistic-concurrency-control) and [Query DSL](https://www.elastic.co/docs/explore-analyze/query-filter/languages/querydsl). Covers the 10,000-hit window, `search_after` with a point in time, `if_seq_no` and `if_primary_term`, and query versus filter context.
+- Elastic, [Size your shards](https://www.elastic.co/docs/deploy-manage/production-guidance/optimize-performance/size-shards), [Voting configurations](https://www.elastic.co/docs/deploy-manage/distributed-architecture/discovery-cluster-formation/modules-discovery-voting) and [Breaking changes in 7.0](https://www.elastic.co/guide/en/elasticsearch/reference/7.0/breaking-changes-7.0.html). Covers oversharding and the 10–50 GB guidance, majority-based master election, and why internal versions and `minimum_master_nodes` were retired.
+- Shane Connelly (Elastic), [Practical BM25, Part 1](https://www.elastic.co/blog/practical-bm25-part-1-how-shards-affect-relevance-scoring-in-elasticsearch). Covers BM25 becoming the default in 5.0 and how per-shard statistics affect scores.
+- Adrien Grand, [Running slow queries with Apache Lucene](https://2017.berlinbuzzwords.de/sites/2017.berlinbuzzwords.de/files/media/documents/bbuzz_2017_slow_queries.pdf). Covers how Lucene leapfrogs sorted postings lists in a conjunction and checks phrase positions only on the candidates.
 
 ## 📚 Related Concepts
 

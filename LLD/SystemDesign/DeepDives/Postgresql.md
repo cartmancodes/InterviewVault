@@ -886,153 +886,280 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🔍 Reads and Indexing
+### 🧱 Fundamentals: Tables, Transactions and the Log
 
 <details>
-<summary><strong>Q1 · Mid</strong> · A teammate wants to index every column of the posts table "to make everything fast". What do you say?</summary>
+<summary><strong>Q1 · Mid</strong> · Why do relational schemas split data into tables linked by foreign keys, and when would you break that rule?</summary>
 
-Don't. Every index makes **writes slower** because each one must be updated and gets its own WAL entries, it uses disk space, and the planner may ignore it if a sequential scan looks cheaper. Index the columns your real queries filter, join or sort on, then check that the planner uses them.
+Splitting data into tables is **normalization**: a user's name lives once in `users`, and each post points to it with a **foreign key** (`user_id REFERENCES users(id)`). Nothing is duplicated, a rename updates one row, and PostgreSQL rejects a post whose user does not exist. Many-to-many links, such as likes, get a join table keyed by `(user_id, post_id)`. You **denormalize** on purpose when a read is hot and the join is costly. For example, you might store a `like_count` on each post, and accept that it can briefly disagree with the likes table.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Users need to search posts by text, filter by metadata and find posts near them. Do you add Elasticsearch, MongoDB and a geo database?</summary>
+<summary><strong>Q2 · Mid</strong> · What does an index do, and why is a B-tree the default?</summary>
+
+Without an index, `WHERE email = ?` scans every row. A **B-tree** keeps the indexed values sorted in a shallow tree, so PostgreSQL finds one value, or the start of a range, in a few page reads and then walks forward in order. That one structure serves equality, ranges such as `created_at > ?` and `ORDER BY` on the indexed columns, which is why it is the default. PostgreSQL creates one automatically for every primary key and unique constraint. For a multicolumn index, the leftmost columns matter most: `(user_id, created_at)` serves `WHERE user_id = ?` well, but `WHERE created_at > ?` alone can use it efficiently only through a skip scan, which pays off only when there are few distinct `user_id` values. Otherwise the whole index must be read, and the planner usually prefers a sequential scan.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What does each letter of ACID guarantee? Use a money transfer.</summary>
+
+Moving $100 from savings to checking is two updates in one transaction.
+
+- **Atomicity:** both updates happen or neither does. A crash between them rolls the transaction back.
+- **Consistency:** constraints hold after every transaction. A `CHECK (balance >= 0)` rejects a transfer that would overdraw.
+- **Isolation:** concurrent transactions do not see each other's half-finished work. How strictly depends on the isolation level.
+- **Durability:** once `COMMIT` returns, the transfer survives a crash, because its WAL records are on disk.
+
+ACID consistency means "constraints hold". It is not CAP consistency.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is MVCC, and why don't readers block writers in PostgreSQL?</summary>
+
+**Multiversion concurrency control** means an `UPDATE` writes a new version of the row instead of overwriting it, and every statement reads from a snapshot of committed versions. A report can scan a table while other sessions update it, and neither waits for the other: reading never blocks writing and writing never blocks reading. Two writers to the same row still wait for each other. The cost is old row versions, called dead tuples, which **VACUUM** must later clean up.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · Walk me through what happens when PostgreSQL commits a write. Why isn't it slow?</summary>
+
+The change is applied to pages in the shared buffer cache, marking them dirty, and a **WAL record** describing it is created. At commit only the WAL is flushed to disk, a sequential write, and at that point the transaction is durable. The dirty data pages reach the data files later, in batches, through the background writer and checkpoints. After a crash PostgreSQL replays the WAL to redo any changes not yet in the data files. When many small transactions commit at once, one WAL flush can cover several of them.
+
+</details>
+
+<details>
+<summary><strong>Q6 · Mid</strong> · How does a read replica stay in sync, and what is the difference between synchronous and asynchronous replication?</summary>
+
+With **streaming replication**, the primary streams its WAL records to the standby, which replays them. A standby that also serves read-only queries is a **hot standby**. Replication is **asynchronous** by default: the primary acknowledges the client without waiting, which is fastest, but writes the standby has not received are lost if the primary dies. With **synchronous** replication the primary waits until a standby confirms it has the commit record, so a committed write exists on two nodes, at the cost of added latency on every commit.
+
+</details>
+
+### 🔍 Reads and Indexing
+
+<details>
+<summary><strong>Q7 · Mid</strong> · A teammate wants to index every column of the posts table "to make everything fast". What do you say?</summary>
+
+Don't. Every index makes **writes slower**, because each one must be updated and gets its own WAL entries. It uses disk space, and the planner may ignore it if a sequential scan looks cheaper. Index the columns your real queries filter, join or sort on, then check with `EXPLAIN` that the planner uses them.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Mid</strong> · Users need to search posts by text, filter by metadata and find posts near them. Do you add Elasticsearch, MongoDB and a geo database?</summary>
 
 Start with PostgreSQL alone. **GIN** indexes give full-text search (`tsvector`) and fast `JSONB` queries, and **PostGIS** with a GiST index handles "within 5 km" queries. This keeps the architecture simple and cheaper to run. Reach for Elasticsearch only for needs the built-in search can't meet: faceted search, fuzzy or search-as-you-type, advanced relevancy, or distributed search over very large data. A rough rule of thumb is that Postgres full-text search works well up to tens of millions of documents.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · The profile page runs <code>WHERE user_id = ? ORDER BY created_at DESC</code> and selects only title and created_at. How would you make it fast?</summary>
+<summary><strong>Q9 · Senior</strong> · The profile page runs <code>WHERE user_id = ? ORDER BY created_at DESC</code> and selects only title and created_at. How would you make it fast?</summary>
 
-Add an index that serves both the filter and the ordering, for example on `(user_id, created_at)`, so rows come back already sorted. To skip the table fetch, make it a **covering index** by adding `INCLUDE (title)`, so the whole query is answered from the index. The trade-off is a bigger index and slightly slower writes.
-
-</details>
-
-<details>
-<summary><strong>Q4 · Senior</strong> · Most rows in the users table are soft-deleted, but queries only ever look up active users by email. What index do you build?</summary>
-
-A **partial index**: `CREATE INDEX ... ON users(email) WHERE status = 'active'`. It indexes only the rows queries need, so it is smaller, faster to scan and cheaper to maintain on writes. The catch is that it only helps queries whose predicate matches the index condition.
+Add an index that serves both the filter and the ordering, for example on `(user_id, created_at)`, so rows come back already sorted. To skip the table fetch, make it a **covering index** by adding `INCLUDE (title)`, so the query can run as an index-only scan. `INCLUDE` columns are payload, not sort keys, so `created_at` must be a key column, not an included one. The trade-off is a bigger index and slightly slower writes.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Estimate: a service needs about 30K simple indexed reads per second and 8K inserts per second. How do you decide whether one PostgreSQL node is enough?</summary>
+<summary><strong>Q10 · Senior</strong> · Most rows in the users table are soft-deleted, but queries only ever look up active users by email. What index do you build?</summary>
 
-Reads are comfortable: simple indexed lookups run at tens of thousands per second on one node (often 50K or more), as long as the working set fits in RAM. Writes are the part to check, because every commit waits on a **WAL flush**. A rough planning figure is roughly 10-20k simple writes per second for a tuned node, depending on hardware and query shape, because WAL flushes rather than core count usually set the ceiling, and fewer for updates that touch several indexes. So 8K inserts is plausible on a tuned node with concurrent connections and batched (group) commits, but it is close enough to the ceiling that you benchmark on real hardware and plan the next steps: batching, write offloading, partitioning, then sharding. Replicas add read capacity and availability, not write capacity.
+A **partial index**: `CREATE INDEX ... ON users(email) WHERE status = 'active'`. It indexes only the rows queries need, so it is smaller, faster to scan and cheaper to maintain on writes. The catch is that it only helps queries whose `WHERE` clause implies the index condition.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Staff</strong> · Latency has crept up as the dataset grew and the working set no longer fits in RAM. How do you diagnose and fix it?</summary>
+<summary><strong>Q11 · Senior</strong> · A query that used to take 5 ms now takes 2 seconds. How do you find out why?</summary>
 
-Performance drops significantly once the **working set exceeds available RAM**, because queries that hit memory are orders of magnitude faster than ones that hit disk. First confirm it is cache misses rather than a missing index. Then you can add RAM, trim index size with partial or covering indexes, and partition by time so recent hot data stays cached while old partitions sit on cheaper storage. If one node still can't hold the hot set, shard. Replicas help throughput but each still needs its own hot set in memory.
+Run `EXPLAIN ANALYZE` on it. It shows the plan the planner chose, the estimated and actual row counts at each step, the time spent, and buffer hits versus disk reads. Common findings:
+
+- A sequential scan where you expected an index scan, because the index is missing or the predicate cannot use it.
+- Estimates far from actual rows, from stale statistics. Run `ANALYZE`.
+- Many disk reads, meaning the working set no longer fits in memory.
+
+Fix the specific cause, then re-check the plan.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · Estimate: a service needs about 30K simple indexed reads per second and 8K inserts per second. How do you decide whether one PostgreSQL node is enough?</summary>
+
+Reads are comfortable: simple indexed lookups run at tens of thousands per second on one node (often 50K or more), as long as the working set fits in RAM. Writes are the part to check, because every commit waits on a **WAL flush**. A rough planning figure is about 5,000 simple inserts per second per core, and fewer for updates that touch several indexes. So 8K inserts is plausible on a multi-core node, especially with batched inserts and many concurrent commits sharing one WAL flush. It is close enough to the limit that you benchmark on real hardware and plan the next steps: batching, write offloading, partitioning, then sharding. Replicas add read capacity and availability, not write capacity.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Staff</strong> · Latency has crept up as the dataset grew and the working set no longer fits in RAM. How do you diagnose and fix it?</summary>
+
+Performance drops sharply once the **working set exceeds available RAM**, because queries served from memory are orders of magnitude faster than ones that read disk. First confirm it with `EXPLAIN (ANALYZE, BUFFERS)`: many buffers read rather than hit means cache misses, not a missing index. Then add RAM, shrink indexes with partial indexes, and partition by time so recent hot data stays cached while old partitions sit on cheaper storage. If one node still can't hold the hot set, shard. Replicas help throughput, but each still needs the hot set in its own memory.
 
 </details>
 
 ### ✍️ Writes and Scaling
 
 <details>
-<summary><strong>Q7 · Mid</strong> · Walk me through what happens when PostgreSQL commits a write. Why isn't it slow?</summary>
+<summary><strong>Q14 · Mid</strong> · Why does PostgreSQL need a connection pooler such as PgBouncer when you run many application instances?</summary>
 
-The change is applied to dirty pages in the shared buffer cache and a **WAL record** is created, both in memory. At commit the WAL is flushed to disk as a sequential write, and at that point the transaction is durable. The dirty data pages reach the data files later through the background writer in batches. Commit latency is therefore bounded by the WAL flush, and a crash is recovered by replaying the WAL.
-
-</details>
-
-<details>
-<summary><strong>Q8 · Mid</strong> · Why does PostgreSQL need a connection pooler such as PgBouncer when you run many application instances?</summary>
-
-PostgreSQL forks a new OS process per connection, so hundreds of connections burn memory and CPU on context switching. A pooler multiplexes many application connections onto a small pool of database connections. Without one, scaling out stateless app servers can overwhelm the database even when the query load is modest.
+PostgreSQL forks a new OS process per connection, and `max_connections` defaults to about 100. Hundreds of connections burn memory and CPU on context switching. A pooler multiplexes many application connections onto a small pool of database connections. Without one, scaling out stateless app servers can exhaust the database's connections even when the query load is modest.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · Write load has outgrown one node. What options do you try, and in what order?</summary>
+<summary><strong>Q15 · Senior</strong> · Write load has outgrown one node. What options do you try, and in what order?</summary>
 
-Go from cheapest to most complex. **Vertical scaling** (faster NVMe, more RAM, more cores) is the easy first step. **Batching** many inserts into one transaction comes next, with the risk that a crash loses the in-memory batch. **Write offloading** pushes non-critical writes (analytics, logs, last-seen) through a queue like Kafka to background workers. **Partitioning** splits big tables, and **sharding** is last because it adds cross-shard queries and operational overhead.
-
-</details>
-
-<details>
-<summary><strong>Q10 · Senior</strong> · How does time-based table partitioning help a posts table that grows by millions of rows a month?</summary>
-
-Sessions can write to different partitions at once, and index updates touch only the relevant partition. Reads for recent posts scan only recent partitions instead of years of history. You can also keep recent partitions on fast storage and move older ones to cheaper storage. It fits data with a natural lifecycle, and it does not add more machines, so it won't solve a throughput limit on its own.
+Go from cheapest to most complex. **Vertical scaling** (faster NVMe, more RAM, more cores) is the easy first step. **Batching** many inserts into one transaction comes next, with the risk that a crash loses the batch still buffered in the application. **Write offloading** pushes non-critical writes (analytics, logs, last-seen) through a queue like Kafka to background workers. **Partitioning** splits big tables, and **sharding** is last, because it adds cross-shard queries and operational overhead.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · Which writes would you move out of the synchronous request path, and what do you give up?</summary>
+<summary><strong>Q16 · Senior</strong> · How does time-based table partitioning help a posts table that grows by millions of rows a month?</summary>
+
+Inserts update only the current partition's smaller indexes. Queries for recent posts touch only recent partitions, because the planner prunes the rest. Retention becomes cheap: dropping or detaching an old partition is far faster than a bulk `DELETE` and creates no vacuum work. You can also move old partitions to cheaper storage. The limits: a primary key or unique constraint must include the partition key, and it adds no machines, so it won't fix a throughput limit on its own. A rule of thumb is to partition once a table is bigger than the server's memory.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Senior</strong> · Which writes would you move out of the synchronous request path, and what do you give up?</summary>
 
 Writes that don't need to be visible immediately: analytics events, activity logs, metrics aggregation and "last seen" timestamps. Send them to a queue and have workers write batches to PostgreSQL or a separate analytics store. You gain throughput and keep user-facing latency low, but the data becomes eventually consistent and you now run and monitor a queue.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · You must shard the posts table. What shard key do you pick and what does it cost?</summary>
+<summary><strong>Q18 · Senior</strong> · An update-heavy table keeps growing on disk and getting slower, though its row count is flat. Why?</summary>
 
-Shard on the column you query by most often, which here is `user_id`, so one user's posts live on one shard and profile reads avoid scatter-gather. The costs: queries across users become cross-shard, schemas must stay consistent across shards, and you operate many databases. PostgreSQL has no built-in sharding (unlike DynamoDB), so you build it yourself or use a managed layer like **Citus**. Only shard when simpler optimizations are exhausted.
+**Bloat**. Under MVCC every `UPDATE` leaves a dead row version behind, and only **VACUUM** marks that space reusable. Autovacuum normally keeps up, but two things stop it:
+
+- A long-running or idle-in-transaction session, which keeps old versions "possibly visible", so they cannot be removed.
+- Autovacuum settings too slow for the update rate.
+
+Standard VACUUM does not shrink the file, it only makes space reusable. Compacting needs a table rewrite, such as `VACUUM FULL`, which locks the table. VACUUM also prevents transaction ID wraparound, so it can't be skipped forever.
+
+</details>
+
+<details>
+<summary><strong>Q19 · Staff</strong> · You must shard the posts table. What shard key do you pick and what does it cost?</summary>
+
+Shard on the column you query by most often, which here is `user_id`, so one user's posts live on one shard and profile reads avoid scatter-gather. The costs: queries across users become cross-shard, schemas must stay consistent across shards, and you operate many databases. PostgreSQL has no built-in sharding (unlike DynamoDB), so you build it yourself or use a layer like **Citus**. Only shard when simpler optimizations are exhausted.
 
 </details>
 
 ### 🔁 Replication and Availability
 
 <details>
-<summary><strong>Q13 · Mid</strong> · Explain synchronous versus asynchronous replication and the trade-off.</summary>
+<summary><strong>Q20 · Senior</strong> · A user publishes a post, refreshes, and the post is missing. What happened and how do you fix it?</summary>
 
-With **asynchronous** replication (the default) the primary acknowledges the client immediately and ships changes in the background. It is fastest, but if the primary dies before replicas catch up, recent writes are lost. With **synchronous** replication the primary waits for at least one replica to acknowledge, so a committed write exists on multiple nodes, at the cost of added latency on every write.
-
-</details>
-
-<details>
-<summary><strong>Q14 · Senior</strong> · A user publishes a post, refreshes, and the post is missing. What happened and how do you fix it?</summary>
-
-The read hit a replica that hadn't caught up: **replication lag** broke read-your-writes. Common fixes are to send that user's reads to the primary for a short time after they write, or to read from a synchronous replica for such cases. The trade-off is extra load on the primary, so apply it only to the paths that need it.
+The read hit a replica that hadn't caught up: **replication lag** broke read-your-writes. Common fixes are to send that user's reads to the primary for a short time after they write, or to wait until a replica has replayed past the user's last write. The trade-off is extra load on the primary, so apply it only to the paths that need it.
 
 </details>
 
 <details>
-<summary><strong>Q15 · Senior</strong> · The primary node dies. Walk me through failover and what can go wrong.</summary>
+<summary><strong>Q21 · Senior</strong> · The primary node dies. Walk me through failover and what can go wrong.</summary>
 
-Detect that the primary is down, promote a replica, update the connection information, and repoint applications to the new primary. If replication was asynchronous, writes the replica hadn't received are lost, and the failover itself causes a short unavailability window. Most teams use a managed service like RDS or Cloud SQL, which automates failover.
+Detect that the primary is down, promote a replica, update the connection information, and repoint applications to the new primary. If replication was asynchronous, writes the replica hadn't received are lost, and the failover itself causes a short unavailability window. The old primary must be kept from accepting writes if it comes back, or you get two primaries. Most teams use a managed service like RDS or Cloud SQL, which automates failover.
 
 </details>
 
 <details>
-<summary><strong>Q16 · Staff</strong> · Design replication for a system that needs durable writes and wide read scaling.</summary>
+<summary><strong>Q22 · Staff</strong> · Design replication for a system that needs durable writes and wide read scaling.</summary>
 
-Use a hybrid: keep a small number of **synchronous replicas** so committed data lives on more than one node, and add **asynchronous replicas** to fan out reads. PostgreSQL lets you choose which replicas are synchronous. Reads scale roughly with the number of replicas, but you pay write latency for the synchronous ones and must accept lag on the asynchronous ones. Replication also gives high availability, not only read throughput.
+Use a hybrid. Keep a small set of **synchronous standbys**, chosen with `synchronous_standby_names` (for example `ANY 1` of two), so committed data lives on more than one node and one standby can fail without stalling commits. Add **asynchronous replicas** to fan out reads. Reads scale roughly with the number of replicas, but you pay write latency for the synchronous ones and accept lag on the asynchronous ones. Replication also gives high availability, not only read throughput.
 
 </details>
 
 ### 🔒 Consistency and Choosing PostgreSQL
 
 <details>
-<summary><strong>Q17 · Mid</strong> · "We'll use PostgreSQL because it's ACID compliant." What's missing from that answer?</summary>
+<summary><strong>Q23 · Mid</strong> · "We'll use PostgreSQL because it's ACID compliant." What's missing from that answer?</summary>
 
 It doesn't say how ACID solves your specific race. Name the mechanism: a transaction for atomic multi-step work like a transfer, plus **row-level locking** (`FOR UPDATE`), a stricter isolation level or optimistic concurrency for concurrent conflicts. Interviewers want the mechanism tied to the requirement, not the label.
 
 </details>
 
 <details>
-<summary><strong>Q18 · Senior</strong> · Two users bid on the same auction item at the same time inside transactions. Walk me through how the data goes wrong.</summary>
+<summary><strong>Q24 · Senior</strong> · Two users bid on the same auction item at the same time inside transactions. Walk me through how the data goes wrong.</summary>
 
 Under the default **Read Committed** level both transactions read `maxBid = 90`. A inserts 100 and updates `maxBid`, then commits. B, still working from 90, inserts a 95 bid. B's `UPDATE ... WHERE maxBid < 100` changes 0 rows, but the INSERT still succeeds, leaving a 95 bid recorded after the 100. The check and the write weren't atomic, even though everything was in a transaction.
 
 </details>
 
 <details>
-<summary><strong>Q19 · Staff</strong> · Compare row-level locking, serializable isolation and optimistic concurrency for fixing that. When do you pick each?</summary>
+<summary><strong>Q25 · Staff</strong> · Compare row-level locking, serializable isolation and optimistic concurrency for fixing that. When do you pick each?</summary>
 
-**Row locking** (`SELECT ... FOR UPDATE`) suits cases where you know exactly which rows to lock, like the auction row. It has higher concurrency and no retries, but you must handle deadlocks. **Serializable** is simpler to write for complex multi-table transactions where it's hard to know what to lock, but it tracks dependencies, costs more, and one conflicting transaction is rolled back so the app needs retry logic. **Optimistic concurrency** uses a `version` column and works well when conflicts are rare, but wastes work and retries when they are frequent. PostgreSQL's Repeatable Read is stronger than the SQL standard requires and also prevents phantom reads, but it still allows **write skew**, so it does not replace Serializable for every race.
+- **Row locking** (`SELECT ... FOR UPDATE`) suits cases where you know exactly which row to lock, like the auction row. It needs no retries, but you must handle deadlocks.
+- **Serializable** is simpler to write for complex multi-table transactions where it's hard to know what to lock. It tracks read/write dependencies, and a conflicting transaction fails with a serialization error (`40001`) that the app must retry.
+- **Optimistic concurrency** uses a `version` column and works well when conflicts are rare, but wastes work when they are frequent.
+
+Often simplest: put the check in the write. Run `UPDATE ... SET maxBid = 100 WHERE id = 123 AND maxBid < 100`, and insert the bid only if one row changed. Under Read Committed a concurrent updater waits, then re-checks the `WHERE` against the new row.
 
 </details>
 
 <details>
-<summary><strong>Q20 · Staff</strong> · An interviewer says "PostgreSQL won't scale, use Cassandra". How do you respond, and when are they right?</summary>
+<summary><strong>Q26 · Senior</strong> · Several workers pull jobs from a Postgres table. How do you stop two workers from taking the same job?</summary>
 
-Scalability alone isn't a good reason to leave PostgreSQL, since replication, partitioning and sharding take it a long way. They are right for three cases: **millions of writes per second** (WAL and index I/O dominate even with sharding), **active-active multi-region** writes (single primary, and cross-region sync replication adds latency), and **pure key-value access** where MVCC and the planner are overhead. Then consider Cassandra, CockroachDB, DynamoDB or Redis as fits the case.
+Each worker claims a job with `SELECT ... LIMIT 1 FOR UPDATE SKIP LOCKED`, marks it as running, and commits. `FOR UPDATE` locks the row it picks, and `SKIP LOCKED` makes other workers skip rows already locked instead of waiting, so they take the next job. The job can be enqueued in the same transaction as the business data, which a separate queue cannot offer. The trade-off: it suits modest volumes, and a busy queue table needs vacuuming like any update-heavy table.
 
 </details>
+
+<details>
+<summary><strong>Q27 · Senior</strong> · A payment request is retried after a timeout. How do you make sure it is recorded only once?</summary>
+
+Give each request an **idempotency key** with a unique constraint, and insert with `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING`. The first attempt inserts the row. A retry hits the conflict and inserts nothing, so the caller reads back the stored result. `ON CONFLICT` gives an atomic insert-or-skip, or insert-or-update with `DO UPDATE`, even under high concurrency. A check-then-insert in application code would race.
+
+</details>
+
+<details>
+<summary><strong>Q28 · Staff</strong> · An interviewer says "PostgreSQL won't scale, use Cassandra". How do you respond, and when are they right?</summary>
+
+Scalability alone isn't a good reason to leave PostgreSQL, since replication, partitioning and sharding take it a long way. They are right for three cases: **millions of writes per second** (WAL and index I/O dominate even with sharding), **active-active multi-region** writes (single primary, and cross-region sync replication adds latency), and **pure key-value access**, where MVCC and the planner are overhead. Then consider Cassandra, CockroachDB, DynamoDB or Redis as fits the case.
+
+</details>
+
+### 🪤 Spot the Mistake
+
+Each claim below appears in popular PostgreSQL explainers, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "Repeatable Read still allows phantom reads, so use Serializable to stop them."</summary>
+
+In PostgreSQL, Repeatable Read reads one snapshot for the whole transaction and does not allow phantom reads. That is stronger than the SQL standard requires. What it still allows is serialization anomalies such as write skew, and that is what Serializable adds protection against.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "<code>ON posts(user_id) INCLUDE (title, created_at)</code> covers <code>WHERE user_id = ? ORDER BY created_at DESC</code>."</summary>
+
+It covers the columns but not the order. `INCLUDE` columns are non-key payload, so they cannot be searched or sorted on. PostgreSQL still sorts the rows. Use `(user_id, created_at DESC) INCLUDE (title)`.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "An index-only scan never touches the table."</summary>
+
+Only for pages the **visibility map** marks all-visible. For any other page PostgreSQL must visit the table row to check that it is visible to this transaction. On a busy table that VACUUM has not caught up with, an index-only scan can do as much work as a normal index scan.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "Synchronous replication means you can read your write from the replica."</summary>
+
+With the default `synchronous_commit = on`, the primary waits until the standby has **flushed** the commit record to disk, not until it has **applied** it, so a query on the standby can still miss the write. Only `remote_apply` waits for the change to be visible on the standby, at a much larger commit delay.
+
+</details>
+
+<details>
+<summary><strong>M5</strong> · "Wrapping the check and the write in one transaction makes them safe from races."</summary>
+
+A transaction gives atomicity, not exclusion. Under the default Read Committed level, two transactions can both read the same value and both act on it. Lock the row with `FOR UPDATE`, make the check part of the write with a conditional `UPDATE`, or use Serializable and retry.
+
+</details>
+
+### 📖 Sources
+
+- PostgreSQL docs, [Introduction to MVCC](https://www.postgresql.org/docs/current/mvcc-intro.html), [Transaction Isolation](https://www.postgresql.org/docs/current/transaction-iso.html) and [Explicit Locking](https://www.postgresql.org/docs/current/explicit-locking.html). Covers snapshots, what each isolation level prevents, how Read Committed re-checks a concurrent update, serialization failures and row locks.
+- PostgreSQL docs, [Write-Ahead Logging](https://www.postgresql.org/docs/current/wal-intro.html), [Routine Vacuuming](https://www.postgresql.org/docs/current/routine-vacuuming.html) and [WAL configuration settings](https://www.postgresql.org/docs/current/runtime-config-wal.html). Covers why only the WAL is flushed at commit, dead row versions and VACUUM, and what each `synchronous_commit` level waits for.
+- PostgreSQL docs, [Index-Only Scans and Covering Indexes](https://www.postgresql.org/docs/current/indexes-index-only-scans.html), [Multicolumn Indexes](https://www.postgresql.org/docs/current/indexes-multicolumn.html), [CREATE INDEX](https://www.postgresql.org/docs/current/sql-createindex.html) and [Using EXPLAIN](https://www.postgresql.org/docs/current/using-explain.html). Covers `INCLUDE` columns, the visibility map, leftmost-column rules and reading query plans.
+- PostgreSQL docs, [Log-Shipping Standby Servers](https://www.postgresql.org/docs/current/warm-standby.html), [Replication settings](https://www.postgresql.org/docs/current/runtime-config-replication.html) and [Table Partitioning](https://www.postgresql.org/docs/current/ddl-partitioning.html). Covers streaming replication, `synchronous_standby_names`, partition pruning and dropping old partitions.
+- PostgreSQL docs, [SELECT](https://www.postgresql.org/docs/current/sql-select.html), [INSERT](https://www.postgresql.org/docs/current/sql-insert.html) and [Connection settings](https://www.postgresql.org/docs/current/runtime-config-connection.html). Covers `SKIP LOCKED` for queue tables, `ON CONFLICT` upserts and the `max_connections` default.
 
 ## 📚 Related Concepts
 
