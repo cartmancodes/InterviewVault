@@ -413,95 +413,133 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Why transcode every upload into several bitrates and split the output into segments, instead of serving the original file?</summary>
+
+The original upload uses whatever **codec** and **container** the uploader's camera chose, and many devices cannot play it. Its **bitrate** is also high, and a viewer on a slow network would stall. So the pipeline transcodes into several renditions, each a codec, container and bitrate combination at a different resolution, and splits each into few-second segments. A **manifest** ties it together: the primary manifest lists the renditions and each media manifest lists its segments, so the player can start quickly and switch quality between segments as bandwidth changes. The cost is storage and CPU multiplied by the number of renditions, plus a more complex pipeline.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is a presigned URL, and why does the upload use one?</summary>
+
+A **presigned URL** is an S3 URL carrying a signature that your server made with its own credentials. It grants one operation (here a PUT) on one object key until an expiry time. The client uploads straight to S3 without holding any AWS credentials, and multi-GB bytes never pass through your servers, which would otherwise tie up memory and bandwidth for every concurrent upload. That is why `POST /upload` becomes `POST /presigned_url`: the request carries only metadata and the response carries the URL. The trade-off is that anyone holding the URL can use it until it expires, so keep the expiry short and sign only keys the server chose.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · How does S3 multipart upload work, and what does a dropped connection cost with it?</summary>
+
+You **initiate** an upload and get an upload ID. You then **upload parts**, numbered 1 to 10,000 and each 5 MiB to 5 GiB except the last, and S3 returns an **ETag** for each. When every part is in, you **complete** the upload with the list of part numbers and ETags, and S3 assembles the object. A dropped connection only costs the part in flight, so you retry that part rather than the whole file, and parts can upload in parallel. AWS suggests multipart from about 100 MB. An initiated upload never expires on its own, and its parts are billed until you complete or abort it.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is a CDN, and why does video benefit so much from one?</summary>
+
+A **CDN** (content delivery network) is a fleet of cache servers grouped into points of presence (POPs) near users. A viewer's request goes to a nearby POP. On a miss, the POP fetches the file from the origin (here S3), keeps a copy and serves later requests for the same URL itself. Video segments suit this well: they are large, identical for every viewer, never change once written, and a popular video's segments are requested millions of times. The CDN cuts latency and buffering for distant viewers and takes most of the load and bandwidth off S3, though rarely watched videos still miss and go to the origin.
+
+</details>
+
 ### 🧭 Requirements and Storage
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the core requirements and scale for a YouTube design?</summary>
+<summary><strong>Q5 · Mid</strong> · What are the core requirements and scale for a YouTube design?</summary>
 
 Core features are uploading videos and streaming them. Non-functional needs are high availability over consistency, large videos (tens of GB), low-latency streaming even on low bandwidth, resumable uploads, and scale of about 1M uploads and 100M watches a day. Search, comments, recommendations and view counts are out of scope. With so few features, the non-functional requirements carry the complexity.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Where do you store video metadata and the video bytes, and why?</summary>
+<summary><strong>Q6 · Mid</strong> · Where do you store video metadata and the video bytes, and why?</summary>
 
-At about 1M uploads a day, there are about 365M metadata records a year, so use a horizontally partitionable store such as Cassandra, partitioned by `videoId`. Video bytes go in blob storage like S3. The client uploads directly using a **presigned URL**, so the API becomes `POST /presigned_url` with only metadata in the request, and multi-GB files never pass through application servers.
-
-</details>
-
-<details>
-<summary><strong>Q3 · Mid</strong> · Why transcode every upload into several bitrates and split the output into segments, instead of serving the original file?</summary>
-
-The original upload uses whatever **codec** and **container** the uploader's camera chose, and many devices cannot play it. Its **bitrate** is also high, and a viewer on a slow network would stall. So the pipeline transcodes into several renditions, each a codec, container and bitrate combination at a different resolution, and splits each into few-second segments. A **manifest** ties it together: the primary manifest lists the renditions and each media manifest lists its segments, so the player can start quickly and switch quality between segments as bandwidth changes. The cost is storage and CPU multiplied by the number of renditions, plus a more complex pipeline.
+At about 1M uploads a day, there are about 365M metadata records a year, so use a horizontally partitionable store such as Cassandra, partitioned by `videoId`, since every read is a point lookup by ID. Video bytes go in blob storage like S3, uploaded directly by the client with a presigned URL. The metadata row holds only small fields and pointers to the bytes, such as the manifest URL. Keeping them apart lets each scale on its own terms: the database on request rate, the blob store on bytes.
 
 </details>
 
 ### 🎞️ Processing and Streaming
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Compare storing the raw file, storing converted whole files, and storing converted segments.</summary>
+<summary><strong>Q7 · Senior</strong> · Compare storing the raw file, storing converted whole files, and storing converted segments.</summary>
 
 The raw file alone fails because devices need different formats. Converted whole files fix format but a client cannot fetch just part of a video. Splitting into short segments and converting each into several formats is strictly better and enables efficient streaming. The cost is a more complex processing pipeline and the need to store references to every segment.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Mid</strong> · Why not let the player download the whole video before playing?</summary>
+<summary><strong>Q8 · Mid</strong> · Why not let the player download the whole video before playing?</summary>
 
 A 10GB video takes 13 or more minutes on a 100 Mbps connection, and a network drop in a single request loses all the progress. Streaming segments lets playback start in seconds and failures cost one segment.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Walk me through how adaptive bitrate streaming works from the client's side.</summary>
+<summary><strong>Q9 · Senior</strong> · Walk me through how adaptive bitrate streaming works from the client's side.</summary>
 
 The client fetches `VideoMetadata`, which points to the manifest in S3. It downloads the manifest, chooses a format based on network and settings, and downloads the first segment in that format. It plays while fetching more. If bandwidth drops, it switches to lower-resolution segments to avoid stalls, and back up when it improves. This needs segments in several formats and a manifest created at upload time. The client becomes an active participant.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · Design the video post-processing pipeline. What runs in parallel and what orchestrates it?</summary>
+<summary><strong>Q10 · Staff</strong> · Design the video post-processing pipeline. What runs in parallel and what orchestrates it?</summary>
 
 The outputs are segment files in several formats and manifest files in S3. Steps: split the original into segments (for example with ffmpeg), transcode each segment and process audio and transcripts, create manifests, then mark the upload complete. It is a **DAG** of work. Segments are independent, so transcoding, the CPU-bound expensive step, runs in parallel across many workers. An orchestrator such as Temporal assigns work, and S3 holds intermediate files so workers pass URLs, not files. A queue absorbs upload bursts.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · How does the system know a video is ready to watch, and what does a viewer see before then?</summary>
+
+Give `VideoMetadata` a **status** that moves from uploading to processing to ready, or to failed. The upload-complete event moves it to processing, and the pipeline sets ready only as its last step, after every segment and manifest is in S3. Until then the watch endpoint returns the status instead of a manifest URL, so no player ever fetches a half-written manifest. S3 events can arrive more than once, so make each transition conditional (only processing to ready, never backwards), and have a failed pipeline set failed so the uploader can retry.
 
 </details>
 
 ### ⬆️ Uploads and Scale
 
 <details>
-<summary><strong>Q8 · Senior</strong> · How do you make large uploads resumable?</summary>
+<summary><strong>Q12 · Senior</strong> · How do you make large uploads resumable?</summary>
 
 The client splits the file into chunks of about 5 to 10MB, each with a fingerprint hash, and posts `VideoMetadata` with a `chunks` list marked `NotUploaded`. It uploads each chunk to S3, which returns a part number and ETag. The client relays that to the backend, which verifies it and marks the chunk `Uploaded`. After `CompleteMultipartUpload`, S3 emits an `ObjectCreated` event that starts processing. S3 event notifications are delivered at least once, so starting the pipeline must be idempotent. To resume, the client reads the metadata and skips uploaded chunks. In practice, S3 multipart upload handles this.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Senior</strong> · Walk through how each component scales for 1M uploads and 100M views a day.</summary>
+<summary><strong>Q13 · Senior</strong> · Walk through how each component scales for 1M uploads and 100M views a day.</summary>
 
 The Video Service is stateless, so scale it horizontally behind a load balancer. Cassandra scales through leaderless replication and consistent hashing, partitioned by `videoId`. The processing service scales with internal queueing and workers. S3 scales elastically within a region, but needs cross-region replication or a CDN for geo-distributed users. The risks are hot videos on one metadata node and distance between viewers and S3.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · A video goes viral. What gets hot, and what do you do about it?</summary>
+<summary><strong>Q14 · Staff</strong> · A video goes viral. What gets hot, and what do you do about it?</summary>
 
-The node holding that video's metadata can become hot. Replicate it to a few nodes through Cassandra tuning and add a cache for popular metadata. For the video bytes, use a **CDN** to cache popular segments and manifest files at edge servers near users, which cuts travel distance and latency. Reads vastly outnumber writes, so aggressive caching is the main lever.
+The node holding that video's metadata can become hot. Cassandra already keeps the row on several replicas, so read at a low consistency level such as ONE and any replica can answer, but the real fix is a cache in front for popular metadata, since the replica count is set per keyspace, not per hot video. For the video bytes, use a **CDN** to cache popular segments and manifest files at edge servers near users, which cuts travel distance and latency. Reads vastly outnumber writes, so aggressive caching is the main lever.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · How could you speed up the time from upload to playable?</summary>
+<summary><strong>Q15 · Staff</strong> · How could you speed up the time from upload to playable?</summary>
 
 The base design uploads the whole file before processing. To speed it up, pipeline upload and processing: the client segments the video and uploads segments, and the backend begins processing them before the upload finishes. The cost is more client logic and handling partial uploads.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · The interviewer adds view counts. With 100M views a day and some videos going viral, how do you count them?</summary>
+<summary><strong>Q16 · Staff</strong> · The interviewer adds view counts. With 100M views a day and some videos going viral, how do you count them?</summary>
 
 100M views a day is only about 1,200 a second on average, but a viral video concentrates them on one key. Incrementing a counter on the video's metadata row for every view would make that partition hot, the same problem as hot metadata reads. Instead, log view events to a stream such as Kafka, aggregate per video over a few seconds, and add each batch to the stored count. Sharded counters (several counter keys per hot video, summed on read) are an alternative. The count becomes eventually consistent, which fits availability over consistency. Settle exact versus estimated with the interviewer, since deduplicating repeat or bot views costs much more than a raw count.
 
 </details>
+
+### 📖 Sources
+
+- AWS, [Uploading and copying objects using multipart upload](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html) and [Amazon S3 multipart upload limits](https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html). Initiate, upload parts, complete with part numbers and ETags, retrying only failed parts, the 100 MB guideline, no expiry on an initiated upload, and the 10,000-part and 5 MiB to 5 GiB limits.
+- AWS, [Download and upload objects with presigned URLs](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html). A presigned URL uses the signer's credentials, grants time-limited access to one object without AWS credentials on the client, and can be reused until it expires.
+- AWS, [Amazon S3 Event Notifications](https://docs.aws.amazon.com/AmazonS3/latest/userguide/EventNotifications.html). Notifications are designed to be delivered at least once, usually within seconds, so the consumer that starts processing must be idempotent.
+- IETF, [RFC 8216: HTTP Live Streaming](https://datatracker.ietf.org/doc/html/rfc8216). Media playlists list segments, a master playlist lists variant streams at different bit rates and resolutions, and clients switch variants to adapt to network conditions.
+- AWS, [What is a CDN?](https://aws.amazon.com/what-is/cdn/). Points of presence near users, caching a copy of the origin's response so later requests in that location are served by the edge, and the latency and bandwidth savings.
 
 ## 📚 Related Concepts
 

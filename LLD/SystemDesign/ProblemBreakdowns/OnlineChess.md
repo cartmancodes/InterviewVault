@@ -475,31 +475,54 @@ For a staff+ candidate, I'm looking for depth and judgment past the textbook ans
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧱 Requirements and Core Design
+### 🧱 Fundamentals
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the core requirements and the scale you design for?</summary>
+<summary><strong>Q1 · Mid</strong> · What is a WebSocket, and why does gameplay use one while matchmaking and the leaderboard use REST?</summary>
+
+A **WebSocket** starts as an ordinary HTTP request carrying `Upgrade: websocket`. The server answers `101 Switching Protocols`, and from then on the same connection carries messages in both directions until either side closes it. Gameplay is a continuous two-way exchange (`sendMove`, `opponentMove`, `moveAck`, `gameEnd`), so the server can push the opponent's move the moment it is validated, with no polling delay and no stream of empty requests. Matchmaking and leaderboard reads are ordinary request/response, so REST fits them. The cost is state: each open socket lives on one server (1M of them at peak), and the protocol's ping and pong frames are what the server uses to check liveness and measure round-trip time. Whatever the transport, the player ID comes from the auth token, never the message body.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is a Redis sorted set, and which of its operations does this design use?</summary>
+
+A **sorted set** stores unique members, each with a numeric score, kept in score order. Redis backs it with a skip list for the ordering and a hash table for member lookup, so adding, removing and ranking a member are all O(log n). Range reads cost O(log n + m) for m results. Matchmaking uses one set per time control, with request IDs scored by rating: a range-by-score read finds opponents near 1512, and `ZREM` returns how many members it actually removed, which makes it an atomic claim. The leaderboard uses player IDs scored by rating, where `ZREVRANK` gives a player's exact position without counting everyone above them.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is consistent hashing, and why does it beat <code>hash(gameId) % N</code> when the server fleet changes?</summary>
+
+With `hash % N`, changing N changes almost every result: going from 100 to 101 servers moves about 99 percent of games, and each move forces a reconnect. **Consistent hashing** places servers and keys on the same circular hash space, a ring, and sends each key to the first server clockwise from it. Adding or removing a server only moves the keys in the arc next to it, about 1/N of them, and every other server is untouched. Giving each server many positions on the ring, called **virtual nodes**, spreads load more evenly and spreads a dead server's games across many successors instead of one.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is a fencing token, and why isn't an expired lease or heartbeat enough to stop an old owner?</summary>
+
+A process can stall, for example in a long garbage-collection pause or behind a network partition, and resume still believing it owns a resource after its lease has expired and someone else has taken over. Nothing in the old process's own view tells it otherwise. A **fencing token** is a number that increases every time ownership is granted, sent with every write, and the storage rejects any write carrying a lower token than one it has already seen. In Kleppmann's example, client 1 holds token 33, pauses, and its late write is rejected because client 2's write with token 34 has already landed. Here the `generation` column on the Game row plays that role for game servers.
+
+</details>
+
+### 🧭 Requirements and Core Design
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What are the core requirements and the scale you design for?</summary>
 
 Skill-based matchmaking, real-time play, and a global leaderboard with the player's own rank. Non-functionally: move propagation under 200ms, consistency over availability for game state (pause rather than let boards diverge), and 500K concurrent games, which is 1M WebSocket connections at peak.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Why does gameplay use a WebSocket while matchmaking and the leaderboard use REST?</summary>
-
-Gameplay is a continuous two-way exchange (`sendMove`, `opponentMove`, `moveAck`, `gameEnd`), so a persistent WebSocket fits. Matchmaking and leaderboard reads are ordinary request/response. The player ID always comes from the auth token, never from the request body, and the rating is read server-side.
-
-</details>
-
-<details>
-<summary><strong>Q3 · Senior</strong> · Should game servers be stateless with state in Redis, or hold the game in memory?</summary>
+<summary><strong>Q6 · Senior</strong> · Should game servers be stateless with state in Redis, or hold the game in memory?</summary>
 
 Hold it **in memory**. A game is a few hundred bytes and lasts a couple of minutes, so it is cheap to hold, and validating against an in-memory board stays inside the 200ms budget. A shared store would add a network round trip to read and write on every move. The price is that both players must route to the same server and a crash loses live state, which are handled by consistent hashing and replaying the move log.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Mid</strong> · Walk through what happens on one move, and why the durable append happens before the broadcast.</summary>
+<summary><strong>Q7 · Mid</strong> · Walk through what happens on one move, and why the durable append happens before the broadcast.</summary>
 
 The server validates the move against the in-memory board and checks it is that player's turn, updates the board, stops the mover's clock and starts the opponent's, appends the move to the durable log, then sends `opponentMove` and `moveAck` with authoritative clocks. If it acked first and then crashed, recovery would miss a move both players already saw, which is the corrupted state we said we would rather pause than allow. A few milliseconds of write fit easily in 200ms.
 
@@ -508,28 +531,35 @@ The server validates the move against the in-memory board and checks it is that 
 ### 🤝 Matchmaking
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Estimate the matchmaking request rate and explain why a simple table query fails.</summary>
+<summary><strong>Q8 · Mid</strong> · Matchmaking pairs players within a rating window and the same time control. How do you trade match quality against wait time?</summary>
+
+The time control is a hard filter, since players only accept the clock they picked. The rating window is the tunable part. A narrow window, say plus or minus 200 Elo, gives fair games, but players at the rating extremes have almost no peers online and wait forever. A wide window matches quickly but hands out lopsided games and large rating swings. The usual answer is to start narrow and **widen with wait time** up to a cap, then expire the request and tell the player to try later. Tune the starting window, growth rate and cap against real wait-time data, and accept that rare pools such as top players at 3am still wait longest, because nobody is online.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Estimate the matchmaking request rate and explain why a simple table query fails.</summary>
 
 Around 1M players in games, each re-queuing about every 120 seconds, is about 8k new requests per second, and tens of thousands at peaks. Each match is a range search plus a read-modify-write claim on a hot pool, since most players sit in the middle rating band where many requests compete for the same few waiters. Locks serialize, and optimistic claims lose races and retry. Players at the rating extremes also wait forever with a narrow window.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · How does the Redis sorted set design find and claim an opponent safely?</summary>
+<summary><strong>Q10 · Senior</strong> · How does the Redis sorted set design find and claim an opponent safely?</summary>
 
 One sorted set per time control, member is the request ID and score is the rating, with other fields in a hash. A worker finds candidates with a range-by-score lookup around the rating, widening the window with wait time (for example 50 plus 8 per second waited), so extreme ratings eventually find someone. To claim, it calls `ZREM`: a return of 1 means this worker owns the player, 0 means someone else took them, so it tries the next candidate. No locks needed.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · Do you need to shard the matchmaking pool across Redis nodes?</summary>
+<summary><strong>Q11 · Staff</strong> · Do you need to shard the matchmaking pool across Redis nodes?</summary>
 
 No. At a peak of about 30k requests per second and roughly 4 Redis ops each, total is about 120k ops per second, and the busiest time control is perhaps 40%, so about 50k ops per second, under a third of one node. The pool is a few tens of thousands of small entries, under 100MB. Sharding by rating band adds moving parts and band-edge bugs. State the textbook answer, then prove with numbers why it is unnecessary.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · What happens if the matchmaking Redis node fails, and how does a waiting player find out they were matched?</summary>
+<summary><strong>Q12 · Senior</strong> · What happens if the matchmaking Redis node fails, and how does a waiting player find out they were matched?</summary>
 
 Run Redis replicated with failover (Sentinel or a managed cluster). Pending requests are cheap and ephemeral, so even if the pool is lost, clients re-submit and it refills within seconds. For notification, the match request is a held long-poll, and the worker that wins the claim publishes `matchFound` on a Redis pub/sub channel keyed by request ID so the node holding the connection completes it. If that connection is already gone, the worker returns the player to the pool with `ZADD`.
 
@@ -538,48 +568,56 @@ Run Redis replicated with failover (Sentinel or a managed cluster). Pending requ
 ### 🖥️ Game Servers and Fairness
 
 <details>
-<summary><strong>Q9 · Staff</strong> · How do both players of a game land on the same server, and what happens when it adds or removes servers?</summary>
+<summary><strong>Q13 · Staff</strong> · How do both players of a game land on the same server, and what happens when it adds or removes servers?</summary>
 
 A stateless session router maps the game ID to a server with **consistent hashing**, using a registry (ZooKeeper, etcd, Consul) where servers hold ephemeral nodes that expire when they stop heartbeating. Adding or removing a server remaps only a small slice of games. A wart: scaling up still moves some healthy games to the new node, which costs a brief reconnect. Frameworks with a coordinator-owned directory (Akka Cluster Sharding, Orleans) avoid that.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · A game server dies mid-game. Walk through recovery, and what is the fencing token for?</summary>
+<summary><strong>Q14 · Staff</strong> · A game server dies mid-game. Walk through recovery, and what is the fencing token for?</summary>
 
 Its registry node expires, the router rebuilds the ring, clients reconnect to the successor, which loads the game row (clocks, turn) and **replays the move log** to rebuild the board, which is microseconds for a few hundred bytes. The `generation` counter on the Game row is the fence: the new owner bumps it, and writes from a partitioned but still-alive old server use `WHERE generation <= :gen` against the newer value and are rejected. The clock pauses during a server failure, but runs on a player's own disconnect, otherwise players could dodge a loss by closing the tab.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · Player B is 200ms from the server and Player A is 30ms away. How do you keep the clock fair?</summary>
+<summary><strong>Q15 · Senior</strong> · Player B is 200ms from the server and Player A is 30ms away. How do you keep the clock fair?</summary>
 
-The client must not own the clock (a modified client lies). A pure server clock charges each player the network transit of every move, so B pays about 170ms more than A per move, nearly 7 seconds over 40 blitz moves. Instead, keep the server authoritative but measure each player's RTT with WebSocket ping/pong (rolling median) and credit back `median_rtt / 2` before charging think time. It is an estimate, and a client could inflate its RTT by delaying pongs, so cap the credit per move (around 100ms).
+The client must not own the clock (a modified client lies). A pure server clock charges each player the network transit of every move, so B pays about 170ms more than A per move, nearly 7 seconds over 40 blitz moves. Instead, keep the server authoritative, measure each player's RTT with WebSocket ping/pong (rolling median), and credit the transit back before charging think time. The mover's clock runs from when the server relays the opponent's move until the reply arrives, which spans a full round trip, so crediting only `median_rtt / 2` refunds one leg and leaves half the penalty in place. It is an estimate either way, and a client could inflate its RTT by delaying pongs, so cap the credit per move. The cap trades fairness for safety: a 100ms cap refunds only half of B's 200ms round trip, so set it just above the RTT most honest players see.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Senior</strong> · A super-GM blitz game draws 50,000 spectators. How do you serve them without slowing the players?</summary>
+
+Keep spectators off the authoritative game server, which should only ever hold the two players' sockets. The game server publishes each validated move once to a per-game pub/sub channel, and a separate tier of broadcast servers subscribes and fans the move out over read-only connections. Spectators never write, so server-sent events work as well as WebSockets, and a few hundred milliseconds of extra delay is fine. A spectator who joins mid-game subscribes first, then loads the moves so far from the move log, and drops any live move whose number it already has, so nothing falls in the gap between the two.
 
 </details>
 
 ### 🏆 Leaderboard
 
 <details>
-<summary><strong>Q12 · Senior</strong> · Why is a player's own rank hard, and how would you speed it up?</summary>
+<summary><strong>Q17 · Senior</strong> · Why is a player's own rank hard, and how would you speed it up?</summary>
 
 The top 50 is cheap with an index on rating, but `COUNT(*) WHERE rating > :me` costs O(rank) across 10M players, slowest for mid-pack players. Options: bucketed counts per rating band (a few hundred integers, approximate rank), or a **Redis sorted set** where `ZREVRANK` is exact and O(log n). The set holds about a gigabyte for 10M members and takes about 8k `ZADD`s per second, so no sharding. Add a deterministic tiebreak in the score.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · How do you make sure a rating change from a finished game is never lost or double-applied?</summary>
+<summary><strong>Q18 · Staff</strong> · How do you make sure a rating change from a finished game is never lost or double-applied?</summary>
 
 The game result written to the Game row is the single commit point, and each game stores pre-game ratings, so Elo is derivable from completed games. An apply step fans the delta out to the Players row and the sorted set, keyed on `gameId` so a retry is a no-op. Periodic reconciliation recomputes from completed games, and the whole set can be rebuilt. Neither store is a second source of truth.
 
 </details>
 
-<details>
-<summary><strong>Q14 · Mid</strong> · Matchmaking pairs players within a rating window and the same time control. How do you trade match quality against wait time?</summary>
+### 📖 Sources
 
-The time control is a hard filter, since players only accept the clock they picked. The rating window is the tunable part. A narrow window, say plus or minus 200 Elo, gives fair games, but players at the rating extremes have almost no peers online and wait forever. A wide window matches quickly but hands out lopsided games and large rating swings. The usual answer is to start narrow and **widen with wait time** up to a cap, then expire the request and tell the player to try later. Tune the starting window, growth rate and cap against real wait-time data, and accept that rare pools such as top players at 3am still wait longest, because nobody is online.
-
-</details>
+- IETF, [RFC 6455: The WebSocket Protocol](https://datatracker.ietf.org/doc/html/rfc6455). The HTTP `Upgrade` handshake answered with `101 Switching Protocols`, two-way messaging over one connection as the alternative to HTTP polling, and ping and pong control frames.
+- Redis, [Sorted sets](https://redis.io/docs/latest/develop/data-types/sorted-sets/) and [ZREM](https://redis.io/docs/latest/commands/zrem/). The skip list plus hash table behind a sorted set, O(log n) adds, removes and ranks, range reads by score, leaderboards with `ZREVRANK`, and `ZREM` returning the number of members actually removed.
+- Giuseppe DeCandia et al., [Dynamo: Amazon's Highly Available Key-value Store](https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf). The consistent hashing ring, keys going to the first node clockwise, arrival or departure affecting only neighbours, and virtual nodes for even load.
+- Martin Kleppmann, [How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html). Why a paused process can outlive its lease, and fencing tokens that let storage reject writes from a stale owner (the token 33 and 34 example).
+- Apache ZooKeeper, [Programmer's Guide](https://zookeeper.apache.org/doc/r3.9.3/zookeeperProgrammers.html). Ephemeral znodes exist only while the session that created them is alive, which is how a dead game server drops out of the registry.
 
 ## 📚 Related Concepts
 
