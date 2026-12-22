@@ -1259,7 +1259,7 @@ SELECT create_hypertable('metrics', 'timestamp', chunk_time_interval => INTERVAL
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🗄️ Choosing a Database and Modelling Basics
+### 🧱 Fundamentals: Entities, Keys and Relationships
 
 <details>
 <summary><strong>Q1 · Mid</strong> · Walk me through how you get from the requirements to a first schema.</summary>
@@ -1269,93 +1269,123 @@ List the **core entities** from the requirements early, since each usually becom
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Which database do you default to in a system design interview, and why?</summary>
+<summary><strong>Q2 · Mid</strong> · What is the difference between a primary key and a foreign key, and why use a system-generated primary key instead of something like email?</summary>
+
+A **primary key** uniquely identifies each row in its own table, such as `users.id`. A **foreign key** is a column that points at another table's primary key, such as `posts.user_id`, and the database rejects a value that has no matching row. Use a system-generated ID as the primary key because it stays stable when business data changes, such as a user changing their email. If email were the key, every table that references it would need updating. Keep email as a `UNIQUE NOT NULL` column instead.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · How do you represent one-to-many and many-to-many relationships? Use "users like posts" as the example.</summary>
+
+**One-to-many** puts a foreign key on the "many" side: each post carries `user_id`. **Many-to-many** needs a **join table**, because neither side can hold a list of the other. For likes, create `likes(user_id, post_id, created_at)` with foreign keys to both tables and a **composite primary key** `(user_id, post_id)`, which also stops a user liking the same post twice. **One-to-one** is rare and usually means the two tables could merge.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What problem does normalization solve? Give an example.</summary>
+
+Normalization stores **each fact once**, so it can't go out of sync. Suppose every post row also held the author's username. Renaming the user means updating every one of their posts, and any row the update misses now disagrees with the rest. That is an **update anomaly**. Normalizing moves the username to `users` and leaves only `user_id` on posts, so a rename is one write. The cost is a JOIN on read. Third normal form is enough for most applications.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · A <code>posts.user_id</code> foreign key references <code>users</code>. What happens when you delete a user who still has posts?</summary>
+
+By default (`NO ACTION`) PostgreSQL rejects the delete with an error, because the posts would point at a missing user. You choose the behaviour on the constraint: `ON DELETE CASCADE` deletes the posts too, `ON DELETE SET NULL` keeps them with no author, and `RESTRICT` always blocks the delete. Pick by meaning: an order's line items cascade, but a product that orders reference should be restricted. PostgreSQL does not index the referencing column for you, so add an index on `posts.user_id` or every delete of a user scans `posts`.
+
+</details>
+
+### 🗄️ Choosing a Database
+
+<details>
+<summary><strong>Q6 · Mid</strong> · Which database do you default to in a system design interview, and why?</summary>
 
 **PostgreSQL**, unless requirements clearly point elsewhere. It gives ACID transactions, foreign keys and JOINs, which fit strong consistency needs like payments and inventory and most clearly relational problems. Mention the watch-out: multi-table JOINs can become performance traps at scale, so you may add denormalized views, caching or precomputed results.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · When would you choose a document database over SQL?</summary>
+<summary><strong>Q7 · Mid</strong> · When would you choose a document database over SQL?</summary>
 
-When the schema changes frequently, data is deeply nested and would need many JOINs in SQL, or records have very different structures, like varied user profiles. The trade-offs are that updating one embedded item rewrites the whole document, and you denormalize more. Interview requirements are usually stable, so SQL is the safer default.
+When the schema changes frequently, data is deeply nested and would need many JOINs in SQL, or records have very different structures, like varied user profiles. The trade-offs: data copied into several documents must be updated in every copy, and arrays that grow without bound push a document toward MongoDB's 16 MB limit. Interview requirements are usually stable, so SQL is the safer default.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Mid</strong> · Should a key-value store replace SQL for hot data?</summary>
+<summary><strong>Q8 · Mid</strong> · Should a key-value store replace SQL for hot data?</summary>
 
 Use both. SQL stays the **source of truth** and a key-value cache such as Redis holds hot data: on a miss the app reads SQL and sets the key. Key-value stores shape the data model as flat and heavily denormalized, with data duplicated across keys per access pattern, which is great for reads but weak for consistency.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Mid</strong> · Why use system-generated primary keys instead of something like email?</summary>
+<summary><strong>Q9 · Senior</strong> · In MongoDB, when do you embed related data and when do you reference it?</summary>
 
-System-generated IDs stay stable when business rules change, such as a user changing their email. Using business data as the key forces updates to ripple through every table that references it. Keep email as a `UNIQUE NOT NULL` column instead.
+**Embed** when the child is read and updated together with the parent and stays small, such as an order's line items. One read returns everything, and a write to one document is atomic. **Reference** when the child side is large or **unbounded**, such as a product's reviews, when children are written at different times, or when they exist on their own. A middle path is the **subset pattern**: embed the few items the page shows, such as the latest three reviews, and keep the rest in their own collection.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Mid</strong> · How do you model "users like posts" in a relational schema?</summary>
+<summary><strong>Q10 · Senior</strong> · When would you reach for a wide-column store like Cassandra?</summary>
 
-Many-to-many relationships need a join table. Create `likes(user_id, post_id, created_at)` with foreign keys to both tables and a **composite primary key** `(user_id, post_id)`, which also stops a user liking the same post twice.
+For enormous write volumes and append-heavy workloads such as time-series, event logging, IoT telemetry and analytics. Modelling is **query-first**: you design one table per query and duplicate data across tables, because Cassandra has no JOINs and no foreign keys. Time is usually part of the key. You give up ad hoc queries and relational integrity, so adding a new query often means adding a new table.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · Model "messages in a chat, newest first" in Cassandra. What are the partition key and clustering columns?</summary>
+
+Use `PRIMARY KEY ((chat_id), sent_at, message_id)` with the clustering order descending on `sent_at`. The **partition key** `chat_id` is hashed to choose the nodes, so one chat's messages live together and a read touches one partition. The **clustering columns** sort rows inside the partition, so "the latest page of messages" is one sequential read. `message_id` breaks ties: Cassandra writes are upserts, so two messages with the same `sent_at` and no tie-breaker would overwrite each other. The follow-up is partition size: a very busy chat grows without limit, so add a time bucket to the partition key, such as `((chat_id, day), sent_at, message_id)`, and read the newest bucket first.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · An interviewer says "it's a social network, so use a graph database?" How do you respond?</summary>
+
+Push back politely. A graph-shaped problem does not need a graph database. Facebook models its social graph as objects and associations, serves it through **TAO**, a graph-aware cache, and stores it in sharded MySQL. Model follows as a `follows(follower_id, followed_id)` table with indexes on both columns, which answers one-hop questions quickly. Say you would revisit only if deep multi-hop traversal, such as friends-of-friends recommendations, were a core requirement.
 
 </details>
 
 ### 🏗️ Schema, Indexes and Scaling
 
 <details>
-<summary><strong>Q7 · Senior</strong> · What drives your schema choices for a new system, and which factor matters most?</summary>
+<summary><strong>Q13 · Senior</strong> · What drives your schema choices for a new system, and which factor matters most?</summary>
 
 **Data volume** (where data can physically live and whether to partition), **access patterns** and **consistency requirements**. Access patterns matter most because they come directly from the API endpoints and drive indexing. Strong consistency points to one ACID database, while eventual consistency lets you spread data across systems. Example: "Since likes can be eventually consistent and feeds must load fast, I'll denormalize like counts onto posts."
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · When would you reach for a wide-column store like Cassandra?</summary>
-
-For enormous write volumes and append-heavy workloads such as time-series, event logging, IoT telemetry and analytics. You design around query patterns, duplicate data across column families, and treat time as a first-class part of the key. You give up ad hoc JOINs and strong relational guarantees.
-
-</details>
-
-<details>
-<summary><strong>Q9 · Senior</strong> · An interviewer says "it's a social network, so use a graph database?" How do you respond?</summary>
-
-Push back politely. Graph databases are almost never needed in interviews: they add operational complexity, and large companies run their social graphs on SQL (Facebook's social graph is stored in MySQL). Model follows as a `follows(follower_id, followed_id)` table with indexes on both columns and say you would revisit only if deep multi-hop traversal were a core requirement.
-
-</details>
-
-<details>
-<summary><strong>Q10 · Senior</strong> · Normalize or denormalize? How do you decide?</summary>
+<summary><strong>Q14 · Senior</strong> · Normalize or denormalize? How do you decide?</summary>
 
 Start **normalized**, with each fact stored once, so updates (a username change) happen in one place. Denormalize only for a measured reason: analytics and reporting, event logs and audit trails that need point-in-time snapshots, or read-optimized systems like search where consistency is less critical. Best practice is to keep the source of truth normalized and put denormalized fast reads in a cache layer.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · Do you use foreign keys in a high-scale system?</summary>
+<summary><strong>Q15 · Senior</strong> · Do you use foreign keys in a high-scale system?</summary>
 
-Foreign keys enforce referential integrity and prevent orphans, such as a post pointing to a missing user. The cost is validation overhead on writes, and at very large scale some teams drop them and enforce integrity in application code. Default to using them, and say you would reconsider if write cost or sharding made them impractical.
+Foreign keys enforce referential integrity and prevent orphans, such as a post pointing to a missing user. The cost is a lookup on every write, and they cannot span shards, since each database checks only its own rows. At very large scale some teams drop them and enforce integrity in application code. Default to using them, and say you would reconsider if write cost or sharding made them impractical.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Senior</strong> · Which indexes does <code>GET /users/{id}/posts?sort=recent</code> need?</summary>
+<summary><strong>Q16 · Senior</strong> · Which indexes does <code>GET /users/{id}/posts?sort=recent</code> need?</summary>
 
 A composite index on `posts(user_id, created_at)`. `user_id` filters to one user's posts and `created_at` provides the sort. A single index on `user_id` alone would find the rows but force a sort. Link each index to an endpoint, and avoid indexing columns no query uses.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Senior</strong> · You shard posts by <code>user_id</code>. What breaks, and how do you handle the home feed?</summary>
+<summary><strong>Q17 · Senior</strong> · You shard posts by <code>user_id</code>. What breaks, and how do you handle the home feed?</summary>
 
 A user's own content lives on one shard, but a feed merges posts from many followed users on different shards. That means several network calls and a merge and sort in the router, which is expensive. Avoid cross-shard queries on hot paths, for example by precomputing feeds into a cache (the CQRS read side). Say that the trade-off is more complexity and slightly stale feeds.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · How do you pick a shard key, and why is it risky?</summary>
+<summary><strong>Q18 · Staff</strong> · How do you pick a shard key, and why is it risky?</summary>
 
 Shard by the **primary access pattern** and keep related data together, such as user_id for user-centric reads. The key is hard to change and touches every query, and re-sharding is expensive. Avoid keys that create hotspots (one shard taking most of the traffic) and avoid designs that need frequent cross-shard queries. Choose carefully up front, and state the access pattern that justifies the key.
 
@@ -1364,53 +1394,100 @@ Shard by the **primary access pattern** and keep related data together, such as 
 ### 🏭 Production Patterns
 
 <details>
-<summary><strong>Q15 · Senior</strong> · Auto-increment, UUID v4 or UUID v7 for primary keys?</summary>
+<summary><strong>Q19 · Senior</strong> · Auto-increment, UUID v4 or UUID v7 for primary keys?</summary>
 
-Prefer **UUID v7** for new systems. It is globally unique, which is safe for sharding, and roughly time-ordered, so B-tree inserts stay mostly sequential. Auto-increment is simple but is a single point of coordination across shards. Random UUID v4 is unique but inserts land all over the index, which hurts write locality.
+Prefer **UUID v7** for new systems. It is globally unique, which is safe for sharding, and time-ordered, so B-tree inserts stay mostly sequential. PostgreSQL 18 generates it natively with `uuidv7()`. Auto-increment is compact and sequential, but it needs one counter across shards and exposes business volume in IDs such as `order #1001`. Random UUID v4 is unique but inserts land all over the index, which hurts write locality.
 
 </details>
 
 <details>
-<summary><strong>Q16 · Senior</strong> · When do you use soft deletes, and what are the downsides?</summary>
+<summary><strong>Q20 · Senior</strong> · When do you use soft deletes, and what are the downsides?</summary>
 
 Use a `deleted_at` column when you need audit trails (finance, healthcare), undo or a retention period. Every query must filter `deleted_at IS NULL`, ideally through a view, and a partial index on active rows keeps lookups fast. Avoid soft deletes on high-write tables like logs and events, since they bloat the table. Use archival tables there instead. A soft-deleted row still holds the personal data, so it does not satisfy a GDPR erasure request: plan a hard delete or anonymisation once any legal retention period ends.
 
 </details>
 
 <details>
-<summary><strong>Q17 · Staff</strong> · How do you add a NOT NULL column to a huge live table without downtime?</summary>
+<summary><strong>Q21 · Staff</strong> · How do you add a NOT NULL column to a huge live table without downtime?</summary>
 
-Use the **expand and contract** pattern. First add the column as nullable, which is a fast metadata change in PostgreSQL, and deploy code that writes it on every new row. Then backfill existing rows in throttled batches so you do not overload the database. Only after the full backfill add the NOT NULL constraint. In PostgreSQL, a plain `SET NOT NULL` scans the table under an exclusive lock, so add a `CHECK (col IS NOT NULL) NOT VALID` constraint and `VALIDATE` it separately first. Finally switch reads over, deploy code that stops using any old column, and drop it. Doing it in one step breaks live deployments. Tools include Flyway, Liquibase, gh-ost and pgroll.
+Use the **expand and contract** pattern. First add the column as nullable. In PostgreSQL that changes only metadata, with no table rewrite, but it still takes a brief `ACCESS EXCLUSIVE` lock, so set a short `lock_timeout` in case a long transaction is holding the table. Deploy code that writes the column on every new row, then backfill existing rows in throttled batches. A plain `SET NOT NULL` scans the whole table under that exclusive lock, so first add `CHECK (col IS NOT NULL) NOT VALID` and `VALIDATE` it separately. `SET NOT NULL` then skips the scan. Finally switch reads over and drop any old column. If one constant suits every existing row, skip the backfill: PostgreSQL 11+ stores a non-volatile `DEFAULT` in the table's metadata, so adding the column with it needs no rewrite. Tools include Flyway, Liquibase, gh-ost and pgroll.
 
 </details>
 
 <details>
-<summary><strong>Q18 · Staff</strong> · How do you keep a <code>like_count</code> column accurate and fast under heavy traffic?</summary>
+<summary><strong>Q22 · Staff</strong> · How do you keep a <code>like_count</code> column accurate and fast under heavy traffic?</summary>
 
 Counting rows on every page load is slow, so store the count on the post. Write the like to the `likes` table first as the source of truth, then increment the counter asynchronously, for example in Redis. A background job periodically syncs the counts to the database. Because the likes table is authoritative, a lost counter can be recomputed. The trade-off is that the count is eventually consistent, which the feed use case tolerates.
 
 </details>
 
 <details>
-<summary><strong>Q19 · Staff</strong> · When would you use event sourcing, and what does it cost?</summary>
+<summary><strong>Q23 · Staff</strong> · When would you use event sourcing, and what does it cost?</summary>
 
-Use it where history matters: financial ledgers, order management and audit systems. You store every change as an immutable event, such as created, paid or cancelled, and rebuild the current state by replaying an order's events. The cost is complexity, since reads need replay or a derived view, so avoid it for simple CRUD with no history requirement.
-
-</details>
-
-<details>
-<summary><strong>Q20 · Staff</strong> · Explain CQRS using a social feed.</summary>
-
-**CQRS** separates the write model from the read model. Writes go to a normalized, consistent database. A background fan-out process then writes post IDs into each follower's timeline cache (a Redis sorted set), and feed reads come from that cache. Reads are fast and cheap, while the price is eventual consistency and two models to keep in sync.
+Use it where history matters: financial ledgers, order management and audit systems. You store every change as an immutable event, such as created, paid or cancelled, and rebuild the current state by replaying an order's events. Long histories make replay slow, so keep periodic **snapshots** and replay only the events after the latest one. The cost is complexity, since reads need replay or a derived view, so avoid it for simple CRUD with no history requirement.
 
 </details>
 
 <details>
-<summary><strong>Q21 · Staff</strong> · How do you model metrics or sensor data at scale in PostgreSQL?</summary>
+<summary><strong>Q24 · Staff</strong> · Explain CQRS using a social feed.</summary>
 
-Don't put everything in one table. **Partition by time** (native range partitioning or TimescaleDB hypertables) so queries on recent data touch only recent partitions. Drop old partitions instead of running `DELETE`, which is instant and needs no vacuum. Compress old chunks, and index `(sensor_id, timestamp)` for per-sensor range queries.
+**CQRS** separates the write model from the read model. Writes go to a normalized, consistent database. A background fan-out process then writes post IDs into each follower's timeline cache (a Redis sorted set), and feed reads come from that cache. Reads are fast and cheap, while the price is eventual consistency and two models to keep in sync. Apply it to the part of the system that needs it, such as the feed, not to every CRUD screen.
 
 </details>
+
+<details>
+<summary><strong>Q25 · Staff</strong> · How do you model metrics or sensor data at scale in PostgreSQL?</summary>
+
+Don't put everything in one table. **Partition by time** (native range partitioning or TimescaleDB hypertables) so queries on recent data touch only recent partitions. Drop or detach old partitions instead of running `DELETE`, which is far faster and avoids the vacuum work a bulk delete leaves behind. Compress old chunks, and index `(sensor_id, timestamp)` for per-sensor range queries.
+
+</details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is common advice about data modelling, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "NoSQL databases don't support transactions, so use SQL whenever two writes must succeed together."</summary>
+
+Outdated. MongoDB has supported multi-document transactions on replica sets since 4.0 and on sharded clusters since 4.2, and a write to a single document has always been atomic. Many NoSQL stores offer some form of transaction now. The real question is the scope and cost of the guarantee, not whether one exists.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "Adding a nullable column in PostgreSQL is instant and takes no lock."</summary>
+
+It is fast because it changes only metadata and does not rewrite the table. It still takes an `ACCESS EXCLUSIVE` lock, briefly. If a long-running transaction holds a lock on the table, the `ALTER` waits, and new queries can queue behind it. Set a `lock_timeout` and retry instead of letting it stall traffic.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "Soft deletes keep you GDPR compliant, because GDPR requires data retention."</summary>
+
+Backwards. GDPR's **storage limitation** principle says personal data should be kept no longer than necessary, and the **right to erasure** lets people ask for deletion. A soft-deleted row still holds the data. Retention duties come from other laws, such as tax or financial rules, and even then the data must be deleted or anonymised once the period ends.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "MongoDB is schemaless, so you can skip schema design and store whatever the app sends."</summary>
+
+A **flexible schema** means the database does not force every document into one shape. It does not remove the design work. You still decide what to embed and what to reference from how the app reads and writes the data, and a poor choice shows up later as unbounded documents or extra round trips. MongoDB's own guidance is to plan the schema early, and it offers **schema validation** rules to enforce a structure once it settles.
+
+</details>
+
+<details>
+<summary><strong>M5</strong> · "Store prices as <code>FLOAT</code>, since it's compact and fast."</summary>
+
+Floating-point types are inexact, so sums of prices drift by fractions of a cent. Use `NUMERIC` (or `DECIMAL`), which PostgreSQL recommends for monetary amounts, or store integer minor units such as cents in a `BIGINT`.
+
+</details>
+
+### 📖 Sources
+
+- Apache Cassandra, [Data Modeling: Introduction](https://cassandra.apache.org/doc/latest/cassandra/developing/data-modeling/intro.html). Covers query-driven modelling, denormalization across tables, partition keys and clustering columns.
+- MongoDB, [Best Practices for Data Modeling](https://www.mongodb.com/docs/manual/data-modeling/best-practices/). Covers planning a schema early, when to embed or reference related data, how to handle duplicated data and schema validation.
+- PostgreSQL Global Development Group, [ALTER TABLE](https://www.postgresql.org/docs/current/sql-altertable.html). Covers the locks each form takes, fast column adds, `NOT VALID` constraints and when `SET NOT NULL` scans the table.
+- Meta Engineering, [TAO: The power of the graph](https://engineering.fb.com/2013/06/25/core-infra/tao-the-power-of-the-graph/). Covers Facebook's objects-and-associations graph model served by TAO and stored in sharded MySQL.
+- Martin Fowler, [CQRS](https://martinfowler.com/bliki/CQRS.html). Covers separate read and write models and why to apply them only to parts of a system.
 
 ---
 
