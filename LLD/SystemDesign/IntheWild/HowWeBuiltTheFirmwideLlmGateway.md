@@ -497,38 +497,73 @@ And the fourth is about verification. Budgets and rate limits fail permissively:
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: The Building Blocks
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is an LLM gateway, and what does it give you that letting each application call providers directly does not?</summary>
+
+An **LLM gateway** is a proxy that every internal caller goes through to reach every model provider. It exists because the cross-cutting work would otherwise be rebuilt in every application: authenticating callers, holding provider credentials in one place, tracking spend and enforcing budgets, rate limiting, and routing with retries and fallbacks. Callers get scoped **virtual keys** instead of the provider key, so a leak is bounded by that key's budget and model list. Here, Nginx authenticates the Kerberos user and LiteLLM maps that principal onto its key, user, team and organization hierarchy, then routes the call and records its cost. The trade-off is that the gateway sits on every request's path, so its availability becomes the firm's LLM availability.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · How do LLM providers measure usage, and why does a gateway limit tokens per minute as well as requests per minute?</summary>
+
+Providers bill and limit by **tokens**, the word pieces a model reads and writes, and LiteLLM turns token counts into dollars with a per-token price. Provider rate limits have several dimensions at once, such as **RPM** (requests per minute) and **TPM** (tokens per minute), and whichever is hit first applies. OpenAI's docs give the example: with an RPM of 20, twenty requests of 100 tokens each fill the limit while a TPM of 150k is nowhere near used. The reverse also happens: a few requests with huge prompts exhaust TPM while RPM looks idle. A gateway that protects a provider quota needs both, which is why LiteLLM's keys, users and teams each carry RPM and TPM limits.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What are the common rate-limiting algorithms, and what does the choice change?</summary>
+
+- **Fixed window**: one counter per caller per interval, reset at the boundary. Cheap, but a burst at the end of one window and another at the start of the next both pass.
+- **Sliding log**: store each request's timestamp and count the last interval. Exact, but memory grows with traffic.
+- **Sliding window counter**: weight the previous window's count by how much of it still overlaps the current one. Two numbers per counter. Cloudflare measured it wrongly allowing or limiting 0.003% of 400 million requests.
+- **Token bucket**: a bucket refills at a steady rate up to a cap, and each request takes a token. It allows short bursts up to the cap while holding the long-run rate. Stripe uses it.
+
+The choice trades memory and accuracy against how much burst you let through. LiteLLM's v2 limiter uses sliding-window logic.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Why must a shared rate-limit counter be checked and incremented in one atomic step, and how does Redis do it?</summary>
+
+A limiter that reads, decides and then writes has a **check-then-act race**. With a limit of 50, two pods both read 49, both allow, and both write 50, so 51 requests pass, and the overshoot grows with the number of concurrent writers. Redis closes the gap by doing the whole step on the server. `INCR` is atomic, and a Lua script run with `EVAL` executes atomically: Redis blocks other commands while it runs. Redis's own docs show the rate-limiter pattern, putting `INCR` and its `EXPIRE` in one script so the two cannot be split. The cost is that the counter store now sits on every request's path.
+
+</details>
+
 ### 🚦 Rate Limiting
 
 <details>
-<summary><strong>Q1 · Mid</strong> · The gateway is configured for 50 RPM per user and runs 10 pods with 4 workers each. What limit does a user actually get, and why?</summary>
+<summary><strong>Q5 · Mid</strong> · The gateway is configured for 50 RPM per user and runs 10 pods with 4 workers each. What limit does a user actually get, and why?</summary>
 
-About 2,000 RPM. Each worker process keeps its own in-memory counter and enforces the limit perfectly against only its own traffic. The effective limit is `configured limit × instances × workers per instance`, here 50 × 10 × 4. The limit is not inaccurate, it is multiplied. The first symptom is usually 429s from the upstream provider, not from the gateway.
-
-</details>
-
-<details>
-<summary><strong>Q2 · Senior</strong> · What is the trade-off between an in-memory limiter and a Redis-backed one, and why did this team choose in-memory?</summary>
-
-In-memory limits are multiplied by instances and workers, but Redis is not in the request path, so the limiter **fails open**: always available and systematically permissive. A Redis-backed limiter is exact through an atomic Lua check-and-increment, but in the current limiter generation there are reports that requests fail when Redis is down, so it **fails closed**. For a gateway every application in the firm calls, a new component whose failure stops all LLM traffic is a large price for limit precision. They kept fail-open and made the permissiveness a number they control.
+About 2,000 RPM. Each worker process keeps its own in-memory counter and enforces the limit perfectly against only its own traffic. The effective limit is `configured limit × instances × workers per instance`, here 50 × 10 × 4. The limit is not inaccurate, it is multiplied. LiteLLM's own docs give the same arithmetic: without Redis, a 100 RPM limit across 4 workers lets 400 through. The first symptom is usually 429s from the upstream provider, not from the gateway.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · If you keep the limiter in memory, how do you set per-user limits safely, and what changes when you scale out?</summary>
+<summary><strong>Q6 · Senior</strong> · What is the trade-off between an in-memory limiter and a Redis-backed one, and why did this team choose in-memory?</summary>
 
-Size the limit against the provider's quota: `per-user limit = provider quota ÷ (instances × workers × concurrent heavy users)`. The limit becomes a function of the deployment, so doubling replicas doubles the effective ceiling and the per-user value must be recomputed on every scale-out. Worker count is part of the multiplier, so set it in one place. Alert on the **upstream 429 rate**, since local limits never trip in aggregate and the provider is the first to notice a breach.
+In-memory limits are multiplied by instances and workers, but Redis is not in the request path, so the limiter **fails open**: always available and systematically permissive. A Redis-backed limiter is exact through an atomic Lua check-and-increment, but in the current limiter generation there are reports that requests fail when Redis is down, so it **fails closed**. For a gateway every application in the firm calls, a new component whose failure stops all LLM traffic is a large price for limit precision. They kept fail-open and made the permissiveness a number they control. Stripe makes the same call for its own Redis-backed limiters: if Redis goes down, they fail open so the API stays up.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Staff</strong> · What conditions would make you reverse the no-Redis decision?</summary>
+<summary><strong>Q7 · Senior</strong> · If you keep the limiter in memory, how do you set per-user limits safely, and what changes when you scale out?</summary>
+
+Size the limit against the provider's quota: `per-user limit = provider quota ÷ (instances × workers × concurrent heavy users)`. The limit becomes a function of the deployment, so doubling replicas doubles the effective ceiling and the per-user value must be recomputed on every scale-out. Worker count is part of the multiplier, so set it in one place. LiteLLM's current production guide recommends one worker per pod on Kubernetes and scaling by adding pods, which shrinks the multiplier to the pod count but does not remove it. Alert on the **upstream 429 rate**, since local limits never trip in aggregate and the provider is the first to notice a breach.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Staff</strong> · What conditions would make you reverse the no-Redis decision?</summary>
 
 Any one of three. Per-user limits must be tight, sized close to the provider quota so the multiplied headroom no longer fits. Rate limits become a chargeback or fairness mechanism, since approximation is fine for "do not melt the provider" but not for "this team gets exactly this share". Or write volume crosses the Postgres threshold, where Redis arrives anyway to shed database writes. The third is the likeliest, which makes the decision self-correcting. The phase 2 plan uses thresholds, not a date.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · A teammate proposes a Hazelcast cache provider to get shared state without Redis. Why would that not give you distributed rate limiting?</summary>
+<summary><strong>Q9 · Senior</strong> · A teammate proposes a Hazelcast cache provider to get shared state without Redis. Why would that not give you distributed rate limiting?</summary>
 
 The distributed limiter does not use the generic cache interface. It relies on Redis running a script that does check-and-increment atomically on the server. Mapping `get_cache` and `set_cache` onto a Hazelcast map yields a working cache, but a limiter that reads, decides, and writes as three separate steps with a race between them. Under the concurrent load where limits matter, that brings back the overshoot. Hazelcast has atomic primitives, but using them means reimplementing the limiter and tracking upstream changes forever.
 
@@ -537,28 +572,35 @@ The distributed limiter does not use the generic cache interface. It relies on R
 ### 💰 Budgets and Identity
 
 <details>
-<summary><strong>Q6 · Mid</strong> · Why does adding spend tracking mean adding Postgres, and why must you not write the schema yourself?</summary>
+<summary><strong>Q10 · Mid</strong> · Why does adding spend tracking mean adding Postgres, and why must you not write the schema yourself?</summary>
 
 Without a database LiteLLM has nowhere to persist cost, so there is no ledger, no budget, and nothing survives a restart. Enabling persistence is one setting, plus migrations LiteLLM runs itself. LiteLLM owns its Prisma schema and tables, so hand-created tables with different names are invisible to the proxy. Budgets would never be read from them and the only symptom is that enforcement silently does nothing. Read from the vendor tables if you need the data, but never write to them.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Mid</strong> · How does the identity hierarchy work, and what precedence trap should you test for on day one?</summary>
+<summary><strong>Q11 · Mid</strong> · How does the identity hierarchy work, and what precedence trap should you test for on day one?</summary>
 
 Organizations contain teams, teams contain users, users hold keys, and keys make requests for end users. Spend is attributed at every level at once, and a request is rejected if any level on its path is over budget. The trap is a documented issue where, when identity resolves through a team, the team's limits apply and the user's limits are effectively ignored. If the policy is "every engineer gets 50 RPM" and users are in teams, check which limit actually fires, because it fails silently in the permissive direction.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · How stale can a budget check be, and how would you make some budgets hard limits?</summary>
+<summary><strong>Q12 · Senior</strong> · How stale can a budget check be, and how would you make some budgets hard limits?</summary>
 
 Worst-case overspend is roughly `(cache TTL + batch write interval) × instances × spend rate per instance`. One window is how long an instance trusts a budget figure it already read, and the other is how long it holds spend before flushing to Postgres. Ten instances with a 20-second combined window means 200 instance-seconds of unbudgeted spend. State it as a bound, not a percentage. For budgets that must not be exceeded, `fail_closed_budget_enforcement` checks the database and rejects with 503 when it cannot verify, trading availability for correctness.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · How would you prove budgets are really enforced, and why is that a concern here?</summary>
+<summary><strong>Q13 · Senior</strong> · On a deployment without Redis, an admin revokes a virtual key or cuts a budget. How soon does every pod honour it?</summary>
+
+Only when each worker's cached copy expires. LiteLLM caches the resolved identity for `user_api_key_cache_ttl`, which current docs give as 60 seconds by default, and without Redis there is no shared invalidation. Key deletes, budget edits and team membership changes reach other workers only as their local entries expire, so a revoked key keeps working on workers that did not handle the revocation. The same TTL is one of the two windows in the budget staleness bound. A shorter TTL revokes faster but sends more identity lookups to the database. Redis would give cross-worker invalidation.
+
+</details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · How would you prove budgets are really enforced, and why is that a concern here?</summary>
 
 Several LiteLLM bugs failed in the permissive direction: a limiter instantiated but never registered, zero-cost models bypassing checks, and custom pricing that never reached the spend calculation. Everything looks healthy while nothing is enforced. Create a test identity with a tiny `max_budget`, spend past it, and assert the next request is rejected, **from a different pod** than the one that recorded the spend. That last step catches the interesting failures. Repeat it on every version bump.
 
@@ -567,21 +609,21 @@ Several LiteLLM bugs failed in the permissive direction: a limiter instantiated 
 ### 🗄️ Database Load and Cold Storage
 
 <details>
-<summary><strong>Q10 · Senior</strong> · Why move prompts and per-request logs from Postgres to S3, and does that break budget enforcement?</summary>
+<summary><strong>Q15 · Senior</strong> · Why move prompts and per-request logs from Postgres to S3, and does that break budget enforcement?</summary>
 
 Spend logs are the fastest-growing table at roughly 1 to 2 KB per request, about ten times that with prompts, and nothing on the hot path reads them. Their inserts also compete with the budget updates the hot path depends on. Prompts in Postgres are also a data-classification problem. Budgets keep working with `disable_spend_logs: true`, because enforcement reads the running `spend` on key, user, team, and organization rows, not the log table. The cost is that S3 is not queryable. Forensics needs Athena or a pipeline, and the bucket needs a lifecycle policy.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Mid</strong> · Per-request logs pile up in Postgres. Why is a nightly <code>DELETE</code> of old rows a poor way to enforce retention, and what is better?</summary>
+<summary><strong>Q16 · Mid</strong> · Per-request logs pile up in Postgres. Why is a nightly <code>DELETE</code> of old rows a poor way to enforce retention, and what is better?</summary>
 
 Deleting rows does not return disk to the OS. It leaves dead tuples for autovacuum to clean up, and a big nightly delete is itself heavy write load on the database you are trying to protect. If the rows must stay in Postgres, **range-partition** the table on the timestamp so expiry becomes an instant `DROP TABLE` of the old partition. Better still, keep data nothing on the hot path reads out of Postgres altogether. In S3, retention becomes a cheap lifecycle rule instead of a vacuum problem.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · At what scale does Postgres become the second bottleneck, what is the standard fix, and why can this design live without it?</summary>
+<summary><strong>Q17 · Staff</strong> · At what scale does Postgres become the second bottleneck, what is the standard fix, and why can this design live without it?</summary>
 
 It becomes a bottleneck at roughly 1,000 requests per second, or about ten instances. Every instance updates the same key, user, and team rows, causing lock contention, deadlocks, and connection-pool exhaustion. LiteLLM's fix queues updates in Redis and lets one lock-holding instance aggregate and commit them in one transaction. Without Redis, this design relies on three things: S3 took the largest writer off the database, `proxy_batch_write_at` batches the rest (weaker, since instances still contend), and the connection pool is sized against `instances × workers`. Watch deadlock counts and connection saturation next to the upstream 429 rate.
 
@@ -590,18 +632,33 @@ It becomes a bottleneck at roughly 1,000 requests per second, or about ten insta
 ### 🛡️ Reliability and Cost Accounting
 
 <details>
-<summary><strong>Q13 · Senior</strong> · A single gateway fronts every provider. How do you stop it becoming a single point of failure for model access?</summary>
+<summary><strong>Q18 · Senior</strong> · A single gateway fronts every provider. How do you stop it becoming a single point of failure for model access?</summary>
 
 Use the router's native features. `num_retries` covers attempts within a model group, and `fallbacks` moves to a different group when those are exhausted, so a provider outage degrades to a slower or cheaper model instead of 500s. `allowed_fails` with `cooldown_time` pulls a misbehaving deployment out of rotation, a circuit breaker for model deployments. Run enough instances too. Scoped virtual keys per application limit blast radius when credentials leak.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · The firm's quota counts requests, but LiteLLM prices in dollars from tokens. A colleague zeroes the token prices and adds a fixed cost per request. What is wrong with that?</summary>
+<summary><strong>Q19 · Senior</strong> · The upstream provider starts returning 429s. What should the gateway do, and what does it tell you about this design?</summary>
+
+A **429** means too many requests, and the response may carry a `Retry-After` header. Retry with a capped number of attempts, using the server's retry delay when it gives one and bounded exponential backoff with jitter when it does not, because every retry also counts against the per-minute limit. Check the error body first: OpenAI also returns 429 for quota and billing errors, which no retry fixes. When retries run out, `fallbacks` can move the call to another model group. In this design a sustained upstream 429 rate is also the alarm that the per-user limits, multiplied by instances and workers, no longer fit under the provider quota.
+
+</details>
+
+<details>
+<summary><strong>Q20 · Staff</strong> · The firm's quota counts requests, but LiteLLM prices in dollars from tokens. A colleague zeroes the token prices and adds a fixed cost per request. What is wrong with that?</summary>
 
 It destroys the real cost. The system no longer knows what anything cost in dollars, and cost attribution is a reason the gateway exists. A request quota is really a rate limit, so express it as `rpm_limit` and keep true pricing. If it must be a consumable balance, keep a parallel counter. The related callback approach, writing `response_cost` in a success callback, is wrong because it runs after cost was already attributed. Verify custom pricing end to end by reading the recorded cost from the spend tables.
 
 </details>
+
+### 📖 Sources
+
+- LiteLLM, [Production Best Practices](https://docs.litellm.ai/docs/proxy/prod), [What Needs Redis](https://docs.litellm.ai/docs/proxy/redis_requirements) and [Budgets and spend limits](https://docs.litellm.ai/docs/proxy/budgets). Worker counts, batched spend writes, the Redis transaction buffer above roughly 1,000 requests per second, connection-pool sizing, the auth-cache TTL, what multiplies per worker without Redis, and fail-closed budget enforcement.
+- Redis, [INCR](https://redis.io/docs/latest/commands/incr/) and [Scripting with Lua](https://redis.io/docs/latest/develop/programmability/eval-intro/). The rate-limiter pattern built on an atomic counter, and why a Lua script runs atomically.
+- Stripe, [Scaling your API with rate limiters](https://stripe.com/blog/rate-limiters). Token bucket limiters on Redis, load shedding, and failing open when Redis is down.
+- Cloudflare, [How we built rate limiting capable of scaling to millions of domains](https://blog.cloudflare.com/counting-things-a-lot-of-different-things/). Fixed window, sliding log and leaky bucket, and the sliding-window approximation with its measured error.
+- OpenAI, [Rate limits](https://platform.openai.com/docs/guides/rate-limits). RPM and TPM limits, what a 429 means, and retrying with backoff and jitter.
 
 ## 📚 Related Concepts
 
