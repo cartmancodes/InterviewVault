@@ -434,91 +434,126 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: How LLM Serving Works
+
+<details>
+<summary><strong>Q1 · Mid</strong> · An LLM writes its answer one token at a time. What does that mean for latency, and what is time-to-first-token?</summary>
+
+The model is **autoregressive**: each forward pass produces one token, which is fed back in to produce the next, so K tokens take K serial steps. The first phase, **prefill**, reads the whole prompt in one parallel pass and produces the first token. The **decode** phase then produces the rest one step at a time. **Time-to-first-token** (TTFT) is queue wait plus prefill, and it is what the user feels as "is it working?". Total time grows with the length of the answer, which is why streaming each token as it appears matters more than finishing sooner.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What are server-sent events, and how does a client resume a stream after its connection drops?</summary>
+
+**Server-sent events** (SSE) are a one-way stream over an ordinary HTTP response with content type `text/event-stream`. The server writes `data:` lines as tokens appear, and the browser's `EventSource` fires an event for each one. If the connection drops, `EventSource` reconnects by itself. If the server tagged events with an `id:` field, the browser sends the last one back in a `Last-Event-ID` header. Here that ID can be the Redis Stream entry ID, so whichever Chat Service instance takes the reconnect knows where to resume. One limit: without HTTP/2, browsers allow only 6 SSE connections per domain, shared across all tabs. Over HTTP/2 the limit is negotiated between client and server and defaults to 100 streams.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is the KV cache, and what does prefix caching reuse?</summary>
+
+To produce each new token, attention needs keys and values for every earlier token. The model keeps them in GPU memory as the **KV cache**, so it does not recompute the whole history at every step. It is big and grows with sequence length: the vLLM team measured up to 1.7GB for one sequence on LLaMA-13B, so GPU memory often limits how many sequences fit in a batch. **Prefix caching** keeps the KV blocks of a finished request and reuses them when a new request starts with the same tokens, such as the system prompt plus earlier turns of a chat. It skips that part of prefill and does not change the output.
+
+</details>
+
 ### 📐 Requirements and Basic Design
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the key requirements and scale numbers for a ChatGPT-style service?</summary>
+<summary><strong>Q4 · Mid</strong> · What are the key requirements and scale numbers for a ChatGPT-style service?</summary>
 
 Functional: send a prompt and get an AI response, and view past chats and resume them with context carried over. The LLM is a black box, text only. The design is driven by non-functional requirements: time-to-first-token under about 500ms with smooth streaming after that (a full response can take up to ~30 seconds), **availability over consistency** for conversation state (~99.9%+), and fair allocation of scarce GPUs. Scale is about 200M DAU, ~20k prompts per second at peak and ~120k concurrent in-flight streams.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Walk me through the basic request path and why the Chat Service and Inference Service are separate.</summary>
+<summary><strong>Q5 · Mid</strong> · Walk me through the basic request path and why the Chat Service and Inference Service are separate.</summary>
 
 The client calls the API Gateway, which authenticates and forwards to the Chat Service. It writes the user message to Postgres, calls the Inference Service with the prompt, and writes the assistant message back. They are separate because the chat tier is cheap and stateless while inference is GPU-bound and expensive, so each must **scale independently**. The naive version is fully synchronous, which means a blank screen for up to 30 seconds and no admission control. The deep dives fix both.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · How do you resume an old chat so the model keeps context?</summary>
+<summary><strong>Q6 · Mid</strong> · How do you resume an old chat so the model keeps context?</summary>
 
-Read the chat's earlier messages from the `messages` table in creation order, concatenate them with their roles, add the new user message and send that to inference. Chat and message lists are cursor-paginated. This works but sends the full history every turn, which gets more expensive each turn and breaks past the context window. Summarization and prefix caching address that.
+Read the chat's earlier messages from the `messages` table in creation order, concatenate them with their roles, add the new user message and send that to inference. The model keeps no memory between calls, so the whole conversation it should know about has to be in the prompt. Chat and message lists are cursor-paginated. This works but sends the full history every turn, which gets more expensive each turn and breaks past the context window. Summarization and prefix caching address that.
 
 </details>
 
 ### 📡 Streaming Tokens
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Why is polling a bad way to stream tokens?</summary>
+<summary><strong>Q7 · Senior</strong> · Why is polling a bad way to stream tokens?</summary>
 
 First-token latency is gated by the poll interval, so a 500ms poll adds up to 500ms of dead time. It is wasteful, because at 120k concurrent streams polling every 300ms is **400k requests per second**, mostly empty. It is also lumpy, with tokens arriving in batches instead of flowing. Polling also needs a token buffer, and Redis loses data on restart while Postgres would take hundreds of tiny writes per response.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Would you use WebSockets or SSE to push tokens to the browser, and what carries tokens from the GPU worker?</summary>
+<summary><strong>Q8 · Senior</strong> · Would you use WebSockets or SSE to push tokens to the browser, and what carries tokens from the GPU worker?</summary>
 
 **SSE.** Generation only pushes one way, so a bidirectional WebSocket adds an upgrade handshake, per-connection state and proxy requirements for a direction we never use. SSE runs over plain HTTP, and `EventSource` reconnects by itself. Anything the client sends mid-stream, like "stop generating", goes in a separate HTTP request. Between the Chat Service and the worker, **gRPC server-streaming** sends tokens one at a time over one HTTP/2 connection with a typed contract. The final design replaces that direct hop with a `runId`-keyed Redis Stream, so any Chat Service instance can serve the stream.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Staff</strong> · The Chat Service is stateless and redeployed all day, yet each stream lasts up to 30 seconds. How do you keep a stream unbroken through a deploy?</summary>
+<summary><strong>Q9 · Staff</strong> · The Chat Service is stateless and redeployed all day, yet each stream lasts up to 30 seconds. How do you keep a stream unbroken through a deploy?</summary>
 
 If the instance that got the prompt relays tokens directly, a deploy either kills thousands of in-flight streams or blocks until they drain. **Decouple** the worker from the connection holder with a channel keyed by a `runId`. The worker publishes each token delta and any Chat Service instance can subscribe and forward it to the browser. Publish deltas, not cumulative text, since resending a growing prefix on every token is quadratic.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · Why Redis Streams rather than Redis Pub/Sub for the token channel?</summary>
+<summary><strong>Q10 · Staff</strong> · Why Redis Streams rather than Redis Pub/Sub for the token channel?</summary>
 
 Pub/Sub is fire-and-forget. It delivers only to currently connected subscribers and buffers nothing, so tokens published while a client is reconnecting are lost and the answer has a hole. A **Redis Stream** is an append-only log. The worker `XADD`s each delta, and the Chat Service reads with blocking `XREAD` from the client's last-seen entry ID. After a reconnect the new instance replays exactly the missed entries and continues live. Use `MAXLEN` and a short TTL to bound memory. The stream is not the system of record, since the finished message is written to Postgres.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Mid</strong> · Would you write every streamed token to the database? What do you persist, and when?</summary>
+<summary><strong>Q11 · Mid</strong> · Would you write every streamed token to the database? What do you persist, and when?</summary>
 
 No. Writing each chunk to Postgres turns one response into hundreds of tiny writes, multiplied by ~120k concurrent streams, against the system of record. Per-token durability is explicitly out of scope. Persist the user's message when it arrives and the **complete assistant message** when generation finishes. Track the run as a **Generation** row (`runId`, status queued, streaming, then done, cancelled or failed, plus token counts for billing and quotas). The live tokens sit only in short-lived Redis working state, and a client that misses them can refetch the finished message.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · Output moderation has to check the answer, but the answer is already streaming. What are your options?</summary>
+
+Check the prompt with a cheap classifier before admission, then pick one of two patterns for the output:
+
+- **Moderate before flushing:** buffer a chunk, such as a sentence or two, check it, then send it. Nothing bad reaches the user, but every chunk adds delay and the stream turns lumpy.
+- **Stream, then retract:** send tokens at once and check in parallel. If a check trips, stop generation and replace the message. Latency stays low, but the user may briefly see content you pull back.
+
+The choice is a product decision about risk versus smoothness, and it can differ by tier or content category.
 
 </details>
 
 ### 🗓️ GPU Scheduling and Fairness
 
 <details>
-<summary><strong>Q9 · Senior</strong> · Why put a queue between the Chat Service and the GPU workers, and what are its limits?</summary>
+<summary><strong>Q13 · Senior</strong> · Why put a queue between the Chat Service and the GPU workers, and what are its limits?</summary>
 
 Calling workers directly gives no admission control, so a spike to 20k prompts per second slams saturated workers. It also gives no view of which worker has room, and one long prompt can block short ones. A queue lets **workers pull when they have capacity**, and a burst becomes a few extra seconds of wait rather than errors. An unbounded queue just grows under sustained overload and users wait with no idea how long. So add backpressure with a bounded depth, which caps the wait and gives a fast "at capacity, try again".
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · Why does continuous batching improve GPU utilization so much?</summary>
+<summary><strong>Q14 · Staff</strong> · Why does continuous batching improve GPU utilization so much?</summary>
 
-Token generation is **memory-bandwidth bound**. Each forward pass streams the whole weight set through the compute units just to produce one token per sequence. Running many sequences together advances all of them by one token for a single weight load. Continuous batching evicts a finished sequence immediately and slots in a queued one, so a short reply never idles the GPU waiting on a long essay. The cost is a more complex worker, and very different prompt lengths can still leave some work idle.
+Token generation is **memory-bandwidth bound**. Each forward pass streams the whole weight set through the compute units just to produce one token per sequence. Running many sequences together loads the weights once and advances all of them by one token. Static batching waits for the longest sequence in the batch to finish, so short replies leave slots idle. **Continuous batching** evicts a finished sequence immediately and slots in a queued one, so a short reply never idles the GPU waiting on a long essay. The cost is a more complex worker, and very different prompt lengths can still leave some work idle.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · Why is a global requests-per-minute rate limit wrong here, and what would you build instead?</summary>
+<summary><strong>Q15 · Senior</strong> · Why is a global requests-per-minute rate limit wrong here, and what would you build instead?</summary>
 
 Requests are not the cost, tokens are. One 30k-token prompt passes a request cap while using more GPU than a hundred short ones, and the limit ignores paid versus free. First, key the limiter by `userId` so one user cannot starve the pool, with per-user counters in Redis. Then meter **estimated tokens** against a refilling budget, and make the queue tier-aware so paid requests are pulled first. Estimates are imperfect, so reconcile against actuals afterward.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Senior</strong> · Under sustained peak, strict tier priority starves free users. How do you handle degradation?</summary>
+<summary><strong>Q16 · Senior</strong> · Under sustained peak, strict tier priority starves free users. How do you handle degradation?</summary>
 
 Make degradation explicit. When demand still exceeds capacity after admission control, throttle, defer or downgrade free users first, for example by routing them to a smaller model, before paid users notice. Reserve a floor of capacity for free traffic so paid cannot crowd it out entirely. Per-user cost budgets handle fairness between users, and tier-weighted queueing handles priority between tiers. They are two different goals with two different mechanisms.
 
@@ -527,18 +562,33 @@ Make degradation explicit. When demand still exceeds capacity after admission co
 ### 💰 Cost, Context and Cancellation
 
 <details>
-<summary><strong>Q13 · Senior</strong> · Conversations keep growing and every turn replays the history. How do you control cost without making the assistant forgetful?</summary>
+<summary><strong>Q17 · Senior</strong> · Conversations keep growing and every turn replays the history. How do you control cost without making the assistant forgetful?</summary>
 
-Replaying is the baseline problem. A 50-turn chat at ~500 tokens per turn is about 25k input tokens, billed on every call, and it eventually exceeds the context window. Truncating to the last N turns bounds cost but causes obvious amnesia. Combine two levers. **Prefix caching** reuses the KV cache for the stable prompt prefix, which cuts input cost and TTFT. A **rolling summary** compresses older turns and keeps recent ones verbatim, which keeps the prompt inside the window. Summaries cost an extra model call and can drop details, and rewriting the summary every turn would invalidate the prefix cache, so update it on a slower cadence.
+Replaying is the baseline problem. A 50-turn chat at ~500 tokens per turn is about 25k input tokens, billed on every call, and it eventually exceeds the context window. Truncating to the last N turns bounds cost but causes obvious amnesia. Combine two levers. **Prefix caching** reuses the KV cache for the stable prompt prefix, which cuts input cost and TTFT, and works best when a chat's turns are routed to the worker that already holds its prefix. A **rolling summary** compresses older turns and keeps recent ones verbatim, which keeps the prompt inside the window. Summaries cost an extra model call and can drop details, and rewriting the summary every turn would invalidate the prefix cache, so update it on a slower cadence.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · What should happen when the user hits stop, and what if they just close the tab?</summary>
+<summary><strong>Q18 · Staff</strong> · What should happen when the user hits stop, and what if they just close the tab?</summary>
 
 Stop is an explicit `POST /chats/{chatId}/runs/{runId}/cancel`. The Chat Service marks the Generation `cancelled` and publishes a cancel signal keyed by the `runId`. The worker checks between token batches, drops the sequence and frees its GPU slot. Reclaiming a 30-second generation is real money back. Closing the tab is **not** a cancel. Generation keeps going so the user can reconnect to the stream or refetch the finished message from Postgres.
 
 </details>
+
+<details>
+<summary><strong>Q19 · Staff</strong> · What is speculative decoding, and which latency does it improve?</summary>
+
+A small, cheap **draft model** guesses the next few tokens, and the large model checks all of them in one forward pass. It keeps the guesses up to the first one it disagrees with and supplies its own token there, so each expensive step can yield several tokens. The method is designed to leave the output distribution unchanged, and the original paper reported 2X to 3X faster decoding on T5-XXL. It speeds up **decode**, so it shortens the gap between tokens and the total time. It does little for time-to-first-token, which is queue wait plus prefill. The cost is running the draft model, and the gain shrinks when the draft guesses badly or the GPU is already busy with a large batch.
+
+</details>
+
+### 📖 Sources
+
+- WHATWG, [HTML Standard: Server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html), and MDN, [Using server-sent events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events). The `text/event-stream` format, automatic reconnect with `Last-Event-ID`, and the 6-connection limit without HTTP/2.
+- Anyscale, [How continuous batching enables 23x throughput in LLM inference](https://www.anyscale.com/blog/continuous-batching-llm-inference). Prefill and decode, why generation is limited by memory bandwidth, and static against continuous batching.
+- vLLM, [vLLM: Easy, Fast, and Cheap LLM Serving with PagedAttention](https://blog.vllm.ai/2023/06/20/vllm.html) and [Automatic Prefix Caching](https://docs.vllm.ai/en/latest/design/prefix_caching.html). What the KV cache is and how large it gets, and reusing cached blocks for a shared prompt prefix.
+- Redis, [Redis Streams](https://redis.io/docs/latest/develop/data-types/streams/) and [Redis Pub/Sub](https://redis.io/docs/latest/develop/pubsub/). Streams as an append-only log with blocking `XREAD` and `MAXLEN`, against Pub/Sub's at-most-once delivery.
+- Leviathan, Kalman and Matias, [Fast Inference from Transformers via Speculative Decoding](https://arxiv.org/abs/2211.17192). The original speculative decoding paper and its 2X to 3X speed-up with identical outputs.
 
 ## 📚 Related Concepts
 

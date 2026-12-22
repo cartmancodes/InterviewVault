@@ -662,75 +662,125 @@ If a spam review reaches the public index, users see it during the moderation wi
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: What the Design Stands On
+
+<details>
+<summary><strong>Q1 · Mid</strong> · How does a geohash turn a map location into something an ordinary index can search?</summary>
+
+A **geohash** repeatedly halves the world by longitude and latitude, interleaves the resulting bits, and writes them as a base-32 string. Each extra character makes the cell smaller: at the equator 5 characters is about 4.9 km by 4.9 km and 6 characters about 1.2 km by 0.6 km. Points in the same cell share a prefix, so "everything in cell `9q8yy`" becomes a prefix range scan on a plain B-tree or a key lookup in Redis. The catch is boundaries: two shops a metre apart can sit in different cells with different prefixes, which is why searches also read the neighbouring cells.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · How does a full-text index find and rank "ramen" among 10M businesses?</summary>
+
+At write time an **analyzer** breaks names and descriptions into tokens, lowercases them and often reduces them to a stem. The tokens go into an **inverted index**: each term points to the list of documents that contain it, so "ramen" is one lookup, not a scan. Matches are then scored, by default with **BM25** in Elasticsearch, which rewards rare terms and repeated matches and adjusts for field length. That score is one input to the final ranking, beside distance and rating.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is a lost update, and what are the standard ways to prevent one?</summary>
+
+A **lost update** happens when two writers read the same row, each computes a new value, and the second write silently erases the first. For example, two reviews both read `review_count = 100` and both write 101. Three fixes:
+
+- **Atomic update:** compute in the statement, `SET review_count = review_count + 1`, so the database serialises the two writes.
+- **Optimistic locking:** write only `WHERE version = :read_version`, and retry if no row matched.
+- **Pessimistic locking:** `SELECT ... FOR UPDATE` holds the row until the transaction ends.
+
+This design uses atomic increments, because the new value never needs application logic.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is the dual-write problem, and how does change data capture avoid it?</summary>
+
+If the review service writes to Postgres and then to Elasticsearch, a crash or error between the two leaves them disagreeing, and nothing repairs it. That is the **dual-write problem**. **Change data capture** writes only to Postgres and lets a tool such as Debezium read Postgres's write-ahead log, publishing each committed change to Kafka for consumers to apply. A change reaches the index only if the database committed it. Debezium delivers at least once, so consumers must ignore a change they have already applied.
+
+</details>
+
 ### 🎯 Requirements and Search
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the requirements and scale for a Yelp-style system, and what shapes the design?</summary>
+<summary><strong>Q5 · Mid</strong> · What are the requirements and scale for a Yelp-style system, and what shapes the design?</summary>
 
 Users search businesses by name, location and category, view a detail page with aggregate rating and reviews, and post a review with 1 to 5 stars and optional text. Targets are search under 500 ms at p99, availability over strong consistency (a stale count for a few seconds is fine), 100M daily active users and about 10M businesses. The workload is read-heavy by orders of magnitude, which drives caching and indexing, while writes are a trickle of reviews and slow business edits.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · How do you answer "Thai within 1 mile" without scanning 10M businesses?</summary>
+<summary><strong>Q6 · Mid</strong> · How do you answer "Thai within 1 mile" without scanning 10M businesses?</summary>
 
-Use a two-stage lookup. First a coarse geohash filter: encode the center, query its cell plus the 8 neighbors (9 indexed key lookups). Then an exact filter, Haversine or PostGIS `ST_DWithin` on the `geography` type, which drops the false positives, because rectangular cells extend beyond the circular radius. The candidate set is already small, so the exact filter is cheap.
-
-</details>
-
-<details>
-<summary><strong>Q3 · Senior</strong> · Why always query the 8 neighboring cells, and how do you pick geohash precision?</summary>
-
-A user on a cell boundary would otherwise miss a business 1 meter away in the next cell. Precision is adaptive: start around level 6 (about 1.2 km by 0.6 km), and if the coarse result is below a minimum, drop one level or query the next ring. Level 5 (about 5 km by 5 km) is too coarse for dense city centers and too fine cells leave suburbs empty. Near the 180th meridian and the poles geohash neighbor logic breaks, which is a reason to use PostGIS as the source of truth.
+Use a two-stage lookup. First a coarse geohash filter: encode the center, then query its cell plus the 8 neighbors, 9 indexed lookups in all. Then an exact filter, Haversine or PostGIS `ST_DWithin` on the `geography` type, which drops the false positives, because rectangular cells extend beyond the circular radius. The candidate set is already small, so the exact filter is cheap.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Compare a B-tree bounding box, a geohash index, PostGIS and Elasticsearch <code>geo_point</code>. What do you recommend?</summary>
+<summary><strong>Q7 · Senior</strong> · Why always query the 8 neighboring cells, and how do you pick geohash precision?</summary>
 
-A B-tree box has poor composite selectivity and still needs a Haversine post-filter. A geohash string index works in any SQL or KV store and doubles as a cache key, but cells are rectangular and neighbors are manual. PostGIS GiST is a true 2D index that handles the sphere, poles and antimeridian but needs the extension. Elasticsearch combines geo, text and facets in one query but must be kept in sync. Recommend PostGIS as the source of truth for exact distance, Elasticsearch as the read-optimized search index, and geohash as the Redis cache key for hot results.
+A user on a cell boundary would otherwise miss a business 1 meter away in the next cell. Precision is adaptive: start around level 6 (about 1.2 km by 0.6 km), and if the coarse result is below a minimum, drop one level or query the next ring. Level 5 (about 5 km by 5 km) is too coarse for dense city centers, and cells that are too fine leave suburbs empty. Near the 180th meridian and the poles geohash neighbor logic breaks, which is a reason to use PostGIS as the source of truth.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · Compare a B-tree bounding box, a geohash index, PostGIS and Elasticsearch <code>geo_point</code>. What do you recommend?</summary>
+
+A B-tree box has poor composite selectivity and still needs a Haversine post-filter. A geohash string index works in any SQL or KV store and doubles as a cache key, but cells are rectangular and neighbors are manual. PostGIS GiST is a true 2D index that handles the sphere, poles and antimeridian. Note that `ST_DWithin` on an indexed column already does both stages itself: an index bounding-box check, then the exact distance. Elasticsearch combines geo, text and facets in one query but must be kept in sync. Recommend PostGIS as the source of truth, Elasticsearch as the read-optimized search index, and geohash as the Redis cache key for hot results.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Search results go 50 pages deep and new businesses appear while users page. Offset or cursor pagination?</summary>
+
+**Cursor pagination.** With `OFFSET`, the store still has to find and skip every earlier row, so deep pages get slower, and a business inserted or re-ranked between requests shifts the list so users see duplicates or miss results. A cursor (the `page_token`) encodes the sort key of the last result returned, so the next page starts right after it. The trade-off is that users cannot jump straight to page 37, which a search UI rarely needs.
 
 </details>
 
 ### ⭐ Reviews and Ratings
 
 <details>
-<summary><strong>Q5 · Mid</strong> · How do you keep <code>avg_rating</code> correct without recomputing it for every request?</summary>
+<summary><strong>Q10 · Mid</strong> · How do you keep <code>avg_rating</code> correct without recomputing it for every request?</summary>
 
-Store `sum_stars` and `review_count` as integers on the Business row and update them incrementally on insert, edit and delete. Compute `avg_rating = sum_stars / review_count` on read or when indexing. Never store a floating-point running average, because drift accumulates with many updates.
+Store `sum_stars` and `review_count` as integers on the Business row and update them incrementally on insert, edit and delete, as atomic increments in the statement. Compute `avg_rating = sum_stars / review_count` on read or when indexing. Never store a floating-point running average, because drift accumulates with many updates.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Why not rank by the raw average, and what do you use instead?</summary>
+<summary><strong>Q11 · Mid</strong> · How do you stop a user from reviewing the same business twice, and what does the API return?</summary>
+
+Put a unique constraint on `(business_id, user_id)` in the review table. When two requests race, the database lets exactly one insert succeed, and the other fails with a unique violation that the API maps to `409 Conflict`. An application-level "have they reviewed already?" check is not enough on its own, because two requests can both pass it before either inserts. Take the user ID from the auth token, never from the request body, so nobody can review as someone else.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · Why not rank by the raw average, and what do you use instead?</summary>
 
 A business with a single 5-star review would outrank one with 500 reviews averaging 4.8. The **Bayesian average** `(global_mean * C + sum_stars) / (C + review_count)` pulls thin samples toward the global mean, with `C` typically 10 to 50 and tuned empirically. Compute it at indexing time rather than storing it, because `C` and the global mean change over time. The same damping limits how far a small burst of fake reviews can move a rating.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Staff</strong> · Incrementing counters in the review transaction causes lock contention on a hot business. What do you do?</summary>
+<summary><strong>Q13 · Staff</strong> · Incrementing counters in the review transaction causes lock contention on a hot business. What do you do?</summary>
 
-Move aggregation off the write path. The review service only inserts the review row, then a Kafka consumer reading the CDC event updates `sum_stars` and `review_count` and records the `review_id` as applied in the same transaction, then triggers re-indexing in Elasticsearch. Lag is typically seconds, which the eventual-consistency requirement allows. Recording applied `review_id`s matters because Kafka delivers at least once, so a redelivered event must be a no-op rather than a second increment.
+Move aggregation off the write path. The review service only inserts the review row, then a Kafka consumer reading the CDC event updates `sum_stars` and `review_count` and records the `review_id` as applied in the same transaction, then triggers re-indexing in Elasticsearch. Lag is typically seconds, which the eventual-consistency requirement allows. Recording applied `review_id`s matters because CDC and Kafka deliver at least once, so a redelivered event must be a no-op rather than a second increment.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Staff</strong> · A competitor posts hundreds of 1-star reviews overnight. How do you defend?</summary>
+<summary><strong>Q14 · Staff</strong> · A competitor posts hundreds of 1-star reviews overnight. How do you defend?</summary>
 
 Layer three defenses: velocity detection (a spike in reviews per business within a short window holds new reviews and routes them to human review), reviewer quality weighting (new accounts with no history count for less), and Bayesian dampening that requires a large sample before the mean moves. Make the velocity threshold relative to the business's own baseline and configurable, for example more than 20 to 30 reviews in an hour for a business that normally gets about one a day, because a fixed global number either misses small businesses or fires constantly on busy ones. Alert trust and safety when the hold triggers.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · How do you run spam detection without letting spam appear publicly?</summary>
+<summary><strong>Q15 · Staff</strong> · How do you run spam detection without letting spam appear publicly?</summary>
 
 Two tiers. Synchronously, run cheap heuristics (too short, all caps, duplicate text, suspicious URLs, profanity) and reject with a 400 so the user can revise. Hold reviews from new or flagged accounts (for example under 7 days old with fewer than 2 approved reviews) in `PENDING`, visible only to the author. Asynchronously, a Kafka consumer sends text and reviewer metadata to an ML classifier (template similarity, reviewer graph, business velocity). A spam verdict moves the review from `APPROVED` to `REJECTED`, decrements the aggregates and re-indexes. Heavy detection stays off the write path so latency is unaffected, at the cost of a short window where an approved review may later be removed.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · A user submits a review and immediately reloads the page. How do they see it without synchronous replication everywhere?</summary>
+<summary><strong>Q16 · Senior</strong> · A user submits a review and immediately reloads the page. How do they see it without synchronous replication everywhere?</summary>
 
 Use read-your-own-write for just that user. After the commit, tag the session (a short-lived cookie or flag) as having a pending write and, for a window longer than the replication lag, route that user's business page requests to the primary, bypassing replicas and the cached review list. Everyone else reads replicas and cache and sees the review after CDC propagation and cache expiry, about 30 to 60 seconds. Always reading the primary wastes load, and ignoring the problem gives a stale page to the one user who notices.
 
@@ -739,32 +789,40 @@ Use read-your-own-write for just that user. After the commit, tag the session (a
 ### ⚡ Caching, Photos and Ranking
 
 <details>
-<summary><strong>Q11 · Senior</strong> · How do you cache search at the scale of 100M DAU?</summary>
+<summary><strong>Q17 · Senior</strong> · How do you cache search at the scale of 100M DAU?</summary>
 
 Separate data by change rate: business profile cache with a 24-hour TTL and a rating summary cache with a 5-minute TTL. Layer an edge cache for logged-out generic queries keyed by `(geohash_prefix, category, open_now_bucket)`, Redis in front of Elasticsearch keyed by normalized query parameters with nightly prewarming of top queries for hot cities, and short memoization of the assembled detail page. A tile approach precomputes top businesses per 6-character geohash cell and category, so a radius search becomes a union of a few tile lists, an exact distance filter and a re-rank.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · A hot tile expires and 1,000 concurrent requests miss. What happens, and how do you prevent a stampede?</summary>
+<summary><strong>Q18 · Staff</strong> · A hot tile expires and 1,000 concurrent requests miss. What happens, and how do you prevent a stampede?</summary>
 
 Without protection, all 1,000 hit Elasticsearch at once. Use single-flight (request coalescing) in the search service: one request fills the cache and the rest wait and reuse the result. Invalidation is driven by the CDC stream, which computes the changed business's tile and publishes an invalidation, with a small fan-out to neighboring tiles so radius queries stay correct.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Mid</strong> · How should photo uploads work?</summary>
+<summary><strong>Q19 · Mid</strong> · How should photo uploads work?</summary>
 
-Never pass bytes through the API servers. The client calls `POST /v1/photos:initiate-upload`, the server creates a `PENDING` row and returns an S3 presigned POST URL with a short expiry (about 15 minutes), a size limit and an allowed content type. The client uploads straight to S3, an event triggers a worker that validates the file, scrubs EXIF, creates variants (100 by 100 thumbnail, 400 by 400 preview, 1200 by 900 full) and marks it `READY` with CloudFront URLs. A sweeper reaps abandoned `PENDING` rows. This keeps API throughput independent of upload size and leaves room for moderation before a photo goes public.
+Never pass bytes through the API servers. The client calls `POST /v1/photos:initiate-upload`, the server creates a `PENDING` row and returns an S3 presigned POST with a short expiry (about 15 minutes), a size limit and an allowed content type. The client uploads straight to S3, an event triggers a worker that validates the file, scrubs EXIF, creates variants (100 by 100 thumbnail, 400 by 400 preview, 1200 by 900 full) and marks it `READY` with CloudFront URLs. A sweeper reaps abandoned `PENDING` rows. This keeps API throughput independent of upload size and leaves room for moderation before a photo goes public.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Senior</strong> · Why is "nearest" not the same as "best", and how do you rank?</summary>
+<summary><strong>Q20 · Senior</strong> · Why is "nearest" not the same as "best", and how do you rank?</summary>
 
 A 4.8-star place 10 miles away often loses to a 4.2-star place half a mile away. Score a weighted blend of distance decay (steep penalty beyond the radius, not a hard cutoff), Bayesian rating, BM25 text relevance, review recency and popularity signals such as clicks and direction requests. The weights are determined by A/B testing on engagement (click, directions and call taps), not intuition. Also remember `open_now` must use the business's local timezone via `hours_utc_offset`, not the caller's.
 
 </details>
+
+### 📖 Sources
+
+- Elastic, [Geohash grid aggregation](https://www.elastic.co/docs/reference/aggregations/search-aggregations-bucket-geohashgrid-aggregation), [Similarity settings](https://www.elastic.co/docs/reference/elasticsearch/index-settings/similarity) and [Text analysis](https://www.elastic.co/docs/manage-data/data-store/text-analysis). Geohash cell sizes by length, BM25 as the default scoring, and tokenization for full-text search.
+- PostGIS, [ST_DWithin](https://postgis.net/docs/ST_DWithin.html). Radius search on `geography` that uses the spatial index for a bounding-box check before the exact distance.
+- PostgreSQL, [Transaction isolation](https://www.postgresql.org/docs/current/transaction-iso.html), [Constraints](https://www.postgresql.org/docs/current/ddl-constraints.html) and [LIMIT and OFFSET](https://www.postgresql.org/docs/current/queries-limit.html). How concurrent updates to one row are serialised, unique constraints across several columns, and why a large `OFFSET` is slow.
+- Wikipedia, [Geohash](https://en.wikipedia.org/wiki/Geohash). Bit interleaving and base-32 encoding, and the edge cases where nearby points share no prefix.
+- Debezium, [PostgreSQL connector](https://debezium.io/documentation/reference/stable/connectors/postgresql.html). CDC from the write-ahead log into Kafka, and at-least-once delivery of change events.
 
 ---
 
