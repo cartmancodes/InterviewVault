@@ -464,111 +464,155 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: Push, Pub/Sub and Cursors
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are Server-Sent Events, and how do they differ from polling and WebSockets?</summary>
+
+**Server-Sent Events (SSE)** keep one HTTP response open and let the server write events into it as they happen. The browser opens it with the `EventSource` API and gets `text/event-stream`. With **polling**, the client asks "anything new?" again and again, and most answers are empty. With a **WebSocket**, the client upgrades the connection to a two-way channel where both sides can send at any time. SSE is one-way, server to client, and the browser reconnects on its own after a drop. That one-way shape fits live comments, where viewers mostly read and post rarely through a normal POST.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is pub/sub, and what does Redis Pub/Sub promise about delivery?</summary>
+
+In **publish/subscribe**, a sender publishes a message to a named channel without knowing who is listening, and every subscriber connected to that channel at that moment receives it. It decouples the comment service from the servers that hold viewer connections. Redis Pub/Sub is **at-most-once**: it keeps no copy, so a subscriber that is disconnected or fails to process a message loses it for good. That is acceptable here only because each comment is already saved in the database, so a viewer can catch up from there.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · How do you load comment history, and why cursor rather than offset pagination?</summary>
+
+Use **cursor pagination** with the last seen comment ID, for example a DynamoDB key condition `commentId < :cursor` with `ScanIndexForward: false` and a limit. Offset pagination makes the database count past all rows before the offset, which gets slower as volume grows. It is also unstable. If a comment is added or deleted while the user scrolls, the offset shifts and the user sees duplicates or gaps. A cursor stays pointed at the right item. It still costs one database query per page.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is fan-out, and why is it the main cost in live comments?</summary>
+
+**Fan-out** is one write turning into many deliveries. One comment on a stream with 100,000 viewers means 100,000 pushes, so the work grows with comments times viewers, not with comments alone. Writes are rare and cheap. The read side is what you scale, which is why the design splits the comment service from the realtime servers that hold connections. At 5,000 comments a second, even a stream at the 100,000-viewer switch threshold would need 500 million pushes a second, which is why sampling and CDN snapshots appear.
+
+</details>
+
 ### 📐 Requirements and Data Model
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the requirements, and what latency target do you set?</summary>
+<summary><strong>Q5 · Mid</strong> · What are the requirements, and what latency target do you set?</summary>
 
 Functional: viewers post comments on a live video, see new comments while watching, and see comments made before they joined. Non-functional: support **millions of concurrent videos and thousands of comments per second per live video**, favor availability over consistency (eventual consistency is fine), and deliver comments in near real time, under **200ms end-to-end** under typical network conditions. Replies, reactions, authorization and moderation are out of scope.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Sketch the API and the comments table. Why does the userId not appear in the request body?</summary>
+<summary><strong>Q6 · Mid</strong> · Sketch the API and the comments table. Why does the userId not appear in the request body?</summary>
 
 `POST /comments/:liveVideoId` with a message, and `GET /comments/:liveVideoId?cursor={last_comment_id}&pageSize=10&sort=desc`. The userId comes from the **JWT or session token** in the header, because a body value could be tampered with to impersonate someone. Store comments in DynamoDB, keyed by `liveVideoId` and `commentId`, though Postgres or MySQL would work too since there are no complex relationships or transactions.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · How do you load comment history, and why cursor rather than offset pagination?</summary>
+<summary><strong>Q7 · Senior</strong> · Where does a comment ID come from, and why does its ordering matter?</summary>
 
-Use **cursor pagination** with the last seen comment ID, for example a DynamoDB key condition `commentId < :cursor` with `ScanIndexForward: false` and a limit. Offset pagination makes the database count past all rows before the offset, which gets slower as volume grows. It is also unstable. If a comment is added or deleted while the user scrolls, the offset shifts and the user sees duplicates or gaps. A cursor stays pointed at the right item. It still costs one database query per page.
+The ID is the cursor for history, the SSE event ID for reconnects and the key for client dedup, so it must be unique and sort by time. A single database counter is a bottleneck. A **Snowflake-style ID** packs a millisecond timestamp, a machine ID and a per-machine sequence into 64 bits, so many servers generate IDs with no coordination. The catch is that such IDs are only **roughly** time-ordered: Twitter promised ordering within about a second across machines. A comment with a slightly smaller ID can therefore land after a client has read past it, so catch-up should re-read a small overlap and dedupe by ID.
 
 </details>
 
 ### 📡 Real-Time Delivery
 
 <details>
-<summary><strong>Q4 · Mid</strong> · Why is polling a poor fit for delivering new comments?</summary>
+<summary><strong>Q8 · Mid</strong> · Why is polling a poor fit for delivering new comments?</summary>
 
 To feel near real time you would have to poll every few milliseconds, which hammers the database and mostly returns nothing. As viewers and comments grow, the polling frequency has to rise, so load grows with the audience. It is fine as a starting point, but the answer for the interview is push.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · WebSockets or SSE for pushing comments to viewers?</summary>
+<summary><strong>Q9 · Senior</strong> · WebSockets or SSE for pushing comments to viewers?</summary>
 
-**SSE.** The read/write ratio is very unbalanced, since most viewers read all comments and never post. Opening a two-way channel per viewer carries overhead that mostly goes unused. SSE is a persistent one-way connection over standard HTTP, and the rare comment write uses a normal POST. The costs are that some proxies and load balancers buffer streaming responses, over HTTP/1.1 browsers limit concurrent connections per domain to about six (a problem for watching several videos, and not an issue over HTTP/2), and long-lived connections are harder to monitor.
+**SSE.** The read/write ratio is very unbalanced, since most viewers read all comments and never post. Opening a two-way channel per viewer carries overhead that mostly goes unused. SSE is a persistent one-way connection over standard HTTP, and the rare comment write uses a normal POST. The costs are that some proxies and load balancers buffer streaming responses, and long-lived connections are harder to monitor. Over HTTP/1.1 browsers allow only six connections per domain, a problem for watching several videos. Over HTTP/2 the limit is negotiated, 100 streams by default.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · One server can't hold millions of SSE connections. Viewers of the same video are on different servers. How does a comment reach all of them?</summary>
+<summary><strong>Q10 · Senior</strong> · One server can't hold millions of SSE connections. Viewers of the same video are on different servers. How does a comment reach all of them?</summary>
 
 Separate **Realtime Messaging Servers** (read side) from the comment service (write side) so each scales independently. Each realtime server keeps an in-memory map from `liveVideoId` to its SSE connections. The comment service publishes to **pub/sub** and the servers push to their viewers. Having every server receive every comment is wasteful, so partition into channels with `hash(liveVideoId) % N` (one channel per video would be too many) and have servers subscribe only to what they need. Under round-robin a server could still end up needing many channels, so a Layer 7 load balancer uses **consistent hashing on `liveVideoId`**, or a mapping in Zookeeper, to co-locate viewers of one video.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Compare pub/sub with viewer co-location against a Dispatcher service. Which would you pick?</summary>
+<summary><strong>Q11 · Senior</strong> · Compare pub/sub with viewer co-location against a Dispatcher service. Which would you pick?</summary>
 
-With a **Dispatcher**, the comment service asks which servers have viewers for this video and the Dispatcher forwards the comment directly. That removes subscription management, centralizes routing and allows rules like load-based routing. Its weakness is keeping the mapping accurate when a stream suddenly gets many viewers, which needs frequent refresh and coordinated cache invalidation across multiple Dispatcher instances backed by Zookeeper or etcd. Pub/sub is typically easier with fewer corner cases, so I would reach for it first. Its cost is keeping subscriptions in sync with load balancing as servers scale and viewers change.
-
-</details>
-
-<details>
-<summary><strong>Q8 · Staff</strong> · Which pub/sub system, and is fire-and-forget a problem?</summary>
-
-Kafka is scalable and fault tolerant but struggles with **dynamic subscriptions** such as viewers switching videos, and a topic per video may be infeasible. Redis pub/sub has low latency and handles dynamic subscriptions well, so it fits. Fire-and-forget is acceptable here because comments are persisted in the database anyway, and a viewer who misses one during a brief disconnect recovers through the catch-up mechanism.
+With a **Dispatcher**, the comment service asks which servers have viewers for this video and the Dispatcher forwards the comment directly. That removes subscription management, centralizes routing and allows rules like load-based routing. Its weakness is keeping the mapping accurate when a stream suddenly gets many viewers, which needs frequent refresh and coordinated cache invalidation across multiple Dispatcher instances backed by Zookeeper or etcd. Pub/sub is typically easier with fewer corner cases, so I would reach for it first. Its cost is keeping subscriptions in sync with load balancing as servers scale and viewers change. LinkedIn's live likes system is a real dispatcher design: each front-end node tells a dispatcher which live videos its connections watch, and the dispatcher sends each like only to those nodes.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Mid</strong> · Is the 65,535 limit a cap on SSE connections per server?</summary>
+<summary><strong>Q12 · Staff</strong> · Which pub/sub system, and is fire-and-forget a problem?</summary>
 
-No. That number is the range of port numbers. A TCP connection is identified by source IP, source port, destination IP and destination port, so one listening port can hold hundreds of thousands or even millions of connections with proper OS tuning. A server commonly handles about 100k, and CPU, memory and file descriptors become the bottleneck before any theoretical limit.
+Kafka is scalable and fault tolerant but struggles with **dynamic subscriptions** such as viewers switching videos, and a topic per video may be infeasible. Redis pub/sub has low latency and handles dynamic subscriptions well, so it fits. Fire-and-forget is acceptable here because comments are persisted in the database anyway, and a viewer who misses one during a brief disconnect recovers through the catch-up mechanism. In Redis Cluster, classic pub/sub sends every message to every node, so from Redis 7.0 use **sharded pub/sub** (`SPUBLISH`/`SSUBSCRIBE`), which keeps each channel's messages within the shard that owns its slot.
+
+</details>
+
+<details>
+<summary><strong>Q13 · Mid</strong> · Is the 65,535 limit a cap on SSE connections per server?</summary>
+
+No. That number is the range of port numbers. A TCP connection is identified by source IP, source port, destination IP and destination port, so one listening port can hold hundreds of thousands or even millions of connections with proper OS tuning. A server commonly handles about 100k, and CPU, memory and file descriptors become the bottleneck before any theoretical limit. LinkedIn reported about 100,000 persistent connections per front-end machine for its live likes, after working through file descriptor, port and memory limits.
 
 </details>
 
 ### 🌍 Mega-Streams
 
 <details>
-<summary><strong>Q10 · Staff</strong> · The World Cup final has 5,000 comments per second. What changes?</summary>
+<summary><strong>Q14 · Staff</strong> · The World Cup final has 5,000 comments per second. What changes?</summary>
 
 At that rate no one can read individual comments. Each of 20 on-screen messages would stay about 4 milliseconds, so low latency and delivering every message stop mattering. First **sample**. Pick a rate based on comment velocity (about 50% at 100 per second, 1-2% at 5,000) so each viewer gets roughly the same number per second. Prioritize comments from followed users, reacted comments or verified accounts. Sampling still leaves millions of persistent connections, so switch to a **pull model**.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · Describe the CDN snapshot design for mega-streams and its trade-offs.</summary>
+<summary><strong>Q15 · Staff</strong> · Describe the CDN snapshot design for mega-streams and its trade-offs.</summary>
 
 Keep a **ring buffer** of the last 100-200 comments per mega-stream. Every second, write a snapshot to Redis or the CDN origin. The CDN caches it at the edge, and clients poll it every second and animate new comments spaced over the interval. It uses infrastructure built to serve identical content to millions. The cost is up to **1-2 seconds of latency** instead of sub-200ms. Users do not notice at that scale. Own comments are inserted optimistically for read-your-own-write.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · When do you flip between SSE and CDN delivery, and what can go wrong at the threshold?</summary>
+<summary><strong>Q16 · Staff</strong> · When do you flip between SSE and CDN delivery, and what can go wrong at the threshold?</summary>
 
 Set it dynamically, for example when a stream crosses 100,000 concurrent viewers or 500 comments per second. The client handles the transition. When viewership falls, switching back needs **hysteresis**, meaning a lower threshold to switch back than to switch over, so the system does not flap between modes while viewership hovers near the cutoff. During a switch the client should dedupe by comment ID, because the last SSE events and the first snapshot can overlap. The user's own optimistic comments must survive the switch.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Staff</strong> · The stream is watched in two data centers. How does a comment posted in one reach viewers in the other?</summary>
+
+Either each data center's dispatchers subscribe to the others, or each new comment is published to the dispatchers in every data center. LinkedIn chose **cross-data-center publish** for live likes. The writing side sends each event to the peer dispatchers once, and each data center then fans out locally using its own subscription tables. Subscriptions stay local to each data center, so a viewer joining or leaving never crosses data centers. The cost is that every event goes to every data center, including ones with no viewers for that video.
 
 </details>
 
 ### 🔌 Reconnects
 
 <details>
-<summary><strong>Q13 · Senior</strong> · A viewer's connection drops for 5 seconds. How do they catch up?</summary>
+<summary><strong>Q18 · Senior</strong> · A viewer's connection drops for 5 seconds. How do they catch up?</summary>
 
-Doing nothing loses the comments from the gap. SSE has `Last-Event-ID`, so tag every event with the comment ID, and on reconnect the server replays what was missed. The client can also track the last ID locally and call `GET /comments/:liveVideoId?since={last_comment_id}&limit=100` for finer control. On reconnect the client dedupes by comment ID when merging catch-up with the live stream.
+Doing nothing loses the comments from the gap. SSE has `Last-Event-ID`, so tag every event with the comment ID, and on reconnect the browser sends that header and the server replays what was missed. The client can also track the last ID locally and call `GET /comments/:liveVideoId?since={last_comment_id}&limit=100` for finer control. On reconnect the client dedupes by comment ID when merging catch-up with the live stream.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Senior</strong> · The viewer reconnects to a different server, or was gone for an hour. What then?</summary>
+<summary><strong>Q19 · Senior</strong> · The viewer reconnects to a different server, or was gone for an hour. What then?</summary>
 
 A new server has no memory of this viewer, so keep recent comments in a **shared Redis cache** that any server can replay from. Bound the replay, for example the last 5 minutes, since sending thousands of stale comments overwhelms users, and degrade gracefully for longer gaps. On mobile, disconnect SSE before backgrounding, record the position and catch up on foregrounding, which also saves battery.
 
 </details>
+
+### 📖 Sources
+
+- WHATWG HTML Standard, [Server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html), and MDN, [Using server-sent events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events). The event stream format, automatic reconnect with `Last-Event-ID`, and the HTTP/1.1 six-connection limit.
+- Redis, [Pub/Sub](https://redis.io/docs/latest/develop/pubsub/). At-most-once delivery and sharded pub/sub in Redis 7.0.
+- Akhilesh Gupta (LinkedIn), [Streaming a Million Likes/Second: Real-Time Interactions on Live Video](https://www.infoq.com/presentations/linkedin-play-akka-distributed-systems/) (QCon talk on InfoQ). SSE connections, in-memory subscription tables, the dispatcher tier, and cross-data-center publishing.
+- Twitter, [Snowflake](https://github.com/twitter-archive/snowflake/tree/snowflake-2010). Uncoordinated 64-bit IDs from a timestamp, machine ID and sequence, ordered only to within about a second.
 
 ## 📚 Related Concepts
 
