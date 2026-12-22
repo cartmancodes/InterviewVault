@@ -490,24 +490,47 @@ Deduplication by using the destination URL as a primary key — so that two requ
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals
+
+<details>
+<summary><strong>Q1 · Mid</strong> · Encode the counter value 125 in Base62. How does the server turn the code back into an ID?</summary>
+
+Divide by 62 repeatedly: 125 = 2 × 62 + 1, so the digits are 2 and 1 and the code is `21` (0-9 are the first ten Base62 symbols). **Base62** is ordinary positional notation with 62 symbols instead of 10, so it is reversible: reading `21` as 2 × 62 + 1 gives back ID 125. Each extra character multiplies the number of codes by 62, so one character covers 62 IDs and two cover 3,844. That is why counter codes stay short: they only need as many characters as the current count.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · Why is <code>short_code</code> the primary key, and not the long URL, even if you want one code per URL?</summary>
+
+Every redirect looks up by short code, so a **primary key** (a B-tree index) on `short_code` turns it into a walk down a few tree levels instead of a scan: at 1B rows that is about 30 comparisons. Index keys should be small and fixed-width. An 8-byte code keeps entries tiny, while long URLs can run to thousands of characters and would bloat every index entry and slow every comparison. For deduplication, store a fixed-size hash of the canonical URL in a separate indexed `url_hash` column and look it up there on writes. The hot read path stays on the small key.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · You change where a short link points. Yesterday one visitor got a 301 for it and another got a 302. Where does each land today?</summary>
+
+The 302 visitor lands on the **new** target. A 302 is not cached unless the response explicitly allows it, so the browser asks your server again. The 301 visitor may land on the **old** target without contacting you, because HTTP lets caches reuse a 301 by default, for as long as the browser's own heuristics allow. How long a redirect is reused is really set by `Cache-Control`: a 301 with a short `max-age` is reused only that long. That is why a shortener defaults to 302: every click reaches you, so links stay trackable, changeable and revocable.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Two write servers ask Redis for the next ID at the same moment. Why can't they get the same number, and why would GET then SET fail?</summary>
+
+Redis `INCR` is **atomic**: the increment and the returned value are one step, and Redis runs commands one at a time, so the two calls get, say, 1000 and 1001. With GET then SET, both servers can read 999, both write 1000 and both mint the same code. That is a classic read-modify-write race. The database adds a second guard: the `UNIQUE` constraint on `short_code` rejects a duplicate insert, so a bug or a failover cannot silently point one code at two URLs. The atomic counter gives speed, and the constraint gives correctness.
+
+</details>
+
 ### 📐 Requirements and Estimates
 
 <details>
-<summary><strong>Q1 · Mid</strong> · Walk through the capacity estimate for a URL shortener.</summary>
+<summary><strong>Q5 · Mid</strong> · Walk through the capacity estimate for a URL shortener.</summary>
 
 Assume 100M daily active users and about 500M redirects/day, which is **~5.8k RPS average and ~600k RPS at a 100x peak**. Writes are ~100k new URLs/day, about 1 write/sec, so the read:write ratio is roughly **1000:1**. Storage is ~500 bytes/row x 1B rows, about **500 GB**, small enough for a single node. The conclusion is that this is a read-latency and availability problem, not a storage problem.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Why return a 302 rather than a 301?</summary>
-
-A 301 is cached by browsers indefinitely, so later clicks skip your server. You lose analytics, cannot change the target and cannot revoke the link. A **302** is not cached, so each click passes through you and stays trackable, changeable and revocable. Use 301 only when you deliberately retire a link and accept losing analytics for lower origin load.
-
-</details>
-
-<details>
-<summary><strong>Q3 · Mid</strong> · What does an expired link return, and how is expiry enforced without slowing writes?</summary>
+<summary><strong>Q6 · Mid</strong> · What does an expired link return, and how is expiry enforced without slowing writes?</summary>
 
 It returns **410 Gone**. Expiry is checked lazily at read time (`expires_at < now()`), which is a cheap timestamp comparison, and the cache entry is evicted. Nothing is deleted on the write path. A background job hard-deletes rows after a grace period such as 7 days, so edge caches can drain first.
 
@@ -516,85 +539,107 @@ It returns **410 Gone**. Expiry is checked lazily at read time (`expires_at < no
 ### 🔑 Short Code Generation
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Compare hashing and a counter for generating short codes. Which do you pick?</summary>
+<summary><strong>Q7 · Senior</strong> · Compare hashing and a counter for generating short codes. Which do you pick?</summary>
 
-Hash + Base62 (SHA-256, first 8 characters) is deterministic, so the same URL gets the same code and you get free dedup. But truncation brings back birthday collisions, so you still need a `UNIQUE` constraint and retry-with-salt. A **Redis counter + Base62** gives unique codes by construction, in 6-7 characters. Prefer the counter. Its costs are guessable sequential codes and no automatic dedup.
+Hash + Base62 (SHA-256, first 8 characters) is deterministic, so the same URL gets the same code and you get free dedup. But truncation brings back collisions, so you still need a `UNIQUE` constraint and retry-with-salt. A **Redis counter + Base62** gives unique codes by construction, in 6-7 characters. Prefer the counter. Its costs are guessable sequential codes and no automatic dedup.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Sequential counter codes let a crawler enumerate every link. How do you stop that?</summary>
+<summary><strong>Q8 · Senior</strong> · Sequential counter codes let a crawler enumerate every link. How do you stop that?</summary>
 
 Pass the counter through a secret **bijective shuffle** of the ID space before Base62 encoding, such as a small keyed Feistel cipher over the 7-character code space. A bijection keeps every code unique and the same length, while adjacent counters map to unrelated codes. A plain XOR with a secret is not enough: it flips the same bits every time, so neighbouring counters still produce neighbouring codes. Either way this only defeats casual enumeration. For truly private links you still need access controls, not obscurity.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · How many characters do you need, and why is 8 not required with a counter?</summary>
+<summary><strong>Q9 · Senior</strong> · How many characters do you need, and why is 8 not required with a counter?</summary>
 
-`62^6 ≈ 56B` and `62^7 ≈ 3.5T`. With 1B stored URLs, a counter code is only 6 characters, and 7 gives about 3,500x headroom. Counter codes grow as `log_62(n)`. Hashing needs 8 characters (`62^8 ≈ 218T`) to keep collision odds small, about 0.00046% per new URL at 1B rows.
+`62^6 ≈ 56B` and `62^7 ≈ 3.5T`. With 1B stored URLs, a counter code is only 6 characters, and 7 gives about 3,500x headroom. Counter codes grow as `log_62(n)`. Hashing needs 8 characters (`62^8 ≈ 218T`) to keep collision odds small, about 0.00046% per new URL at 1B rows. At 7 hashed characters the odds would be about 0.03% per new URL, roughly one collision every 3,500 inserts.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Two writes generate the same code. How do you handle it, and what should you avoid?</summary>
+<summary><strong>Q10 · Senior</strong> · Two writes generate the same code. How do you handle it, and what should you avoid?</summary>
 
 Make the DB `UNIQUE` constraint on `short_code` the source of truth. Insert optimistically. On a violation, append a nonce, re-hash and retry, and surface a failure after 3-5 attempts. Avoid **read-before-write**: it adds a round trip to every write and opens a time-of-check/time-of-use race. The counter is a performance optimization and the constraint is the correctness guarantee.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Staff</strong> · Redis counter failover hands two pods overlapping ID ranges. What happens, and how do you reduce Redis load?</summary>
+<summary><strong>Q11 · Staff</strong> · Redis counter failover hands two pods overlapping ID ranges. What happens, and how do you reduce Redis load?</summary>
 
-The `UNIQUE` constraint rejects the duplicate insert, so correctness holds even if Sentinel or Cluster promotes a replica with stale state. To cut Redis traffic, each pod reserves a batch with `INCRBY 1000` and allocates locally. If a pod crashes mid-batch, the unused IDs become gaps, not collisions. A Snowflake-style 64-bit ID needs no shared counter, only a unique machine ID per node, but it makes codes about 11 characters long and leaks creation time.
+Redis replicates asynchronously, so a promoted replica can hold an older counter and hand out a batch that was already issued. The `UNIQUE` constraint rejects the duplicate insert, but correctness holds only if the write path then takes a fresh ID and retries. On failover, also jump the counter forward by a safe margin with `INCRBY` before serving. To cut Redis traffic, each pod reserves a batch with `INCRBY 1000` and allocates locally. If a pod crashes mid-batch, the unused IDs become gaps, not collisions. A Snowflake-style 64-bit ID needs no shared counter, only a unique machine ID per node, but it makes codes about 11 characters long and leaks creation time.
 
 </details>
 
 ### ⚡ Scaling Reads
 
 <details>
-<summary><strong>Q9 · Senior</strong> · How do you serve 600k RPS when one database does 50-100k IOPS?</summary>
+<summary><strong>Q12 · Senior</strong> · How do you serve 600k RPS when one database does 50-100k IOPS?</summary>
 
 Layer the read path: **CDN/edge, then Redis, then Postgres read replicas**. Link access is Zipfian, with the top 1% of links drawing ~80% of clicks. A hot-set cache of a few million entries reaches 95%+ hit rates, dropping DB traffic from 600k to ~30k QPS across the replicas. Memory access is about 1,000x faster than an SSD read. The primary only takes writes.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Senior</strong> · A viral link's cache entry expires. What happens, and how do you prevent it?</summary>
+<summary><strong>Q13 · Senior</strong> · A viral link's cache entry expires. What happens, and how do you prevent it?</summary>
 
 Thousands of concurrent requests miss at once and all hit the DB, which is a **cache stampede**. Use a lock-on-miss pattern so one request fetches while the others wait, or probabilistic early refresh before the TTL ends. Related correctness rule: set the cache TTL to `min(default_ttl, expiration_date - now)`. A fixed 24-hour TTL would serve expired links from cache.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · When is edge redirect logic worth it, and what does it break?</summary>
+<summary><strong>Q14 · Staff</strong> · When is edge redirect logic worth it, and what does it break?</summary>
 
 A Singapore user hitting a US-east origin pays about 180ms of network latency, which alone misses the <100ms target. Edge workers cache `short_code -> long_url` and return the 302 without touching the origin. It breaks two things. Origin-side click counts undercount, so the edge must emit a fire-and-forget analytics event. Deletes and expiries need purge calls plus short edge TTLs (30-300 seconds). It is worth it for a global product and over-engineering for regional traffic.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Staff</strong> · Bitly's own short links answer with a 301. Is that a mistake?</summary>
+
+Not necessarily. The status code says whether the move is permanent, but under RFC 9110 a 301 is reused by default only "unless otherwise indicated by … explicit cache controls", so `Cache-Control` decides how long a browser reuses the redirect. At the time of writing (December 2026), a `curl -I` on a bit.ly link returns `301` with `Cache-Control: private, max-age=90`: shared caches may not store it, and a browser can skip Bitly for at most 90 seconds. That is an observation of live headers, which can change at any time, not documented behaviour. A bare 301 with no cache headers is the risky case, because browsers may then reuse it for as long as their heuristics allow. In an interview, say 302 by default, and show you know the headers matter more than the code.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Senior</strong> · How do you add click analytics without slowing down redirects?</summary>
+
+Do not update a counter row on the redirect path. A synchronous write per click turns a 600k RPS read workload into a 600k RPS write workload. Return the 302 first, then emit a click event asynchronously to a log such as Kafka or Kinesis. A separate consumer aggregates counts into an analytics store such as ClickHouse or Druid. Dashboards lag by seconds to minutes, which is fine, and redirects served at the edge must emit their own event or they are never counted.
 
 </details>
 
 ### 🌍 Availability and Multi-Region
 
 <details>
-<summary><strong>Q12 · Staff</strong> · How do you go multi-region without a global write bottleneck?</summary>
+<summary><strong>Q17 · Staff</strong> · How do you go multi-region without a global write bottleneck?</summary>
 
 Partition the counter space by region (for example `us-east: [0,1B)`, `eu-west: [1B,2B)`), so regions never coordinate on writes. Each region has its own Redis counter and Postgres primary, and replication stitches the mapping table together asynchronously, typically under 1 second. Reads hit the nearest cache and replica. A single global counter would add 100-200ms per cross-region write.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · A user creates a link in us-east and a friend in eu-west gets a 404. Why, and what do you do?</summary>
+<summary><strong>Q18 · Staff</strong> · A user creates a link in us-east and a friend in eu-west gets a 404. Why, and what do you do?</summary>
 
 Replication lag means the code is not yet in eu-west's replica. The model is eventually consistent for new codes and strongly consistent from the origin region. Either accept the window, since links are usually shared minutes after creation, or fall back to a cross-region read of the code's origin region on a cache or replica miss. In an interview, state the trade-off explicitly.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Mid</strong> · How do custom aliases fit in without a second table or a new failure mode?</summary>
+<summary><strong>Q19 · Mid</strong> · How do custom aliases fit in without a second table or a new failure mode?</summary>
 
 They share the same `url_mapping` table and `UNIQUE` constraint, with an `is_custom` flag. If the alias is taken, return **409 Conflict** and never silently remap. Enforce a minimum length or pattern at the API layer. Rate-limit and authenticate alias creation separately, since it is a prime target for namespace squatting.
 
 </details>
+
+### 📖 Sources
+
+- IETF, [RFC 9110: HTTP Semantics](https://www.rfc-editor.org/rfc/rfc9110.html). Defines 301 as permanent and 302 as temporary, and lists 301 among the status codes caches may reuse by default while 302 is not.
+- MDN, [301 Moved Permanently](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/301). A real 301 response with an explicit `Cache-Control: max-age`, showing that headers, not the status code, bound how long a redirect is reused.
+- Markus Winand, [Use The Index, Luke: The Search Tree (B-Tree)](https://use-the-index-luke.com/sql/anatomy/the-tree). Why a balanced B-tree lookup stays a few levels deep even with millions of rows.
+- Redis, [INCR](https://redis.io/docs/latest/commands/incr/) and [Replication](https://redis.io/docs/latest/operate/oss_and_stack/management/replication/). Atomic increments for counters, and Redis's default asynchronous replication, which is why a promoted replica can hold an older counter.
+- Twitter, [Snowflake README](https://raw.githubusercontent.com/twitter-archive/snowflake/snowflake-2010/README.mkd). The 64-bit coordination-free ID: 41-bit timestamp, 10-bit machine ID and 12-bit sequence.
 
 ---
 

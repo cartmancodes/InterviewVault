@@ -398,24 +398,54 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What is the difference between event time and processing time, and what is a watermark?</summary>
+
+**Event time** is when the click actually happened, stamped on the event. **Processing time** is when the stream processor sees it. Clicks arrive late and out of order (a phone on a bad network can send a 12:00:58 click at 12:01:05), so per-minute counts must bucket by event time or clicks land in the wrong minute. A **watermark** is Flink's marker that event time has reached t, meaning no events older than t should still arrive, so windows that end before t can fire. It is an estimate: by default an event that shows up behind the watermark is dropped, so late data needs its own plan.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is an idempotency key, and why does click counting need one?</summary>
+
+An **idempotency key** is a unique ID attached to a request so that handling it twice has the same effect as handling it once. Retries are normal: a browser reloads, a client times out and resends, a consumer replays after a crash. Without a key each retry is counted as another click and the advertiser is overbilled. Here the key is the **impression ID**, minted once per ad rendered and carried by the click, so a second click with the same ID is dropped. The key must name the thing that should count once (one ad shown once), not the user, or a retargeted ad shown twice would count once.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is an OLAP database, and why do aggregate queries run faster on it than on a row store like Postgres?</summary>
+
+**OLAP** (online analytical processing) stores are built for scans and aggregates over many rows. OLTP stores like Postgres are built for many small reads and writes of single rows. Most OLAP engines (ClickHouse, Redshift, BigQuery, Snowflake) are **columnar**: each column is stored separately, so `SUM(clicks) WHERE ad_id = 123` reads only those columns, and a column of similar values compresses well. The cost is that operations touching whole rows get more expensive. That suits this design, where the store receives one summary row per ad per minute rather than one row per click.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Kafka and Kinesis keep events after a consumer reads them. Why does this design depend on that?</summary>
+
+A stream like Kafka or Kinesis is a **durable, replicated log**. Events are appended, kept for a retention period (for example 7 days) and not deleted when read. Each consumer tracks its own position in the log, so a consumer can rewind and **replay**. If Flink crashes or a bad deploy miscounts for an hour, you restart it from an earlier position and recompute. That is what makes "never lose a click" achievable: the stream is the record of what happened, and every summary downstream can be rebuilt from it.
+
+</details>
+
 ### 📐 Requirements and Scale
 
 <details>
-<summary><strong>Q1 · Mid</strong> · Walk me through the scale estimate for an ad click aggregator.</summary>
+<summary><strong>Q5 · Mid</strong> · Walk me through the scale estimate for an ad click aggregator.</summary>
 
 Start from the stated peak of **10k clicks per second** across 10M active ads. A common heuristic is peak ≈ 10x average, so the average is roughly 1k clicks per second. That gives about 1k * 86,400 ≈ **100M clicks per day**. The system is write-heavy, because ingestion at peak dwarfs advertiser queries. That is why the design is about absorbing writes without losing any.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Why route the click through your server and answer with a 302, instead of letting the browser go straight to the advertiser's URL?</summary>
+<summary><strong>Q6 · Mid</strong> · Why route the click through your server and answer with a 302, instead of letting the browser go straight to the advertiser's URL?</summary>
 
 The direct link is simpler, but the click is tracked by a separate POST in parallel. A user can copy the URL, or a browser extension can navigate directly, and the click is never counted. With a **302 redirect from the click endpoint**, every click passes through the system before the user leaves. The cost is extra load and latency on the redirect path, so the click service must scale horizontally behind a load balancer.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Why not store raw click rows in one database and run <code>GROUP BY</code> when the advertiser queries?</summary>
+<summary><strong>Q7 · Mid</strong> · Why not store raw click rows in one database and run <code>GROUP BY</code> when the advertiser queries?</summary>
 
 At 10k clicks per second, one database becomes the write bottleneck. The `GROUP BY` over raw events is also slow, which breaks the sub-second query requirement. The fix is to **pre-aggregate** into a table such as (Ad Id, minute timestamp, unique clicks) in a database built for analytics. The expensive counting is done ahead of time, so the query only reads small summary rows.
 
@@ -424,88 +454,109 @@ At 10k clicks per second, one database becomes the write bottleneck. The `GROUP 
 ### 🌊 Pipeline and Storage
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Compare the batch design (Cassandra and Spark) with the streaming design (Kafka and Flink). Which would you propose?</summary>
+<summary><strong>Q8 · Senior</strong> · Compare the batch design (Cassandra and Spark) with the streaming design (Kafka and Flink). Which would you propose?</summary>
 
 Batch is simple but always shows data that is minutes old. A burst also makes the next job process a bigger window and can overrun the batch interval, so staleness grows when it matters most. Streaming aggregates as events arrive. Its window is a cheap lever, and Flink can aggregate on the minute but flush every couple of seconds, while running Spark jobs that often is unrealistic. If the minute window is used for both, latency is similar, so the real win is the headroom to go lower. I would propose **Kafka or Kinesis plus Flink into an OLAP database**.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Why an OLAP database for the summaries and not a time series database?</summary>
+<summary><strong>Q9 · Senior</strong> · Why an OLAP database for the summaries and not a time series database?</summary>
 
 A TSDB fits "values of one metric over a time range" with low cardinality. Here there are millions of ad IDs, and advertisers will want to slice by device, geography and campaign. **OLAP columnar storage** handles that high-cardinality, multi-dimensional aggregation much better. If the interviewer limits the requirement to simple time-range queries over one metric, a TSDB is a reasonable answer, and you should be ready to discuss the trade-off.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Why use Flink at all? Couldn't plain Kafka consumers keep running counts in memory and flush every minute?</summary>
+<summary><strong>Q10 · Mid</strong> · Queries over months or years are still slow. What do you add?</summary>
+
+Pre-aggregate again at a coarser granularity. A nightly job writes daily or weekly tables in the OLAP database. Advertisers query those for long ranges and drill into minute data only if needed. It works like a cache, trading storage for query speed on the most common queries.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · Why use Flink at all? Couldn't plain Kafka consumers keep running counts in memory and flush every minute?</summary>
 
 You could, and that is an acceptable mid-level answer. Flink gives you three things that are error-prone to build yourself: **event-time windows**, so out-of-order clicks land in the right minute, **watermarks** that estimate when a window can close, and fault-tolerant state recovery. Replays can still cross processing and storage boundaries, so the OLAP write should be a repeat-safe upsert regardless.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Why use event time rather than processing time for the minute buckets?</summary>
+<summary><strong>Q12 · Senior</strong> · A click reaches Flink after the watermark has passed the end of its minute. What happens, and what can you do?</summary>
 
-Event time is when the click actually happened. Processing time is when Flink saw it. Clicks arrive out of order and late, so bucketing by processing time would put them in the wrong minute and give wrong advertiser totals. Watermarks track event-time progress and decide when a window is ready to flush. The latest minute is shown as incomplete until its boundary passes, which is expected.
+By default Flink **drops** it, because a window's allowed lateness is zero. Your options:
+
+- **Allowed lateness:** keep each window's state for a few extra minutes. A late click fires the window again and the OLAP row is overwritten with the corrected count. The cost is state held longer.
+- **Side output:** send clicks later than that to a separate stream instead of dropping them.
+- **Reconciliation:** the batch job recounts from the archived raw events, so late clicks still reach the final numbers.
+
+Delaying the watermark also catches more stragglers, but it makes every window close later.
 
 </details>
 
 ### 🔥 Scaling and Hot Shards
 
 <details>
-<summary><strong>Q8 · Senior</strong> · How do you scale each stage of the pipeline to 10k clicks per second?</summary>
+<summary><strong>Q13 · Senior</strong> · How do you scale each stage of the pipeline to 10k clicks per second?</summary>
 
 - **Click service**: add instances behind a load balancer.
-- **Stream**: shard it. Kinesis allows about 1 MB/s or 1000 records/s per shard, so shard by `AdId` and all events for one ad stay in one shard.
+- **Stream**: shard it. Kinesis allows 1 MB/s or 1,000 records/s of writes per shard, so shard by `AdId` and all events for one ad stay in one shard.
 - **Flink**: add parallel tasks, roughly one per shard, each aggregating the ads in its shard, since shards are independent.
 - **OLAP**: managed warehouses scale themselves. For a self-managed one like ClickHouse, shard by `AdvertiserId` so an advertiser's dashboard hits one node.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · A new Nike ad goes viral and one shard is overwhelmed. What do you do?</summary>
+<summary><strong>Q14 · Staff</strong> · A new Nike ad goes viral and one shard is overwhelmed. What do you do?</summary>
 
-Sharding by `AdId` sends all clicks of one ad to one shard, which raises latency and can cause data loss. For popular ads only (judged by ad spend or past click volume), **append a random number to the key**, giving `AdId:0-N`. Flink strips the suffix before writing to the OLAP database and upserts with `SUM`, so the partial counts from different partitions combine correctly. The alternative is to store sub-keys and sum at query time, which makes queries slower.
+Sharding by `AdId` sends all clicks of one ad to one shard, which raises latency and can cause data loss. For popular ads only (judged by ad spend or past click volume), **append a random suffix to the key**, giving `AdId:0-N`, so that ad's clicks spread over several shards. The partial counts then have to be combined, and that step must be repeat-safe. An additive `SUM` upsert counts a replayed partial twice, so write each partial under (ad, minute, suffix) with an overwrite, then sum the partials at query time or in a second aggregation step.
 
 </details>
 
 ### ✅ Correctness and Failure
 
 <details>
-<summary><strong>Q10 · Staff</strong> · How do you guarantee no click data is lost? Would you turn on Flink checkpointing?</summary>
+<summary><strong>Q15 · Staff</strong> · How do you guarantee no click data is lost? Would you turn on Flink checkpointing?</summary>
 
-The stream itself is replicated, and a retention period such as 7 days lets a restarted processor **replay** what it missed. Checkpointing helps when windows are large, such as a day or a week of state in memory. Our windows are about a minute, so a crash loses at most a minute of aggregation, and we re-aggregate from a known timestamp. Pushing back on checkpointing here shows judgment.
+The stream is replicated, and a retention period such as 7 days lets a restarted processor **replay** what it missed. Checkpointing matters most when windows hold a lot of state, such as a day or a week. With one-minute windows a crash loses at most about a minute of in-memory counts, which the stream can rebuild, so questioning checkpointing here shows judgment. The follow-up: without checkpoints the replay must restart from the oldest window not yet written, not from the consumer's last committed offset, which may already be past clicks that were only in memory. The sink must also overwrite each (ad, minute) row so re-emitted windows do not double count. Since checkpoints are cheap when state is this small, production pipelines such as Uber's keep them on.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · Streaming totals can still drift from reality. How do you reconcile them, and what can't reconciliation fix?</summary>
+<summary><strong>Q16 · Staff</strong> · Streaming totals can still drift from reality. How do you reconcile them, and what can't reconciliation fix?</summary>
 
 Archive raw events to a data lake such as S3 through Kafka Connect or Firehose. A periodic batch job, for example daily Spark, **recomputes the summaries** from the retained events. Compare them with the streaming totals, investigate differences and update the OLAP database. This is a Lambda architecture, with Flink as the speed layer and Spark as the batch layer. It corrects processing errors in events that were captured. It cannot prove every real click was captured or that a click was valid.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Senior</strong> · How do you make click counting idempotent, and why dedup before the stream rather than in Flink?</summary>
+<summary><strong>Q17 · Senior</strong> · How do you make click counting idempotent, and why dedup before the stream rather than in Flink?</summary>
 
-Deduping on userId and adId needs a login and wrongly collapses retargeting, where the same ad is shown repeatedly. Instead the ad placement service issues a **unique impression ID per ad instance shown**, and the click carries it as an idempotency key. The click service checks it in a cache before writing to the stream. Deduping inside the per-minute window aggregation would miss a duplicate that lands on either side of a minute boundary, so Flink would need separate keyed state that outlives the window. Deduping before the stream is simpler and keeps the stream itself clean.
-
-</details>
-
-<details>
-<summary><strong>Q13 · Staff</strong> · Someone forges clicks with made-up impression IDs, and the dedup cache can fail. How do you handle both?</summary>
-
-Forged IDs would all look unique. Sign the impression ID together with the adId using an **HMAC** and a secret key, then verify on each click. This also stops replaying a valid ID against another ad, and it costs microseconds. For cache failures, write to the stream first, then add the ID to the cache. A failed cache write may cause a duplicate, which reconciliation catches, but a lost click cannot be recovered. The cache is small (about 1.6 GB for 100M unique IDs at 16 bytes), so run Redis Cluster with a replica and persistence.
+Deduping on userId and adId needs a login and wrongly collapses retargeting, where the same ad is shown repeatedly. Instead the ad placement service issues a **unique impression ID per ad instance shown**, and the click carries it as an idempotency key. The click service checks it in a cache before writing to the stream. Deduping inside the per-minute window would miss a duplicate that lands on the other side of a minute boundary. Flink can still do it with keyed state per impression ID that outlives the window, as Uber's ad pipeline does, but deduping before the stream is simpler and keeps the stream itself clean.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Mid</strong> · Queries over months or years are still slow. What do you add?</summary>
+<summary><strong>Q18 · Staff</strong> · Someone forges clicks with made-up impression IDs, and the dedup cache can fail. How do you handle both?</summary>
 
-Pre-aggregate again at a coarser granularity. A nightly job writes daily or weekly tables in the OLAP database. Advertisers query those for long ranges and drill into minute data only if needed. It works like a cache, trading storage for query speed on the most common queries.
+Forged IDs would all look unique. Sign the impression ID together with the adId using an **HMAC** and a secret key, then verify on each click. This also stops replaying a valid ID against another ad, and it costs microseconds. For cache failures, write to the stream first, then add the ID to the cache. A failed cache write may cause a duplicate, which reconciliation catches, but a lost click cannot be recovered. The cache is small (about 1.6 GB of raw IDs for 100M unique IDs at 16 bytes, before Redis's per-key overhead), so run Redis Cluster with a replica and persistence.
 
 </details>
+
+<details>
+<summary><strong>Q19 · Staff</strong> · Flink advertises exactly-once. What does that actually guarantee here, and what does it cost?</summary>
+
+Inside Flink, a **checkpoint** snapshots operator state together with the Kafka offsets, so after a crash both rewind together and each click affects the counts once. End to end, the sink must cooperate. Flink's Kafka sink can write in **transactions** that commit only when a checkpoint completes (a two-phase commit), and downstream readers use `read_committed`. Uber's ad pipeline does this and also stamps each minute aggregate with a record UUID, so Pinot upserts and Hive dedup drop any copy. The cost is latency: results become visible only at checkpoint time, and Uber names its 2-minute checkpoint interval as the main delay. For a sink without transactions, the practical answer is at-least-once plus an idempotent upsert.
+
+</details>
+
+### 📖 Sources
+
+- Uber Engineering, [Real-Time Exactly-Once Ad Event Processing with Apache Flink, Kafka, and Pinot](https://www.uber.com/en-US/blog/real-time-exactly-once-ad-event-processing/). A production ad-event pipeline: dedup in Flink keyed state, one-minute tumbling windows keyed by ad and minute, transactional Kafka sinks, record UUIDs and Pinot upserts, and the checkpoint-interval latency cost.
+- Apache Flink, [Timely Stream Processing](https://nightlies.apache.org/flink/flink-docs-stable/docs/concepts/time/) and [Windows](https://nightlies.apache.org/flink/flink-docs-stable/docs/dev/datastream/operators/windows/). Event time vs processing time, what a watermark declares, tumbling windows, allowed lateness (zero by default) and side outputs for late data.
+- Apache Flink, [Kafka connector](https://nightlies.apache.org/flink/flink-docs-stable/docs/connectors/datastream/kafka/). Offsets are committed on checkpoint completion, Flink does not rely on committed offsets for fault tolerance, and the exactly-once sink needs checkpointing.
+- AWS, [Amazon Kinesis Data Streams quotas and limits](https://docs.aws.amazon.com/streams/latest/dev/service-sizes-and-limits.html). The per-shard write limit of 1 MB/s or 1,000 records/s.
+- ClickHouse, [What is a columnar database?](https://clickhouse.com/docs/faq/general/columnar-database). Why column storage reads only the columns a query uses, suits aggregations, and makes whole-row operations more expensive.
 
 ## 📚 Related Concepts
 

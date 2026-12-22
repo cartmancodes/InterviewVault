@@ -572,40 +572,63 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧱 Single-Node Cache
+### 🧱 Fundamentals
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the requirements and scale for this distributed cache?</summary>
+<summary><strong>Q1 · Mid</strong> · How do you build an LRU cache where get, set and eviction are all O(1)?</summary>
+
+Combine a **hash table** with a **doubly linked list**. The hash table maps each key to a node and gives O(1) lookup. The list keeps access order, with the most recently used at the head and the least recently used at the tail. On a get, move the node to the front. On a set that exceeds capacity, remove the node before the dummy tail from both the list and the hash table. For example, with capacity 2, adding A, B and then C evicts A. A hash table alone has no order and a list alone has slow lookup.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · How do you implement TTL expiration, and why is checking on read not enough?</summary>
+
+Store an expiry timestamp with each entry. On `get`, if the current time is past the expiry, delete the entry and return null. Entries nobody reads again would stay forever, so add a background **janitor** that periodically removes expired entries. It can run on a schedule or when memory pressure crosses a threshold. The trade-off is CPU spent checking entries against memory freed promptly. Redis does both: it expires a key when it is accessed, and it also periodically tests a few random keys that have a TTL and deletes the expired ones, instead of scanning everything.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is the difference between sharding and replication, and which problem does each solve?</summary>
+
+**Sharding** splits the keys across nodes, so each node holds a different slice. It is how you get more memory and throughput than one machine has. **Replication** copies the same slice to more than one node. It is how you survive a node failure and spread reads of the same data. They solve different problems and are usually combined. Here 1 TB needs about 50 nodes of usable memory, which is sharding, and each shard gets a replica so a dead node does not turn its slice into misses.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · The requirements say eventual consistency is acceptable. What does that allow, concretely?</summary>
+
+**Eventual consistency** means that once writes stop, all copies converge to the same value, but in between a read may return an older one. With asynchronous replication, the primary acknowledges a `set` and copies it to replicas a moment later, so a read that lands on a replica during that window sees the previous value. Accepting this is what lets a write return without waiting for replicas, which keeps latency low and keeps writes working when a replica is down. Where staleness is not acceptable, such as a stock count at checkout, read from the source of truth instead.
+
+</details>
+
+### 📐 Requirements and Single-Node Design
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What are the requirements and scale for this distributed cache?</summary>
 
 Functional: `set`, `get` and `delete`, configurable expiration and **LRU eviction**. Non-functional: high availability with eventual consistency acceptable, under 10ms for gets and sets, and scale to **1TB of data and 100k requests per second at peak**. Durability, strong consistency, complex queries and transactions are out of scope. Confirm these with the interviewer, since some care about durability.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · How do you build an LRU cache where get, set and eviction are all O(1)?</summary>
+<summary><strong>Q6 · Mid</strong> · You have both TTL expiry and LRU eviction. Why both, and how do they interact?</summary>
 
-Combine a **hash table** with a **doubly linked list**. The hash table maps each key to a node and gives O(1) lookup. The list keeps access order, with the most recently used at the head and the least recently used at the tail. On a get, move the node to the front. On a set that exceeds capacity, remove the node before the dummy tail from both the list and the hash table. A hash table alone has no order and a list alone has slow lookup.
-
-</details>
-
-<details>
-<summary><strong>Q3 · Mid</strong> · How do you implement TTL expiration, and why is checking on read not enough?</summary>
-
-Store an expiry timestamp with each entry. On `get`, if the current time is past the expiry, delete the entry and return null. Entries nobody reads again would stay forever, so add a background **janitor** that periodically scans and removes expired entries. It can run on a schedule or when memory pressure crosses a threshold. The trade-off is CPU spent checking entries against memory freed promptly.
+They solve different problems. **TTL** bounds staleness: an entry is never served after its expiry, even if it is popular. **LRU** bounds memory: when the node is full, the least recently used entry is evicted even if it has not expired. So a `set` at capacity evicts the LRU tail, and a `get` on an expired entry deletes it and returns null. Expired entries that nobody reads are removed by the background janitor rather than waiting for LRU to reach them.
 
 </details>
 
 ### 🔁 Availability and Replication
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Compare synchronous, asynchronous and peer-to-peer replication for this cache. Which would you choose?</summary>
+<summary><strong>Q7 · Senior</strong> · Compare synchronous, asynchronous and peer-to-peer replication for this cache. Which would you choose?</summary>
 
 Synchronous replication waits for every replica to acknowledge. That adds write latency, and one slow or down replica blocks writes, and it gets worse as replicas are added. That fits strong consistency, which we do not need. **Asynchronous** replication acknowledges after the primary and propagates later. It is faster and more available, and replicas may briefly be stale, which is acceptable for a cache. Peer-to-peer uses gossip with no single point of failure, but it needs conflict resolution and is more complex. I would choose asynchronous for a balance of availability and simplicity, and mention peer-to-peer for maximum scalability.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · With asynchronous replication, what goes wrong when the primary fails?</summary>
+<summary><strong>Q8 · Senior</strong> · With asynchronous replication, what goes wrong when the primary fails?</summary>
 
 Replicas may be missing the latest writes, so promoting one loses some updates, which is tolerable for a cache. You also need a mechanism to **promote a replica** to primary, and that failover can add complexity and some downtime. When a replica returns, you must track which updates it missed and synchronize it. Since all writes go through the primary, there are no conflicts to resolve and the primary decides the order.
 
@@ -614,42 +637,42 @@ Replicas may be missing the latest writes, so promoting one loses some updates, 
 ### 📈 Sharding and Hot Keys
 
 <details>
-<summary><strong>Q6 · Senior</strong> · How many nodes does the cluster need? Walk through the estimate.</summary>
+<summary><strong>Q9 · Senior</strong> · How many nodes does the cluster need? Walk through the estimate.</summary>
 
 Estimate two ways. For throughput, assume a benchmarked host handles 20,000 requests per second, so 100k / 20k = 5 nodes, or around 8 with buffer for spikes and failures. For storage, a 32GB instance gives about 24GB usable, so 1024GB / 24GB ≈ 43 nodes, or about **50 with buffer**. Storage dominates, so provision 50 nodes, which also leaves ample throughput headroom. These are illustrative numbers and you should say to benchmark the real workload.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · Why use consistent hashing rather than <code>hash(key) % N</code> to pick the node?</summary>
+<summary><strong>Q10 · Senior</strong> · Why use consistent hashing rather than <code>hash(key) % N</code> to pick the node?</summary>
 
-With modulo, changing the node count, say from 4 to 5, changes the result for most keys, so most of the cache must be remapped. **Consistent hashing** places nodes and keys on a circular keyspace. A key goes to the first node clockwise from its hash position. When a node is added or removed, only the keys in that node's range move. It also means clients can compute the owning node themselves, without a round trip to a central routing service.
+With modulo, changing the node count, say from 4 to 5, changes the result for most keys, so most of the cache must be remapped. **Consistent hashing** places nodes and keys on a circular keyspace. A key goes to the first node clockwise from its hash position. When a node is added or removed, only the keys in that node's range move. Clients can also compute the owning node themselves, without a round trip to a central routing service. Redis Cluster gets the same effect differently: keys map to 16,384 fixed **hash slots** (CRC16 of the key mod 16384), nodes own sets of slots, and rebalancing moves whole slots.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · A viral key gets 100,000 reads per second. How do you handle hot reads?</summary>
+<summary><strong>Q11 · Senior</strong> · A viral key gets 100,000 reads per second. How do you handle hot reads?</summary>
 
 Scaling up every node is expensive and does not address the root cause. Better options are a **dedicated hot-key tier**, which needs monitoring and promotion or demotion logic, or **read replicas**, which copy whole nodes and are overkill if only a few keys are hot. The most targeted option is **copies of just the hot keys**. Create `user:123#1`, `#2` and `#3`, and consistent hashing places them on different nodes. Clients read a random suffix. With 4 copies, 100k reads per second becomes about 25k per copy.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · When do hot-key read copies backfire?</summary>
+<summary><strong>Q12 · Staff</strong> · When do hot-key read copies backfire?</summary>
 
 Writes must update **every copy**. That is fine for a key with 100k reads and 1 write per second, and it is why eventual consistency makes the sync manageable. For a key that is hot for both reads and writes, the cost of updating all copies can make things worse. There is also overhead in detecting hot keys and in deciding when to create and remove copies.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · A vote counter takes 10,000 writes per second on one key. What do you do?</summary>
+<summary><strong>Q13 · Staff</strong> · A vote counter takes 10,000 writes per second on one key. What do you do?</summary>
 
-Two techniques. **Write batching** buffers writes on the client for about 50-100ms and applies them as one update, for example adding 1,000 at once, cutting write pressure by an order of magnitude. The cost is delayed write visibility and lost buffered writes if the batcher fails. **Key sharding** splits the key into sub-keys such as `views:video123:1` to `:10`, writes go to a random one, so 10 shards cut each to about 1,000 writes per second. Reads must sum all shards, which trades read cost for write cost. It only works for operations that can be decomposed and recomposed.
+Two techniques. **Write batching** buffers writes for about 50-100ms and applies them as one update. If one batcher sees all 10,000 writes per second, a 100ms window turns them into about 10 updates per second, each adding about 1,000. With many clients each batching only its own share, the saving depends on how many writers there are. The cost is delayed write visibility and lost buffered writes if the batcher fails. **Key sharding** splits the key into sub-keys such as `views:video123:1` to `:10`, and each write goes to a random one, so 10 shards cut each to about 1,000 writes per second. Reads must sum all shards, which trades read cost for write cost, and it only works for operations that can be decomposed and recomposed.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Staff</strong> · A node on the consistent hash ring dies. What happens to its keys and its traffic, and how do you soften the blow?</summary>
+<summary><strong>Q14 · Staff</strong> · A node on the consistent hash ring dies. What happens to its keys and its traffic, and how do you soften the blow?</summary>
 
 Its key range now maps to the **next node clockwise**. If a replica of that node is promoted, its data survives, minus any writes asynchronous replication had not yet copied. If not, those keys are simply misses and every request for them falls through to the backing store. Either way, one neighbour absorbs the whole range, which can overload it in turn. **Virtual nodes** fix that: each physical node owns many small positions on the ring, so a failure spreads its range across many survivors. Also expect a burst of misses, so the backing database must tolerate a cold slice of the cache.
 
@@ -658,25 +681,36 @@ Its key range now maps to the **next node clockwise**. If a replica of that node
 ### ⚡ Performance and Operations
 
 <details>
-<summary><strong>Q12 · Senior</strong> · What keeps latency under 10ms once the cache spans dozens of nodes?</summary>
+<summary><strong>Q15 · Senior</strong> · What keeps latency under 10ms once the cache spans dozens of nodes?</summary>
 
 Network round trips dominate, not in-memory lookups. **Request batching** reduces round trips. **Consistent hashing** removes the need to ask a central router where a key lives. **Connection pooling** keeps persistent connections so there are no handshakes per request, which helps tail latencies such as p95 and p99.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Mid</strong> · You have both TTL expiry and LRU eviction. Why both, and how do they interact?</summary>
+<summary><strong>Q16 · Senior</strong> · A popular key expires and thousands of requests miss at the same moment. What happens, and how do you prevent it?</summary>
 
-They solve different problems. **TTL** bounds staleness: an entry is never served after its expiry, even if it is popular. **LRU** bounds memory: when the node is full, the least recently used entry is evicted even if it has not expired. So a `set` at capacity evicts the LRU tail, and a `get` on an expired entry deletes it and returns null. Expired entries that nobody reads are removed by the background janitor rather than waiting for LRU to reach them.
+Every request falls through to the database at once, a **cache stampede** (thundering herd), which can overload it. Two standard fixes:
+
+- **Request coalescing:** one request loads the value and the rest wait for its result. Facebook's memcache does this with leases: a server hands out a fill token for a key at most once every 10 seconds and tells other clients to wait briefly and retry.
+- **Probabilistic early expiration** (XFetch): each read has a small chance of refreshing the value before its TTL, rising as expiry nears, so one request refreshes it early instead of all of them at once.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · The requirements exclude durability. What changes if the interviewer wants it?</summary>
+<summary><strong>Q17 · Staff</strong> · The requirements exclude durability. What changes if the interviewer wants it?</summary>
 
-Ask first, since durability is usually out of scope for a cache. Replication alone is not durability: it survives one node dying, not a whole cluster restarting. Add persistence on each node, such as an **append-only log** of writes plus periodic **snapshots** to rebuild memory after a restart (Redis offers AOF and RDB). Syncing the log to disk on every write costs latency that fights the under-10ms goal, while syncing every second risks losing about a second of writes. To survive a single node loss without waiting on disk, make the client wait for replica acknowledgement (Redis `WAIT`). State the trade-off and let the interviewer pick.
+Ask first, since durability is usually out of scope for a cache. Replication alone is not durability: it survives one node dying, not a whole cluster restarting. Add persistence on each node, such as an **append-only log** of writes plus periodic **snapshots** to rebuild memory after a restart (Redis offers AOF and RDB). Syncing the log to disk on every write costs latency that fights the under-10ms goal, while syncing every second risks losing about a second of writes. To narrow loss on a single node failure without waiting on disk, the client can wait for replica acknowledgement (Redis `WAIT`), though Redis notes acknowledged writes can still be lost in a failover. State the trade-off and let the interviewer pick.
 
 </details>
+
+### 📖 Sources
+
+- Redis, [EXPIRE](https://redis.io/docs/latest/commands/expire/) and [Key eviction](https://redis.io/docs/latest/develop/reference/eviction/). Passive expiry on access plus active sampling of keys with a TTL, and Redis's sampled approximation of LRU.
+- Redis, [Cluster specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/), [Replication](https://redis.io/docs/latest/operate/oss_and_stack/management/replication/) and [Persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/). The 16,384 hash slots, asynchronous replication and the limits of `WAIT`, and AOF fsync policies.
+- DeCandia et al. (Amazon), [Dynamo: Amazon's Highly Available Key-value Store](https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf). Consistent hashing with virtual nodes, replication to successor nodes, gossip membership and Merkle-tree anti-entropy.
+- Nishtala et al. (Facebook), [Scaling Memcache at Facebook](https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf). Leases that stop stale sets and throttle thundering herds in a large production cache.
+- Vattani, Chierichetti and Lowenstein, [Optimal Probabilistic Cache Stampede Prevention](https://cseweb.ucsd.edu/~avattani/papers/cache_stampede.pdf). The XFetch algorithm for probabilistic early expiration.
 
 ## 📚 Related Concepts
 
