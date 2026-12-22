@@ -1400,7 +1400,7 @@ Clients lose their sockets, reconnect through the L4 load balancer to other serv
 <details>
 <summary><strong>Q20 · Staff</strong> · How would you add online presence and "last seen" without overloading the system?</summary>
 
-Never broadcast every status change to every contact: with billions of users that write and fan-out cost dwarfs messaging. Have the client heartbeat over its existing WebSocket, and let the chat server refresh a presence key with a short TTL (a few heartbeat intervals) in an in-memory store such as Redis, and a missed TTL means offline. Push presence only to users who currently have that chat open, by subscribing when the chat screen opens, and fetch "last seen" lazily on open. Debounce flapping connections and honour the user's privacy setting before revealing anything. The trade-off is that presence is approximate and seconds stale, which users accept.
+Never broadcast every status change to every contact: with billions of users that write and fan-out cost dwarfs messaging. Have the client heartbeat over its existing WebSocket, and let the chat server refresh a presence key with a short TTL (a few heartbeat intervals) in an in-memory store such as Redis, and a missed TTL means offline. Refreshing a key on every heartbeat is millions of small writes a second at this scale, so keep it in the in-memory store only, and write the durable "last seen" timestamp once, on disconnect. Push presence only to users who currently have that chat open, by subscribing when the chat screen opens, and fetch "last seen" lazily on open. Debounce flapping connections and honour the user's privacy setting before revealing anything. The trade-off is that presence is approximate and seconds stale, which users accept.
 
 </details>
 

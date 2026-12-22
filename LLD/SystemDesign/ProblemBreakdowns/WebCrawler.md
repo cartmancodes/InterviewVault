@@ -493,7 +493,7 @@ Throughput comes from breadth. You crawl millions of different domains in parall
 
 </details>
 
-### 🧱 Fault Tolerance
+### 🛡️ Fault Tolerance
 
 <details>
 <summary><strong>Q9 · Senior</strong> · Why split the crawler into pipelined stages, and what state do you add?</summary>
@@ -505,7 +505,7 @@ One service doing DNS, fetching, extraction and queueing is hard to make fault t
 <details>
 <summary><strong>Q10 · Staff</strong> · A fetch fails. How do you retry, and why SQS rather than Kafka for the frontier?</summary>
 
-An in-memory timer is lost if the crawler dies, and a few seconds is too short anyway, so use exponential backoff. Kafka has no built-in retries, so you would build a retry topic and store the next fetch time in messages, which is complex. With **SQS**, a message stays hidden for its visibility timeout, and you call `ChangeMessageVisibility` using `ApproximateReceiveCount` to grow the delay. After `maxReceiveCount` failures (5 retries here, treating the site as offline) it moves to a dead-letter queue.
+An in-memory timer is lost if the crawler dies, and a few seconds is too short anyway, so use exponential backoff. Kafka has no per-message delay, and only its newer share groups redeliver a single failed message, so for backoff you would build a retry topic and store the next fetch time in messages, which is complex. With **SQS**, a message stays hidden for its visibility timeout, and you call `ChangeMessageVisibility` using `ApproximateReceiveCount` to grow the delay. After `maxReceiveCount` failures (5 retries here, treating the site as offline) it moves to a dead-letter queue.
 
 </details>
 

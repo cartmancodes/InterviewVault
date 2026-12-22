@@ -401,7 +401,7 @@ One million a day is about 12 images per second. At 10 seconds each, that is abo
 <details>
 <summary><strong>Q8 · Senior</strong> · Redis with BullMQ, SQS, RabbitMQ or Kafka: which queue do you pick and why?</summary>
 
-In an interview, name one you know well and move on. Kafka is a safe default, and its log gives replay, fan-out and long retention, but it is not a classic work queue: worker parallelism is capped by the partition count and a slow job holds up the jobs behind it in its partition. **Redis with BullMQ** is simple and has retries, delays and priorities, but it is memory-first, so a hard crash can lose jobs. **SQS** is fully managed, with visibility timeouts and dead letter queues built in, but charges per request and caps messages at 1 MiB. **RabbitMQ** has rich routing but you must run clusters yourself. The key requirement is a durable queue that hands each job to one worker at a time.
+In an interview, name one you know well and move on. Kafka is a safe default, and its log gives replay, fan-out and long retention, but it is not a classic work queue: worker parallelism is capped by the partition count and a slow job holds up the jobs behind it in its partition, unless you use share groups (production-ready since Kafka 4.2), which lift both limits and give up ordering. **Redis with BullMQ** is simple and has retries, delays and priorities, but it is memory-first, so a hard crash can lose jobs. **SQS** is fully managed, with visibility timeouts and dead letter queues built in, but charges per request and caps messages at 1 MiB. **RabbitMQ** has rich routing but you must run clusters yourself. The key requirement is a durable queue that hands each job to one worker at a time.
 
 </details>
 

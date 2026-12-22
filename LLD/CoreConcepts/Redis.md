@@ -943,7 +943,7 @@ Master those, and Redis becomes the most reliable performance lever in your stac
 <details>
 <summary><strong>Q1 · Mid</strong> · What is Redis, and what is its most common job in a system design?</summary>
 
-**Redis** is an in-memory server for data structures: strings, hashes, lists, sets, sorted sets, streams and more, each with its own atomic commands. Its most common job is a **cache** in front of a slower database, used cache-aside: the app checks Redis first, and on a miss it reads the database and writes the result back to Redis with a TTL. On this page's numbers a Redis GET takes about 0.5ms, while the database fallback takes about 50ms. The same speed and atomic commands make it a common choice for rate limiters, locks, leaderboards and light queues.
+**Redis** is an in-memory server for data structures: strings, hashes, lists, sets, sorted sets, streams and more, each with its own atomic commands. Its most common job is a **cache** in front of a slower database, used cache-aside: the app checks Redis first, and on a miss it reads the database and writes the result back to Redis with a TTL. A Redis GET takes well under a millisecond plus the network hop. The gain is large when it replaces an expensive query, such as a join, an aggregation or a cold read from disk taking tens of milliseconds, and small when it replaces an indexed lookup. The same speed and atomic commands make it a common choice for rate limiters, locks, leaderboards and light queues.
 
 </details>
 

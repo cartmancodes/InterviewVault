@@ -518,7 +518,7 @@ A **Lua script** runs atomically: Redis blocks every other command until it fini
 <details>
 <summary><strong>Q3 · Mid</strong> · Which parts of a rate-limit response are actually standardized?</summary>
 
-Status **429 Too Many Requests** is, in RFC 6585, along with an optional **Retry-After** saying how long to wait. RFC 6585 also says caches must not store a 429. `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` are not in RFC 6585. They are a convention, and APIs disagree on details such as whether Reset is a timestamp or a number of seconds. An IETF draft defines standard `RateLimit` and `RateLimit-Policy` fields, for example `RateLimit-Policy: burst;q=100;w=60` for 100 requests per 60 seconds.
+Status **429 Too Many Requests** is, in RFC 6585, along with an optional **Retry-After** saying how long to wait. RFC 6585 also says caches must not store a 429. `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` are not in RFC 6585. They are a convention, and APIs disagree on details such as whether Reset is a timestamp or a number of seconds. An IETF draft defines standard `RateLimit` and `RateLimit-Policy` fields, for example `RateLimit-Policy: "burst";q=100;w=60` for 100 requests per 60 seconds.
 
 </details>
 
@@ -601,7 +601,7 @@ Replica lag is typically 1-5 ms and sometimes 50+ ms during a backlog, so a repl
 <details>
 <summary><strong>Q14 · Senior</strong> · How do you shard the limiter, and how much capacity do you get?</summary>
 
-Hash `clientId` to a Redis shard via consistent hashing or Redis Cluster's 16,384 slots, so a client always hits the same shard and keeps per-client atomicity. One instance handles about 50-100K ops/sec, so 10 shards give 500K-1M ops/sec and 100 shards about 10M. Each check is one Lua call, so 1M+ RPS needs somewhat more than 10 shards to leave headroom, or async batching to cut calls. Always set `EXPIRE` on keys, since 100M clients with idle keys would otherwise leak memory.
+Hash `clientId` to a Redis shard via consistent hashing or Redis Cluster's 16,384 slots, so a client always hits the same shard and keeps per-client atomicity. One instance handles about 50-100K checks per second, since each check runs a few commands, so 10 shards give 500K-1M checks per second and 100 shards about 10M. Each check is one Lua call, so 1M+ RPS needs somewhat more than 10 shards to leave headroom, or async batching to cut calls. Always set `EXPIRE` on keys, since 100M clients with idle keys would otherwise leak memory.
 
 </details>
 
@@ -631,7 +631,7 @@ For approximate algorithms such as token bucket and sliding window counter, skew
 <details>
 <summary><strong>Q18 · Senior</strong> · Redis is unreachable. Do you fail open or fail closed?</summary>
 
-The production recommendation is **fail-open with monitoring and a short circuit-breaker timeout**. A Redis outage is already a P0, and rejecting all traffic turns it into a full outage for users. Stripe makes the same call: errors in the limiter, including Redis going down, must fail open. The downside is that limits are suspended exactly when they may be most needed, and a bad actor could exploit the window. Open the breaker immediately, alert on-call within 60 seconds, and optionally switch to fail-closed after a threshold such as 30 seconds. Pair this with Sentinel or Redis Cluster failover under 30 seconds.
+It depends on what the limiter protects. For most APIs the usual choice is **fail-open with monitoring and a short circuit-breaker timeout**. A Redis outage is already a P0, and rejecting all traffic turns it into a full outage for users. Stripe makes the same call: errors in the limiter, including Redis going down, must fail open. The downside is that limits are suspended exactly when they may be most needed, and a bad actor could exploit the window. Open the breaker immediately, alert on-call within 60 seconds, and optionally switch to fail-closed after a threshold such as 30 seconds. Pair this with Sentinel or Redis Cluster failover under 30 seconds. Fail-closed is still defensible where a flood is worse than an outage, such as a backend that a viral spike could take down.
 
 </details>
 

@@ -503,7 +503,7 @@ Because the database sees the **misses**, and misses just doubled: from 1% of re
 <details>
 <summary><strong>Q13 · Staff</strong> · An organizer changes a venue address and users must see it immediately, though it is cached in Redis, a CDN and browsers. What do you do?</summary>
 
-Avoid delete-on-write alone: it raises questions about which caches to clear, what if invalidation fails, and a race where a request recomputes and re-caches the old value right after the delete. Use **cache versioning**. Keep a version number in the database, incremented in the same transaction as the update. Readers fetch the version, build a key like `event:123:v42`, and read or fill that key. After a write the key becomes `v43`, so old entries are just unreachable. The version itself is now the one thing that must be fresh: update the cached version key on every write, or read it from the database. Costs: two lookups per read, old versions to expire by TTL, and it suits single entities, not computed data like feeds.
+Avoid delete-on-write alone: it raises questions about which caches to clear, what if invalidation fails, and a race where a request recomputes and re-caches the old value right after the delete. Use **cache versioning**. Keep a version number in the database, incremented in the same transaction as the update. Readers fetch the version, build a key like `event:123:v42`, and read or fill that key. After a write the key becomes `v43`, so old entries are just unreachable. The version itself is now the one thing that must be fresh: update the cached version key on every write, or read it from the database. Costs: two lookups per read, old versions to expire by TTL, and a per-record version suits single entities. Computed data needs a counter per dependency, and a feed has too many.
 
 </details>
 
@@ -588,7 +588,7 @@ That is the classic rule, and it is still the safe assumption. But since Postgre
 <details>
 <summary><strong>M4</strong> · "Versioned cache keys get rid of cache invalidation entirely."</summary>
 
-They move it to one place. Readers find the current version through a version key or a database read, and that pointer must be updated on every write, or readers keep using the old version. Old entries are never deleted, so they need a TTL. And the trick only fits single entities, not computed results like feeds.
+They move it to one place. Readers find the current version through a version key or a database read, and that pointer must be updated on every write, or readers keep using the old version. Old entries are never deleted, so they need a TTL. A per-record version only covers that record. A computed result needs a counter for each thing it depends on, which works for an aggregate over one or two entity families and not for a feed built from thousands of authors.
 
 </details>
 

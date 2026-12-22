@@ -283,7 +283,7 @@ Do the math first. 10M businesses at roughly 1KB each is `10M * 1KB = 10GB`. Eve
 <details>
 <summary><strong>Q7 · Mid</strong> · Roughly what can one relational database instance handle, and what are the signals that you must scale it out?</summary>
 
-Amazon RDS lets PostgreSQL and MySQL instances grow to 64 TiB, and an Aurora cluster to 256 TiB. Rules of thumb for one node: reads of 1-5 ms for cached data and 5-30 ms from disk, commit latency of 5-15 ms, up to about 50k read TPS and 10-20k write TPS, and 5-20k concurrent connections. Signals to consider sharding: data approaching 50 TiB, writes consistently above 10k TPS, uncached reads that must be under 5 ms, geographic distribution, and backups that take hours. Ask which one is driving the decision, because each has a different fix.
+Amazon RDS lets PostgreSQL and MySQL instances grow to 64 TiB, and an Aurora cluster to 256 TiB. Rules of thumb for one node: reads of 1-5 ms for cached data and 5-30 ms from disk, commit latency of 5-15 ms, up to about 50k read TPS and 10-20k write TPS. Connections are a tighter limit: PostgreSQL runs one process per connection and `max_connections` defaults to 100, so thousands of clients reach it through a pooler such as PgBouncer. Signals to consider sharding: data approaching 50 TiB, writes consistently above 10k TPS, uncached reads that must be under 5 ms, geographic distribution, and backups that take hours. Ask which one is driving the decision, because each has a different fix.
 
 </details>
 
@@ -304,7 +304,7 @@ Usually not. A well-tuned Postgres instance with simple writes handles **roughly
 <details>
 <summary><strong>Q10 · Senior</strong> · A service handles 2,000 requests per second, and each request holds a database connection for 50 ms. How many connections does it need?</summary>
 
-Use **Little's Law**: requests in flight = arrival rate × time each one spends in the system. `2,000/s * 0.05s = 100` connections busy on average, so size the pool with headroom above that. The same formula explains outages. If the database slows to 500 ms under load, the same traffic needs 1,000 connections, the pool runs out and requests start queuing. The number of concurrent connections a database accepts (roughly 5-20k) is often reached this way before its CPU is.
+Use **Little's Law**: requests in flight = arrival rate × time each one spends in the system. `2,000/s * 0.05s = 100` connections busy on average, so size the pool with headroom above that. The same formula explains outages. If the database slows to 500 ms under load, the same traffic needs 1,000 connections, the pool runs out and requests start queuing. A database's connection limit is often reached this way before its CPU is. PostgreSQL's `max_connections` defaults to 100, which is why a pooler sits in front.
 
 </details>
 

@@ -1094,7 +1094,7 @@ By default, consumers read from the partition leader. Fetching from followers (K
 <details>
 <summary><strong>M5</strong> · "Kafka relies on ZooKeeper to elect partition leaders."</summary>
 
-This is outdated. Kafka 4.0 removed ZooKeeper. KRaft controllers now store the metadata in a Raft-replicated log and elect the partition leaders.
+This is outdated, and it was never quite right. ZooKeeper elected one broker as the controller, and the controller chose partition leaders. Kafka 4.0 removed ZooKeeper. KRaft controllers now store the metadata in a Raft-replicated log and elect the partition leaders.
 
 </details>
 

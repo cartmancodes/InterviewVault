@@ -356,7 +356,7 @@ Amazon's original **Dynamo** store used a ring with virtual nodes, and **Cassand
 ### 🏭 In Practice
 
 <details>
-<summary><strong>Q12 · Staff</strong> · A node in a DynamoDB or Cassandra cluster fails. Does consistent hashing mean terabytes of data get moved?</summary>
+<summary><strong>Q12 · Staff</strong> · A node in a Cassandra or DynamoDB cluster fails. Does the partitioning scheme mean terabytes of data get moved?</summary>
 
 Usually not. The placement scheme says where data should live, but real systems pair it with **replication**. DynamoDB keeps each partition's replicas in different availability zones, and if the leader fails, the group elects a new one with Multi-Paxos, so no data moves. Cassandra replicates to N distinct nodes clockwise on the ring, so reads continue from survivors. Data movement mainly happens during planned membership changes, such as adding capacity or permanently replacing a node to restore the replication factor. Even then, only a bounded fraction of keys has to be re-replicated.
 

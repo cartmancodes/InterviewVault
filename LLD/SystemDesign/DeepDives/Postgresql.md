@@ -1078,7 +1078,7 @@ It doesn't say how ACID solves your specific race. Name the mechanism: a transac
 <details>
 <summary><strong>Q24 · Senior</strong> · Two users bid on the same auction item at the same time inside transactions. Walk me through how the data goes wrong.</summary>
 
-Under the default **Read Committed** level both transactions read `maxBid = 90`. A inserts 100 and updates `maxBid`, then commits. B, still working from 90, inserts a 95 bid. B's `UPDATE ... WHERE maxBid < 100` changes 0 rows, but the INSERT still succeeds, leaving a 95 bid recorded after the 100. The check and the write weren't atomic, even though everything was in a transaction.
+Under the default **Read Committed** level both transactions read `maxBid = 90`. A inserts 100 and updates `maxBid`, then commits. B, still working from 90, inserts a 95 bid. B's `UPDATE ... WHERE maxBid < 95` changes 0 rows, because `maxBid` is now 100, but the INSERT still succeeds, leaving a 95 bid recorded after the 100. The check and the write weren't atomic, even though everything was in a transaction.
 
 </details>
 

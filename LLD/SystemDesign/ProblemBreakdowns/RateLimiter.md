@@ -594,7 +594,7 @@ One instance handles about 100,000-200,000 operations per second, and each check
 <details>
 <summary><strong>Q13 · Staff</strong> · Redis is unreachable. Fail open or fail closed?</summary>
 
-Both are defensible. **Fail closed** rejects everything, effectively taking the API offline and provoking aggressive retries, but suits payments and high-security systems. **Fail open** keeps the API up but loses protection, and if Redis failed under heavy load, all traffic floods downstream and can cause a cascade. For a social platform, **fail closed** is defensible because limiter outages tend to coincide with viral spikes, where a flood could take down the databases. A middle path many teams use is to fall back to an approximate in-memory limit in each gateway (the global limit divided by the gateway count) until Redis returns. Reduce the likelihood with master-replica failover (Redis Cluster promotes a replica) and alert as soon as the limiter is running degraded.
+Both are defensible, and the choice depends on what the limiter protects. **Fail closed** rejects everything, effectively taking the API offline and provoking aggressive retries, but suits payments and high-security systems. **Fail open** keeps the API up but loses protection, and if Redis failed under heavy load, all traffic floods downstream and can cause a cascade. For a social platform, **fail closed** is defensible because limiter outages tend to coincide with viral spikes, where a flood could take down the databases. Where the limiter mainly enforces fair use and the backend can absorb the extra load, fail open, as Stripe does. A middle path many teams use is to fall back to an approximate in-memory limit in each gateway (the global limit divided by the gateway count) until Redis returns. Reduce the likelihood with master-replica failover (Redis Cluster promotes a replica) and alert as soon as the limiter is running degraded.
 
 </details>
 
@@ -638,7 +638,7 @@ A **rate limiter** judges one client: at most N requests per second for this use
 <details>
 <summary><strong>Q19 · Staff</strong> · How do you launch a new limit without breaking existing clients?</summary>
 
-**Dark launch** it first: log what it would block without blocking, and tune the threshold until normal traffic passes. Contact the heavy users it would hit so they can change their code. Put each limiter behind a feature flag so a human can switch it off if it misfires, and alert on how often it triggers. Stripe also catches every error in the limiter code path so a bug or a Redis outage fails open. That conflicts with this page's fail-closed choice, so say which you pick and why.
+**Dark launch** it first: log what it would block without blocking, and tune the threshold until normal traffic passes. Contact the heavy users it would hit so they can change their code. Put each limiter behind a feature flag so a human can switch it off if it misfires, and alert on how often it triggers. Stripe also catches every error in the limiter code path so a bug or a Redis outage fails open. That is the opposite of failing closed, so say which you pick for what this limiter protects, and why.
 
 </details>
 

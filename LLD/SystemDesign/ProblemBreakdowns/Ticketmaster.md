@@ -580,7 +580,7 @@ A status plus expiry with a cron sweep is simple, but tickets stay unavailable u
 <details>
 <summary><strong>Q11 · Senior</strong> · Walk me through the Redis lock reservation flow, and how you avoid races.</summary>
 
-The user selects a seat, and the Booking Service locks the ticket ID in Redis with a 10 minute TTL and the user ID as value, and writes an in-progress booking. If the user abandons, the lock expires. After payment, a Stripe webhook triggers a database transaction that marks the ticket booked and the booking confirmed. The lock is acquired with the atomic `SET key value NX EX seconds`, so only one client wins. For multiple seats, lock one by one and release those already taken if one fails. A Lua script can take them all or none in one step, but in Redis Cluster only if every key maps to the same hash slot.
+The user selects a seat, and the Booking Service locks the ticket ID in Redis with a 10 minute TTL and a value that identifies this hold, such as the booking ID, and writes an in-progress booking. If the user abandons, the lock expires. After payment, a Stripe webhook triggers a database transaction that marks the ticket booked and the booking confirmed. The lock is acquired with the atomic `SET key value NX EX seconds`, so only one client wins. For multiple seats, lock one by one and release those already taken if one fails. A Lua script can take them all or none in one step, but in Redis Cluster only if every key maps to the same hash slot.
 
 </details>
 

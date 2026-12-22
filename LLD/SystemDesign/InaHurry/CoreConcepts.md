@@ -336,7 +336,7 @@ Choose the key from the **access pattern**. Sharding by `user_id` keeps a user's
 <details>
 <summary><strong>Q13 · Senior</strong> · Your cache cluster uses <code>hash(key) % N</code>, and you add one server. What goes wrong, and what do you use instead?</summary>
 
-Changing N remaps **almost every key** to a different server, so most of your data must move. With 10 servers, adding one means moving roughly 90% of the data. **Consistent hashing** places servers and keys on a ring. A key belongs to the next server clockwise, so adding or removing a server moves only the keys in the affected range (about 10% in the same example). This is what makes elastic scaling of cache nodes or shards practical. Memcached client libraries, Cassandra and DynamoDB, some load balancers, and CDNs use it, while Redis Cluster gets the same effect by moving some of its 16,384 fixed hash slots between nodes.
+Changing N remaps **almost every key** to a different server, so most of your data must move. With 10 servers, adding one means moving roughly 90% of the data. **Consistent hashing** places servers and keys on a ring. A key belongs to the next server clockwise, so adding or removing a server moves only the keys in the affected range (about 10% in the same example). This is what makes elastic scaling of cache nodes or shards practical. Memcached client libraries, Cassandra, Amazon's original Dynamo store, some load balancers and CDNs use it. DynamoDB and Redis Cluster get the same effect differently: DynamoDB maps hashed keys to key-range partitions through a metadata service, and Redis Cluster moves some of its 16,384 fixed hash slots between nodes.
 
 </details>
 

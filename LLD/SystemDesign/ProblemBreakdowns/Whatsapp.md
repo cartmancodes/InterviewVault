@@ -806,7 +806,7 @@ Do not guarantee exact send order. That would need buffering for late messages a
 <details>
 <summary><strong>Q19 · Staff</strong> · How would you build "last seen" without millions of writes a second?</summary>
 
-Do not write a timestamp on every heartbeat: at 200M connected users that is millions of writes a second for data that is stale at once. Write only on **disconnect**, to a `LastSeen` table, with a conditional write so an older timestamp never overwrites a newer one. To answer a request, read that table and, in parallel, ask the target's chat server through Pub/Sub whether the user is connected now. The client merges both replies, and ONLINE wins. The risk is a chat server that crashes before recording disconnects, which you can cover by also writing on connect.
+Do not write a durable timestamp on every heartbeat: at 200M connected users that is millions of writes a second for data that is stale at once. If you track presence with a TTL key, refresh it only in an in-memory store. Write "last seen" only on **disconnect**, to a `LastSeen` table, with a conditional write so an older timestamp never overwrites a newer one. To answer a request, read that table and, in parallel, ask the target's chat server through Pub/Sub whether the user is connected now. The client merges both replies, and ONLINE wins. The risk is a chat server that crashes before recording disconnects, which you can cover by also writing on connect.
 
 </details>
 

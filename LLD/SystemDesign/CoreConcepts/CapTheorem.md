@@ -277,7 +277,7 @@ It promises that if writes stop, all replicas will **converge** to the same valu
 <details>
 <summary><strong>Q7 · Senior</strong> · You decide the system must be consistent. What does the design look like, and what does it cost?</summary>
 
-Options are a **single-node** database with one source of truth, **consensus-replicated** storage that commits a write only once a majority of replicas have it, or **distributed transactions** such as two-phase commit across stores. Technologies include traditional RDBMSs (PostgreSQL, MySQL), Google Spanner and DynamoDB strongly consistent reads. The costs are higher latency, since the system makes sure replicas agree before answering, errors for clients cut off from the majority during a partition, and for the single node, limited scalability.
+Options are a **single-node** database with one source of truth, **consensus-replicated** storage that commits a write only once a majority of replicas have it, or **distributed transactions** such as two-phase commit across stores. Technologies include a single-primary RDBMS with reads served by the primary (PostgreSQL, MySQL), Google Spanner and DynamoDB strongly consistent reads. The costs are higher latency, since the system makes sure replicas agree before answering, errors for clients cut off from the majority during a partition, and for the single node, limited scalability.
 
 </details>
 

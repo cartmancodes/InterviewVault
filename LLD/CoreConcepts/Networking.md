@@ -1418,7 +1418,7 @@ A load balancer spreads incoming connections or requests across a pool of server
 <details>
 <summary><strong>Q5 · Mid</strong> · How does a WebSocket connection start, and why does it begin as an HTTP request?</summary>
 
-The client sends an ordinary HTTP/1.1 request with an <code>Upgrade: websocket</code> header. If the server agrees, it answers **101 Switching Protocols**, and from then on the same TCP connection carries WebSocket frames in both directions. Starting as HTTP lets WebSockets use ports 80 and 443 and pass through existing HTTP infrastructure. After the upgrade the connection stays open, which makes the server that holds it stateful. Either side can send Ping and Pong frames to check that the other end is still there.
+The client sends an ordinary HTTP/1.1 request with an `Upgrade: websocket` header. If the server agrees, it answers **101 Switching Protocols**, and from then on the same TCP connection carries WebSocket frames in both directions. Starting as HTTP lets WebSockets use ports 80 and 443 and pass through existing HTTP infrastructure. After the upgrade the connection stays open, which makes the server that holds it stateful. Either side can send Ping and Pong frames to check that the other end is still there.
 
 </details>
 
@@ -1469,7 +1469,7 @@ Every client on that server loses its connection and must reconnect, and the loa
 <details>
 <summary><strong>Q12 · Staff</strong> · Discord holds 7M+ concurrent WebSocket connections. How would you size the fleet?</summary>
 
-At an optimistic 1M connections per tuned WebSocket server, 7M connections needs at least seven servers on paper. Real capacity depends on memory per connection and kernel tuning, so you would measure it. Then add headroom: if one server dies, its connections land on the rest, so plan for at least one server of spare capacity and a reconnect burst. Cross-server delivery goes through the pub/sub layer, which becomes its own scaling concern.
+At an optimistic 1M connections per tuned WebSocket server, 7M connections needs at least seven servers on paper. A more typical planning figure is about 100k per server, which gives 70 or more. Real capacity depends on memory per connection and kernel tuning, so you would measure it. Then add headroom: if one server dies, its connections land on the rest, so plan for at least one server of spare capacity and a reconnect burst. Cross-server delivery goes through the pub/sub layer, which becomes its own scaling concern.
 
 </details>
 
@@ -1579,7 +1579,7 @@ After 60 seconds of idle time the kernel starts sending probes, 10 seconds apart
 
 ### 🪤 Spot the Mistake
 
-Each claim below is a common networking misconception, and each is wrong, outdated or simplified too far. Some of them appear in this page's own notes. Decide what is off before you open the answer.
+Each claim below is a common networking misconception, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
 
 <details>
 <summary><strong>M1</strong> · "HTTP/1.1 opens a new TCP connection for every request."</summary>

@@ -576,7 +576,7 @@ Each 5-minute window holds about 3 million jobs (`10k * 300 s`). At roughly 200 
 <details>
 <summary><strong>Q13 · Staff</strong> · Containers or Lambda for workers, and what would make you change your mind?</summary>
 
-Pick containers (ECS with auto-scaling) because the load is steady at 10k per second and needs 2s precision. Lambda has cold starts that threaten that precision and costs more at steady high volume. Lambda fits short jobs under 15 minutes with spiky load. Containers can also use spot instances, queue-depth scaling and a pre-warmed pool. Long-running jobs also favor containers.
+Pick containers (ECS with auto-scaling) because the load is steady at 10k per second and needs 2s precision. Lambda has cold starts that threaten that precision and costs more at steady high volume. Lambda fits short, spiky jobs that finish well inside its hard time limit, which AWS now sets at 30 minutes per invocation. Containers can also use spot instances, queue-depth scaling and a pre-warmed pool. Long-running jobs also favor containers.
 
 </details>
 
