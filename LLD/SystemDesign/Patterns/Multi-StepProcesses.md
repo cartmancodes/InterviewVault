@@ -449,7 +449,7 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧱 Why Plain Code Isn't Enough
+### 🧱 Fundamentals: Steps, Undo and Durable Progress
 
 <details>
 <summary><strong>Q1 · Mid</strong> · One API server charges payment, reserves inventory, creates a label and sends an email, in order. What goes wrong?</summary>
@@ -466,13 +466,11 @@ A **saga** is a sequence of local steps, each with a matching **compensating act
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · What is the cost of a saga, and what can go wrong in the undo path?</summary>
+<summary><strong>Q3 · Mid</strong> · What is a compensating action, and how is it different from a database rollback?</summary>
 
-Each step commits on its own, so there is a window of inconsistency. Right after the charge, the customer has paid for an order that has not shipped, so you keep the order in a `pending` state. Compensations can fail like any step. A refund can fail like a charge, so compensations need their own **retries and idempotency**, plus a human escape hatch for the ones that still fail.
+A compensating action is a **new forward step that cancels the business effect** of an earlier one. A rollback discards uncommitted changes as if they never happened. A saga step has already committed, and other users may have seen it, so you cannot erase it. For example, the compensation for a card charge is a refund: the customer's statement shows both. Some steps cannot be compensated at all, such as a sent email, so you schedule them last.
 
 </details>
-
-### 🎭 Choreography and Orchestration
 
 <details>
 <summary><strong>Q4 · Mid</strong> · What is the difference between choreography and orchestration?</summary>
@@ -482,75 +480,158 @@ In **choreography** there is no coordinator. Each worker reacts to events and em
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Describe event-driven choreography for an order. What does it give you and where does it hurt?</summary>
+<summary><strong>Q5 · Mid</strong> · In a durable execution engine like Temporal, what is a Workflow and what is an Activity?</summary>
+
+The **Workflow** is the plan: the order of steps and the decisions between them. An **Activity** is one step that touches the outside world, such as charging a card or sending an email. The engine records every Activity result, so after a crash it can rebuild the Workflow's progress by replaying its code. That is why Workflow code must be **deterministic** (no direct network calls, clock reads or random numbers outside the SDK's helpers), and Activities must be **idempotent**, because they can be retried.
+
+</details>
+
+### ⚖️ Saga Trade-offs
+
+<details>
+<summary><strong>Q6 · Senior</strong> · What is the cost of a saga, and what can go wrong in the undo path?</summary>
+
+Each step commits on its own, so there is a window of inconsistency. Right after the charge, the customer has paid for an order that has not shipped, so you keep the order in a `pending` state. Compensations can fail like any step. A refund can fail like a charge, so compensations need their own **retries and idempotency**, plus a human escape hatch for the ones that still fail.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · In what order should you put the steps of a saga?</summary>
+
+Put **compensable** steps first, then the **pivot**, then **retryable** steps. The pivot is the point of no return: once it succeeds, the saga must finish rather than undo. Everything after it must be able to succeed on retry. For an order, reserve inventory and authorize payment first, because both can be undone. Capture the payment or ship as the pivot. Send the confirmation email after it, because an email cannot be unsent but can be retried safely.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Staff</strong> · Sagas give up isolation. What anomalies does that cause, and how do you limit them?</summary>
+
+Other transactions see the saga's intermediate state, because each step commits on its own. Typical anomalies are **lost updates** (two sagas overwrite each other), **dirty reads** (reading a change that is later compensated) and **fuzzy reads** (two steps of one saga read different values). Common countermeasures:
+
+- A **semantic lock**: a `PENDING` status that tells other requests the record is mid-saga.
+- **Commutative updates**, such as debit and credit, which give the same result in any order.
+- **Rereading** a value before you update it, and restarting the step if it changed.
+
+</details>
+
+### 🎭 Choreography and Orchestration
+
+<details>
+<summary><strong>Q9 · Senior</strong> · Describe event-driven choreography for an order. What does it give you and where does it hurt?</summary>
 
 An "OrderPlaced" event goes to a durable log such as Kafka. The payment worker emits "PaymentCharged" or "PaymentFailed", the inventory worker reacts and emits its own events. Compensation flows backwards, for example the payment worker subscribes to "InventoryFailed" and issues the refund. You get **fault tolerance** (a consumer group resumes from the last committed position, so workers must be idempotent), scalability up to the partition count, and an **audit trail**. It hurts because no single place knows the whole flow. Inserting a step in the middle changes event contracts across workers, and tracing a failure needs custom tooling.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · You choose Temporal. How does it survive a worker crash without charging the customer twice?</summary>
+<summary><strong>Q10 · Senior</strong> · The inventory service updates its database and then publishes "InventoryReserved". It crashes between the two. What happens, and how do you prevent it?</summary>
+
+The reservation is saved but the event is never sent, so the saga stalls. Publishing first has the opposite bug: an event for a change that never committed. A database and a broker cannot share one transaction. The standard fix is the **transactional outbox**: write the reservation and an outbox row in the same local transaction, and a relay publishes outbox rows to the log. Delivery becomes at-least-once, so consumers deduplicate by event ID.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · You choose Temporal. How does it survive a worker crash without charging the customer twice?</summary>
 
 Temporal records every **Activity** result in a history database. When a runner dies, another re-executes the `Workflow` function from the top. At each Activity already in history, the engine returns the recorded result instead of calling the service again. When replay reaches a step with no history, execution continues live. This only works because Workflow code is **deterministic** (network and database calls belong in Activities) and Activities are **idempotent**, since a crash can leave it unclear whether one finished.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · In a Temporal deployment, what do the server, workers and history database each do?</summary>
+<summary><strong>Q12 · Senior</strong> · In a Temporal deployment, what do the server, workers and history database each do?</summary>
 
-The **Temporal Server** is the bookkeeper: it hands out tasks, tracks timeouts and records progress, and never runs your code. The **history database** is the append-only log of workflow decisions and Activity results. **Worker pools** host your code: workflow workers run the Workflow function to decide the next step, and activity workers run the Activities. The workflow worker does not call the payment service itself. It asks the server to schedule the Activity, an activity worker makes the call and reports back.
+The **Temporal Server** is the bookkeeper: it hands out tasks, tracks timeouts and records progress, and never runs your code. The **history database** is the append-only log of workflow decisions and Activity results. **Worker pools** host your code: workflow workers run the Workflow function to decide the next step, and activity workers run the Activities. The workflow worker does not call the payment service itself. It asks the server to schedule the Activity, and an activity worker makes the call and reports back.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Staff</strong> · Temporal or AWS Step Functions? How would you decide in an interview?</summary>
+<summary><strong>Q13 · Staff</strong> · Temporal or AWS Step Functions? How would you decide in an interview?</summary>
 
-Both give durable execution, and the interviewer cares more that you understand how your choice recovers. **Temporal** is open source and workflows are code, so loops and branching come free, and it can wait days or months, but you operate it or buy Temporal Cloud. **Step Functions** is managed and serverless with state machines you can visualize. It is less expressive, and standard workflows cap execution at one year and payloads at 256 KB. Temporal rebuilds state by replaying code against history, while Step Functions tracks the state machine position server-side. Pick on team preference and say why.
+Both give durable execution, and the interviewer cares more that you understand how your choice recovers. **Temporal** is open source and workflows are code, so loops and branching come free, and it can wait days or months, but you operate it or buy Temporal Cloud. **Step Functions** is managed and serverless with state machines you can visualize. It is less expressive, and Standard workflows cap execution at one year, input and output per state at 256 KiB, and history at 25,000 events. Temporal rebuilds state by replaying code against history, while Step Functions tracks the state machine position server-side. Pick on team preference and say why.
 
 </details>
 
 ### 🔧 Running Workflows in Production
 
 <details>
-<summary><strong>Q9 · Staff</strong> · You have 10,000 running loan workflows and must add a compliance check. How do you deploy it?</summary>
+<summary><strong>Q14 · Staff</strong> · You have 10,000 running loan workflows and must add a compliance check. How do you deploy it?</summary>
 
 Workflows can run for days, so a new version must not break resumed executions. **Versioning** deploys the new workflow separately: old executions finish on old code and new ones use new code. It is simple but you cannot wait for legacy runs if the change is urgent. **Migration** updates in place. In Temporal you use a `patched()` check so new executions and in-flight ones reaching that point take the new path, while histories already past it keep the old path. In Step Functions a running execution is pinned to its starting definition, so you restart in-flight runs if they need the change.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · A long-lived workflow's history keeps growing. Why is that a problem and what do you do?</summary>
+<summary><strong>Q15 · Staff</strong> · A long-lived workflow's history keeps growing. Why is that a problem and what do you do?</summary>
 
-Recovery replays the workflow from the beginning against its history, so a large history means slow replay and heavy storage. First, keep activity inputs and results small, and pass identifiers instead of huge payloads. Second, use **Continue-as-New**: capture current state, start a new run with an empty history seeded with that state, and carry on. It is the standard fix for loops that run for months, like a per-user workflow.
+Recovery replays the workflow from the beginning against its history, so a large history means slow replay and heavy storage, and Temporal caps an execution's history at 51,200 events or 50 MB, with a warning at 10,240 events or 10 MB. First, keep activity inputs and results small, and pass identifiers instead of huge payloads. Second, use **Continue-as-New**: capture current state, start a new run with the same workflow ID and an empty history seeded with that state, and carry on. It is the standard fix for loops that run for months, like a per-user workflow.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · A workflow must wait up to 30 days for a customer to sign a document. How do you build that without wasting resources?</summary>
+<summary><strong>Q16 · Senior</strong> · A workflow must wait up to 30 days for a customer to sign a document. How do you build that without wasting resources?</summary>
 
 Use **signals** and durable timers. The workflow sends the document, then waits for a "document signed" signal with a 30-day timeout. The signing service's webhook calls the engine with the workflow ID, and the engine wakes that execution. While waiting, the workflow holds no thread or worker memory, only persisted state. If the timeout hits, send a reminder, wait another week, then cancel. This beats polling and handles human tasks and webhook callbacks.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · How do you make sure the refund step runs exactly once?</summary>
+<summary><strong>Q17 · Staff</strong> · How do you make sure the refund step runs exactly once?</summary>
 
-You cannot get exactly-once delivery across a network. The engine is **at-least-once**: if the activity succeeds but its success report is lost, it retries. So make the effect exactly-once with an **idempotency key** for the refund: check it before the irreversible action and skip if it is already recorded. The check and the action are not atomic, so mark the key `IN_PROGRESS` before and `COMPLETED` after. A retry that finds `COMPLETED` skips, one that finds nothing proceeds, and `IN_PROGRESS` is parked for reconciliation, such as asking the provider what it received.
+You cannot get exactly-once delivery across a network. The engine is **at-least-once**: if the activity succeeds but its success report is lost, it retries, and Temporal's default activity retry policy has no attempt limit. So make the effect exactly-once with an **idempotency key** for the refund: check it before the irreversible action and skip if it is already recorded. The check and the action are not atomic, so mark the key `IN_PROGRESS` before and `COMPLETED` after. A retry that finds `COMPLETED` skips, one that finds nothing proceeds, and `IN_PROGRESS` is parked for reconciliation, such as asking the provider what it received. Better still, pass the key to a provider that deduplicates on it.
 
 </details>
 
 ### 🧭 Judgment
 
 <details>
-<summary><strong>Q13 · Mid</strong> · When should you not use a workflow engine?</summary>
+<summary><strong>Q18 · Mid</strong> · When should you not use a workflow engine?</summary>
 
 Skip it for **simple async work** like resizing an image or sending an email, where a message queue is enough. Skip it for **synchronous** paths where the client waits and latency matters. Skip it for **high-frequency, low-value operations**, because each activity costs round trips through the engine plus history writes. Start simple and introduce a workflow when you hit partial failures, long-running processes, complex orchestration or audit needs.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · The coordinator of your hand-built saga crashes after the payment and inventory steps. Walk me through recovery.</summary>
+<summary><strong>Q19 · Staff</strong> · The coordinator of your hand-built saga crashes after the payment and inventory steps. Walk me through recovery.</summary>
 
 If progress was only in memory, the restarted coordinator cannot tell whether to retry, push forward or compensate. So record each completed step in a **durable store** that survives crashes. On restart it reads the record, then either resumes forward or fires compensations to roll back. It may re-run a step it is unsure finished, so steps and compensations must be idempotent. A workflow engine does this bookkeeping for you by recording every completed step and resuming on a new worker.
 
 </details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is commonly repeated about sagas and workflows, and each is wrong or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "A saga is just a distributed ACID transaction spread out over time."</summary>
+
+A saga has no **isolation**. Each step commits on its own, so other requests can read and change data mid-saga, which causes lost updates and dirty reads. It is also atomic only in the business sense: failures are undone by compensations you write, not rolled back by the database. You add countermeasures such as a `PENDING` semantic lock.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "Compensation restores the system to the state it was in before the saga started."</summary>
+
+It cancels the **business effect** of the steps that ran. It does not restore old data, which could overwrite changes other requests made in between. A refund leaves both the charge and the refund on the statement, a cancelled flight may carry a fee, and a sent email stays sent. Compensations can also fail, so they need retries and idempotency.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "A workflow engine runs each activity exactly once, so activities don't need to be idempotent."</summary>
+
+Activity attempts are **at-least-once**. If a worker finishes a refund but crashes before reporting it, the engine retries, and Temporal's default retry policy retries without limit. What the engine guarantees is that a completed result is recorded and never re-run during replay. Exactly-once effects still need an idempotency key.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "Choreography decouples services, because no service calls another directly."</summary>
+
+The services are still coupled, through **event contracts** instead of calls. No single place shows the whole flow, inserting a step changes what neighbouring services emit and consume, and participants can end up depending on each other in a cycle. That is why the hairiest workflows move to an orchestrator.
+
+</details>
+
+### 📖 Sources
+
+- Microsoft Azure Architecture Center, [Saga distributed transactions pattern](https://learn.microsoft.com/en-us/azure/architecture/patterns/saga). Compensable, pivot and retryable steps, saga data anomalies and countermeasures, and choreography versus orchestration.
+- Microsoft Azure Architecture Center, [Compensating Transaction pattern](https://learn.microsoft.com/en-us/azure/architecture/patterns/compensating-transaction). Why compensation is not a restore, why it can fail, and points of no return.
+- Chris Richardson, [Pattern: Saga](https://microservices.io/patterns/data/saga.html). Why 2PC is not an option across services, lack of isolation, and the need to update a database and publish an event atomically.
+- Temporal, [Retry Policies](https://docs.temporal.io/encyclopedia/retry-policies), [Workflow Execution limits](https://docs.temporal.io/workflow-execution/limits), [Continue-As-New](https://docs.temporal.io/workflow-execution/continue-as-new) and [Workflow Definition](https://docs.temporal.io/workflow-definition). Default unlimited activity retries, the 51,200-event and 50 MB history limit, Continue-As-New and determinism.
+- AWS, [Step Functions service quotas](https://docs.aws.amazon.com/step-functions/latest/dg/service-quotas.html). The one-year execution limit, 256 KiB state payloads and 25,000-event history for Standard workflows.

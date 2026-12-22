@@ -452,7 +452,7 @@ Get a quick-reference sheet for this topic, perfect for last-minute review.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧱 Single Box and Sharding
+### 🧱 Fundamentals: Where Writes Get Stuck
 
 <details>
 <summary><strong>Q1 · Mid</strong> · The interviewer asks "how does this scale?" for a write-heavy system. How do you start?</summary>
@@ -462,9 +462,9 @@ Do not jump to sharding. First do **back-of-the-envelope math**: what is the rea
 </details>
 
 <details>
-<summary><strong>Q2 · Senior</strong> · Why can Cassandra absorb more writes than a traditional relational database, and what do you give up?</summary>
+<summary><strong>Q2 · Mid</strong> · Read replicas helped your reads. Why won't they help your writes, and what does?</summary>
 
-Cassandra appends to a **commit log** and an in-memory memtable and flushes sequentially, instead of updating B-tree pages in place. A tuned relational node already takes roughly 10-20k simple writes per second, depending on hardware and query shape, and far fewer when the work is random in-place updates on modest disks or rows with many indexes. Cassandra's edge is that sequential appends sustain higher per-node write rates, and it adds capacity by adding nodes. The price is read performance: reads may check multiple files and merge results. This is the write versus read tension, so choose based on which side is your bottleneck. Time-series stores and column stores such as ClickHouse make similar trades.
+Every replica must apply **every write** the primary takes, so adding replicas adds copies of the work, not capacity. Writes still funnel through one primary. To scale writes you must **split the data** so each node owns a fraction and takes only that fraction's writes: this is sharding, also called horizontal partitioning. For example, with users hashed across 10 shards, each shard takes about a tenth of the sign-ups, as long as the key spreads them evenly. Replication still matters for durability and failover, so each shard usually has its own replicas.
 
 </details>
 
@@ -476,14 +476,50 @@ Choose a key that **minimizes variance in writes per shard**, usually a hash of 
 </details>
 
 <details>
-<summary><strong>Q4 · Senior</strong> · How does a client find the right shard? Describe how Redis Cluster does it.</summary>
+<summary><strong>Q4 · Mid</strong> · What is a hot key, and why can it overload a shard even when the partitioning key is good?</summary>
 
-Redis Cluster hashes each key with a CRC function into a **slot number**, and slots are assigned to nodes. Clients learn the slot-to-node map from the cluster, hash the key, and send the write to the owning node. Another option is **consistent hashing**. Interviewers often probe here, so be ready to discuss consistent hashing, virtual nodes and slot assignment, not just say "sharding".
+A **hot key** is a single key that gets a large share of all traffic. Hashing spreads *keys* evenly across shards, but every write for one key still goes to the one shard that owns it. So a viral post's like counter can overload its shard while the other shards are nearly idle. More shards do not help, because the hot key still lands on exactly one. The fixes split the key itself, covered later in this bank.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · What is vertical partitioning, and when would you use it on a posts table?</summary>
+<summary><strong>Q5 · Mid</strong> · Why is writing 100 rows in one batch cheaper than 100 separate writes, and what is the catch?</summary>
+
+Each write carries **fixed overhead**: a network round trip, a transaction, and a flush of the log to disk at commit. A batch pays that overhead once for many rows, so throughput rises sharply. Databases do this internally too, grouping several commits into one log flush. The catch is **latency and durability**: rows wait for the batch to fill, and anything acknowledged before the batch is written can be lost in a crash. So batch where the source can replay, such as a Kafka consumer, or acknowledge only after the batch commits.
+
+</details>
+
+### 🗄️ Single Box and Sharding
+
+<details>
+<summary><strong>Q6 · Senior</strong> · Why can Cassandra absorb more writes than a traditional relational database, and what do you give up?</summary>
+
+Cassandra appends to a **commit log** and an in-memory memtable and flushes sorted, immutable SSTables sequentially, instead of updating B-tree pages in place. A tuned relational node already takes roughly 10-20k simple writes per second, depending on hardware and query shape, and far fewer when the work is random in-place updates on modest disks or rows with many indexes. Cassandra's edge is that sequential appends sustain higher per-node write rates, and it adds capacity by adding nodes. The price is read performance and background work: reads may check several SSTables and merge results, and compaction rewrites data repeatedly. Time-series stores and column stores such as ClickHouse make similar trades.
+
+</details>
+
+<details>
+<summary><strong>Q7 · Senior</strong> · How does a client find the right shard? Describe how Redis Cluster does it.</summary>
+
+Redis Cluster splits the key space into **16,384 hash slots**: a key's slot is `CRC16(key) mod 16384`, and each primary owns a range of slots. Clients cache the slot-to-node map, hash the key, and send the request to the owning node. If the map is stale, the node replies with a redirect and the client updates its map. Another option is **consistent hashing**. Interviewers often probe here, so be ready to discuss consistent hashing, virtual nodes and slot assignment, not just say "sharding".
+
+</details>
+
+<details>
+<summary><strong>Q8 · Senior</strong> · A transfer must debit user A and credit user B, and they live on different shards. What are your options?</summary>
+
+A single-shard transaction no longer covers it. Options, best first:
+
+- **Co-locate** data that changes together under the same partition key, so the write stays on one shard. Redis Cluster's hash tags (`{account}` in the key) force keys into the same slot for this reason.
+- Run a **saga**: debit, then credit, with a compensating refund on failure, usually driven by an outbox or a workflow engine.
+- Use a **distributed transaction** such as two-phase commit, which is correct but holds locks across shards and slows every write.
+
+Choosing the key around your write transactions is the cheapest fix.
+
+</details>
+
+<details>
+<summary><strong>Q9 · Senior</strong> · What is vertical partitioning, and when would you use it on a posts table?</summary>
 
 It splits **columns** by access pattern, where horizontal sharding splits rows. A posts table that is hammered from all sides becomes `post_content` (write-once, read-many, B-tree indexes), `post_metrics` (high-frequency counters, maybe in-memory storage) and `post_analytics` (append-only, time-series storage with column compression). Each can then live on a database tuned for its workload. The benefit is that the operations stop interfering with each other.
 
@@ -492,37 +528,37 @@ It splits **columns** by access pattern, where horizontal sharding splits rows. 
 ### 🌊 Bursts and Overload
 
 <details>
-<summary><strong>Q6 · Mid</strong> · Black Friday quadruples order volume. Why is autoscaling alone not the answer?</summary>
+<summary><strong>Q10 · Mid</strong> · Black Friday quadruples order volume. Why is autoscaling alone not the answer?</summary>
 
 Surviving a 4x peak means running at 25% of capacity the rest of the time, which most systems are not built for. Scaling takes time, and for databases it often means downtime or reduced throughput while scaling happens, which is the opposite of what you want when business peaks. So either **buffer** the writes or **drop** some of them in a way the business accepts.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · You add a queue in front of the database. What do you gain and what new problems appear?</summary>
+<summary><strong>Q11 · Senior</strong> · You add a queue in front of the database. What do you gain and what new problems appear?</summary>
 
 You gain **burst absorption**: the database processes at a steady rate while the queue holds the spike. Problems: the app only knows the write reached the queue, not the database, so clients need a way to check the result and reads may be inconsistent. And if producers keep outpacing the database, the queue grows without bound and write latency keeps rising. Use queues for short-lived bursts, not to patch a database that cannot handle steady-state load. Check first whether delayed writes are acceptable.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · Drivers send a location update every few seconds and the system is overloaded. Queue or load shedding?</summary>
+<summary><strong>Q12 · Senior</strong> · Drivers send a location update every few seconds and the system is overloaded. Queue or load shedding?</summary>
 
-**Load shedding.** A queue would grow without bound, and a stale location is worthless. Each client will send a fresher update in a few seconds, so dropping one write costs little. Drop the least valuable writes under overload, such as updates within seconds of a previous one. For analytics, drop impressions to protect clicks. The system degrades gracefully instead of failing.
+**Load shedding.** A queue would grow without bound, and a stale location is worthless. Each client will send a fresher update in a few seconds, so dropping one write costs little. Drop the least valuable writes under overload, such as updates within seconds of a previous one. For analytics, drop impressions to protect clicks. Shed as early and as cheaply as possible, before the request has used up expensive work, so the writes you do accept finish before clients time out.
 
 </details>
 
 ### 📦 Batching and Aggregation
 
 <details>
-<summary><strong>Q9 · Senior</strong> · How would you reduce write volume for a post's like counter?</summary>
+<summary><strong>Q13 · Senior</strong> · How would you reduce write volume for a post's like counter?</summary>
 
 Use a **batcher** between event intake and the database. It reads like events, tabulates the change per post, and forwards one update. If a post gets 100 likes in a one-minute window, 100 writes become 1. The cost is a little latency and an extra moving part. Check that it actually helps: if most posts get 1 like an hour, a one-minute batch window gains nothing. If the service is the source of truth, a crash can lose confirmed but unwritten data, whereas a Kafka consumer can re-read the topic.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · Millions of viewers comment and like on a live stream, and all of them must see everything. How do you avoid an all-to-all write storm?</summary>
+<summary><strong>Q14 · Staff</strong> · Millions of viewers comment and like on a live stream, and all of them must see everything. How do you avoid an all-to-all write storm?</summary>
 
 Use **hierarchical aggregation**. For fan-out, assign viewers to **broadcast nodes** with consistent hashing, so an update is written to M broadcast nodes and not to N viewers. For fan-in, route each comment or like to a write processor chosen by comment ID. It aggregates over a window and forwards one batch to the root processor, which only merges. No single system sees the full write volume. The cost is added latency from the extra stages, acceptable because viewers want an eventually consistent view.
 
@@ -531,32 +567,85 @@ Use **hierarchical aggregation**. For fan-out, assign viewers to **broadcast nod
 ### 🔥 Operations and Hot Keys
 
 <details>
-<summary><strong>Q11 · Staff</strong> · You have 8 shards and need 16 without downtime. How?</summary>
+<summary><strong>Q15 · Staff</strong> · You have 8 shards and need 16 without downtime. How?</summary>
 
-Avoid the offline approach of rehashing everything, which means hours of downtime. Use **gradual migration with dual writes**: write to both the old and new shard, read from the new shard first and fall back to the old one, backfill historical data gradually from old to new, then cut over once the new shard has caught up. The dual-write phase means no data is lost while availability is maintained.
+Avoid the offline approach of rehashing everything, which means hours of downtime. Migrate in phases:
+
+1. **Dual-write** new changes to both the old and new location, with the old one still the source of truth.
+2. **Backfill** existing rows from old to new, then check nothing is missing.
+3. **Verify** by reading both and comparing results, and alert on any difference.
+4. **Switch reads** to the new location, then **switch writes**, then retire the old copy.
+
+Dual writes can half-fail, so make them idempotent and reconcile differences before each switch.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · A viral tweet gets 100,000 likes per second and even a dedicated shard cannot take it. What do you do?</summary>
+<summary><strong>Q16 · Staff</strong> · How do you design sharding so the next resharding is cheap?</summary>
+
+Split the data into many more **logical shards** than you have machines, and map logical shards to physical nodes in a small directory. Redis Cluster does this with 16,384 slots spread over a handful of primaries. A key's logical shard never changes, so growing the cluster means moving whole logical shards to new machines and updating the map, not rehashing every key. Consistent hashing with virtual nodes gets a similar effect. The cost is the directory itself, which every client or router must keep current.
+
+</details>
+
+<details>
+<summary><strong>Q17 · Staff</strong> · A viral tweet gets 100,000 likes per second and even a dedicated shard cannot take it. What do you do?</summary>
 
 **Split the hot key** into sub-keys such as `post1Likes-0` to `post1Likes-k-1`, which cuts each shard's write volume by `k`. You can split all keys by a fixed `k`, simple but it multiplies dataset size and read volume by `k`. Or split only hot keys dynamically, for example 100 sub-keys of 1,000 likes per second each, and sum them on reads. This works only for aggregatable data like counts, not atomic data such as profiles. Readers and writers must agree on which keys are split.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · With dynamic hot-key splitting, how do readers know which sub-keys exist?</summary>
+<summary><strong>Q18 · Staff</strong> · With dynamic hot-key splitting, how do readers know which sub-keys exist?</summary>
 
 Two options. Simplest: readers **always check all sub-keys**, so you pay the read amplification, and writers split a key when their local statistics say it is hot. More burdensome: writers **announce** the split and all readers must receive it before the split is executed. That is more efficient but harder to build. Most production systems use the first approach, and in an interview you should avoid over-engineering.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Mid</strong> · What does each write-scaling strategy cost you, and how do you show judgment?</summary>
+<summary><strong>Q19 · Mid</strong> · What does each write-scaling strategy cost you, and how do you show judgment?</summary>
 
 Queues mean **eventual consistency and delay**. Partitioning may compromise the read path. Batching adds latency and moving pieces. Hierarchical aggregation adds latency across stages. Name the cost when you propose each one, and validate the bottleneck with quick math first. Proposing these where no scaling is needed creates a problem that did not exist.
 
 </details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is commonly repeated about scaling writes, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "Redis flushes writes to disk every 100 ms by default."</summary>
+
+By default Redis persists with **RDB snapshots**, and the append-only file is off. When you turn AOF on, the default `appendfsync everysec` syncs to disk once a second, so a crash can lose about a second of writes. Durability is a setting you choose, not a fixed 100 ms flush.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "Add read replicas to take some of the write load."</summary>
+
+Replicas take reads, not writes. Every replica replays every write the primary accepts, so the primary stays the write bottleneck. Scaling writes needs sharding, batching, or a store that writes more cheaply.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "Double the shards and you double write throughput."</summary>
+
+Only if writes spread evenly and stay on one shard. A hot key still lands on a single shard, writes that touch several shards need coordination, and reads that must hit every shard get slower. Linear scaling is the best case, which is why the partitioning key matters more than the shard count.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "Put a queue in front of the database and it can handle more writes."</summary>
+
+A queue changes **when** writes happen, not how many the database can do. It absorbs short bursts. If arrivals exceed the database's steady rate, the backlog and the delay grow without limit. Fix the steady-state capacity first, then use a queue for peaks.
+
+</details>
+
+### 📖 Sources
+
+- Redis, [Cluster specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/) and [Persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/). The 16,384 hash slots, `CRC16(key) mod 16384`, hash tags, RDB snapshots by default and the `everysec` AOF policy.
+- Apache Cassandra, [Storage engine](https://cassandra.apache.org/doc/latest/cassandra/architecture/storage-engine.html). The commit log, memtables, immutable SSTables and compaction's write amplification.
+- Stripe, [Online migrations at scale](https://stripe.com/blog/online-migrations). Dual writing, backfill, verifying reads by comparing both stores, then switching reads and writes.
+- AWS Builders' Library, [Using load shedding to avoid overload](https://aws.amazon.com/builders-library/using-load-shedding-to-avoid-overload/). Rejecting excess work early and cheaply so accepted requests finish before clients time out.
 
 ## 📚 Related Concepts
 
