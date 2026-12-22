@@ -191,31 +191,61 @@ The bounded pool deserves a close look before you copy it, because that's where 
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: Transactions and Row Locks
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What does it mean for a transaction to be atomic, and why can two writes in two different databases not be atomic together?</summary>
+
+An **atomic** transaction commits all of its writes or none of them, even if the process crashes halfway. A database can promise that only for writes inside its own transaction. Two separate stores each commit on their own, so a crash between the two commits leaves one written and the other not. Example: deducting a sold unit from a MySQL ledger and clearing its hold in Redis are two commits, and a crash between them leaves the two records disagreeing. The fix is either a cross-store protocol such as two-phase commit, which only works if both stores support it, or putting both records in one database.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What does <code>SELECT ... FOR UPDATE</code> do, and how do <code>NOWAIT</code> and <code>SKIP LOCKED</code> change it?</summary>
+
+`FOR UPDATE` is a **locking read**: it reads rows and takes an exclusive lock on them until the transaction ends, so no one else can change or lock them meanwhile. Another transaction that wants the same row waits. **NOWAIT** fails at once with an error instead of waiting. **SKIP LOCKED** never waits either: it silently leaves locked rows out of the result and returns the free ones. That makes it a poor fit for general reads, because the view is incomplete, but ideal for queue-like tables where any free row will do, such as workers claiming jobs or buyers claiming units.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is a gap lock in InnoDB, and when does it appear?</summary>
+
+A **gap lock** locks the space between index records, so no other transaction can insert a row into that range. Under **REPEATABLE READ**, MySQL's default isolation level, a locking read over a range takes record locks plus gap locks (together called next-key locks) to stop new rows appearing in the range. If no row lies above the range, the lock runs to the "supremum", the pseudo-record past the end of the index, which blocks inserts at the tail. **READ COMMITTED** mostly turns gap locking off. The trade-off is that phantom rows can then appear between reads.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · Two code paths touch the reservation tables in different orders and deadlock. What is a deadlock, and how do you fix it?</summary>
+
+A **deadlock** is a cycle: transaction A holds a lock B needs while B holds a lock A needs, so neither can proceed. InnoDB detects the cycle and rolls back one transaction as the victim. The fix is to make every path acquire locks in the same order. Shopify's reserve path inserted into `reserved_quantities` and then deleted from `reservation_units`, while claim deleted from `reserved_quantities`. Now reserve always deletes from `reservation_units` first and then inserts into `reserved_quantities`, and claim only touches `reserved_quantities`. Callers should still retry on a deadlock error, because a rolled-back victim is normal.
+
+</details>
+
 ### 🔒 Oversell Protection and Atomicity
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What does an inventory reservation system do during checkout, and what goes wrong if it fails?</summary>
+<summary><strong>Q5 · Mid</strong> · What does an inventory reservation system do during checkout, and what goes wrong if it fails?</summary>
 
 When a buyer starts paying, it reserves their items for a few minutes so nobody else can take them. If payment succeeds, the items are permanently deducted from the merchant's inventory. If payment fails or times out, the reservation is released. Two failures cost money. Overselling means one of two buyers of the last unit gets a cancelled order, and hiding stock that is still in the warehouse loses a sale.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Senior</strong> · Redis counted concurrent decrements correctly. Why did Shopify still replace it?</summary>
+<summary><strong>Q6 · Senior</strong> · Redis counted concurrent decrements correctly. Why did Shopify still replace it?</summary>
 
-Atomicity, not concurrency, was the problem. Reservations lived in Redis while the permanent inventory ledger lived in MySQL, so claiming a reservation needed two writes that could not commit together. If Shopify updates MySQL then crashes before clearing Redis, it hides stock that is really available. In the reverse order, it frees units that were already sold. Reordering the writes only changes which failure is possible.
+Atomicity, not concurrency, was the problem. Each item had a Redis key that reserve decremented and release incremented, while the permanent inventory ledger lived in MySQL. Claiming a reservation needed two writes that could not commit together. If Shopify updates MySQL then crashes before clearing Redis, it hides stock that is really available. In the reverse order, it frees units that were already sold. Reordering the writes only changes which failure is possible. The Redis model also had no multi-location awareness and was a separate cluster to run.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · Why would two-phase commit or an outbox not have closed the Redis and MySQL gap?</summary>
+<summary><strong>Q7 · Senior</strong> · Why would two-phase commit or an outbox not have closed the Redis and MySQL gap?</summary>
 
 Two-phase commit needs both stores to take part in the same coordination protocol, and Redis cannot. An outbox or reconciliation job can detect and repair a mismatch eventually, but inventory stays wrong until it runs. During a flash sale, even a short window of wrong inventory can mean selling the same unit twice. Putting the reservation in the ledger's own database removes the gap instead of repairing it afterwards.
 
 </details>
 
 <details>
-<summary><strong>Q4 · Staff</strong> · Would you always move reservations into the main database like Shopify did?</summary>
+<summary><strong>Q8 · Staff</strong> · Would you always move reservations into the main database like Shopify did?</summary>
 
 No. The decision hinges on whether the hold and the record it guards must commit together. If they must, put them in the same database. If they do not, a Redis counter is still the simpler tool, and nothing in the story argues against it. Shopify's case also depended on MySQL 8 shipping `SKIP LOCKED`. The old conclusion that MySQL could not handle this was right when it was made and wrong by the time they revisited it.
 
@@ -224,48 +254,62 @@ No. The decision hinges on whether the hold and the record it guards must commit
 ### 🎟️ Row-per-Unit Design
 
 <details>
-<summary><strong>Q5 · Mid</strong> · Why does a single row with a quantity counter collapse during a flash sale?</summary>
+<summary><strong>Q9 · Mid</strong> · Why does a single row with a quantity counter collapse during a flash sale?</summary>
 
 Every checkout for a popular item runs `UPDATE ... SET available = available - 1` on the same row. InnoDB grants that row lock to one transaction at a time, so thousands of checkouts queue behind one lock and the database processes them one after another. The counter becomes the bottleneck regardless of how many buyers or servers exist.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · How does one row per reservable unit with <code>SKIP LOCKED</code> fix that?</summary>
+<summary><strong>Q10 · Senior</strong> · How does one row per reservable unit with <code>SKIP LOCKED</code> fix that?</summary>
 
-Each row in `reservation_units` is one unit that can be reserved. To reserve three hoodies, the transaction selects three available rows with `FOR UPDATE SKIP LOCKED`, removes them from the pool, and creates one hold in `reserved_quantities`. An ordinary `FOR UPDATE` waits on a locked row, but **SKIP LOCKED** passes over it and takes the next free one. So two buyers lock different rows and commit in parallel. It is the same one-row-per-seat idea as a ticket-booking design.
-
-</details>
-
-<details>
-<summary><strong>Q7 · Senior</strong> · Why cap the pool at 1,000 rows per item, and what happens if a rush drains it?</summary>
-
-A row per unit of the full inventory could mean hundreds of thousands of mostly idle rows for one item, and scans slow as the table grows. With millions of items that is a non-starter. A **bounded pool** of 1,000 rows plus a replenishment process fixes this. If a rush drains it first, the request refills the pool inline and retries. A lock lets only one transaction refill, so capacity is not added twice. That request is slower, but a buyer is not rejected while the ledger still shows stock.
-
-</details>
-
-### 🔬 Locks and Isolation
-
-<details>
-<summary><strong>Q8 · Staff</strong> · Why did Shopify put the query's columns in the primary key?</summary>
-
-InnoDB stores the table in primary-key order. A locking query through a secondary index locks both the index entry and the underlying table row, which is two locks per unit. Making `(shop_id, inventory_item_id, inventory_group_id, id)` the primary key lets the query scan and lock table rows directly. That is one lock per reservation unit, cutting lock traffic on the hottest path in half.
+Each row in `reservation_units` is one unit that can be reserved. To reserve three hoodies, the transaction selects three available rows with `FOR UPDATE SKIP LOCKED`, removes them from the pool, and creates one hold in `reserved_quantities`. An ordinary `FOR UPDATE` waits on a locked row, but **SKIP LOCKED** passes over it and takes the next free one. So two buyers lock different rows and commit in parallel. It is the same one-row-per-seat idea as a ticket-booking design. For carts with several items, Shopify batches the per-item queries with `UNION ALL` to fetch all units in one round trip.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · Why move these transactions to READ COMMITTED?</summary>
+<summary><strong>Q11 · Senior</strong> · Why cap the pool at 1,000 rows per item and location, and what happens if a rush drains it?</summary>
 
-Under REPEATABLE READ, a locking query also locks the gaps between rows to stop inserts into the range. When the pool is empty there are no rows to lock, so it locks the gap at the end of the index. That is exactly where replenishment inserts new rows, so reservations could block it or deadlock with it. READ COMMITTED does not take those gap locks. It was the first time Shopify used a non-default isolation level anywhere in its codebase.
+A row for every unit would not scale: Shopify's example is an item with 50,000 units across 10 locations, which would mean 500,000 rows, and the reserve query slows as it scans them. So each item and location combination gets a **bounded pool** capped at 1,000 rows, refilled from the ledger by a replenishment process. Shopify sized the cap from observed peak reservation rates: big enough to absorb bursts, small enough to keep the scan fast. If a rush drains the pool, the request refills it inline. A lock lets only one transaction refill while others wait, avoiding a thundering herd. That request is slower, but a buyer is not rejected while the ledger still shows stock.
+
+</details>
+
+### 🔬 Locks, Isolation and Operations
+
+<details>
+<summary><strong>Q12 · Staff</strong> · Why did Shopify put the query's columns in the primary key?</summary>
+
+InnoDB stores the table in primary-key order. With an auto-increment key, the locking query went through a secondary index and InnoDB locked both the index entry and the clustered row, which is two locks per unit. Shopify saw this with `SHOW ENGINE INNODB STATUS`. Making `(shop_id, inventory_item_id, inventory_group_id, id)` the primary key lets the query scan and lock table rows directly. That is one lock per reservation unit, cutting lock traffic on the hottest path in half.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Mid</strong> · Two code paths touch the reservation tables in different orders and deadlock. How do you fix it?</summary>
+<summary><strong>Q13 · Staff</strong> · Why move these transactions to READ COMMITTED?</summary>
 
-Make every path acquire locks in the same order, which breaks the cycle where each transaction holds a lock the other needs. Shopify's rule is that a reservation removes rows from `reservation_units` before inserting the hold into `reserved_quantities`. With a single global order, circular waits cannot form. The post does not say how Shopify enforces it. A common way is to route every path through one data-access function, and still retry on a deadlock error, because InnoDB rolls back one victim when it detects a cycle.
+Under REPEATABLE READ, a locking query also locks the gaps between rows to stop inserts into the range. When the pool is empty there are no rows to lock, so it locks the gap at the end of the index (the supremum). That is exactly where replenishment inserts new rows, so reservations could block it or deadlock with it. READ COMMITTED does not take those gap locks. It was the first non-default isolation level in that codebase, and it needed small framework support to set isolation per transaction.
 
 </details>
+
+<details>
+<summary><strong>Q14 · Staff</strong> · Throughput hit a ceiling well below target, yet CPU was not maxed and queries were fast. What would you look at?</summary>
+
+**Connections.** Shopify saw threads queuing in MySQL and connection exhaustion at the ProxySQL layer. It tagged every SQL statement with a comment naming the business process and had the proxy measure how long each caller held a connection. That showed other checkout code holding connections across long transactions, so reservations were simply the last straw. Cleaning up the checkout path removed 50% of reads and 33% of transactions on the primary, and raising a long-unchanged InnoDB thread concurrency setting removed the rest of the ceiling. The lesson: low CPU with queuing means instrument the whole path, not just the new query.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Staff</strong> · How would you cut reservations over from Redis to MySQL without risking checkout?</summary>
+
+Shopify ran **shadow mode**: every reservation was written to both Redis and MySQL, with Redis still the source of truth. That let the team compare business outcomes and performance on real traffic, and left no in-flight reservations to migrate. Once MySQL matched, they switched the source of truth, keeping the dual write as a kill switch back to Redis. The rollout went pod by pod, from low-traffic pods up to the highest-volume merchants.
+
+</details>
+
+### 📖 Sources
+
+- Shopify Engineering (Emilie Noel), [Scaling inventory reservations](https://shopify.engineering/scaling-inventory-reservations). The primary source: the Redis model and its limits, one row per unit with `SKIP LOCKED`, the 1,000-row pool per item and location, the three lock fixes, the connection bottleneck and the shadow-mode cutover.
+- MySQL 8.4 Reference Manual, [Locking Reads](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/innodb-locking-reads.html), [Transaction Isolation Levels](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/innodb-transaction-isolation-levels.html) and [Deadlock Detection](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/innodb-deadlock-detection.html). `FOR UPDATE` with `NOWAIT` and `SKIP LOCKED`, gap locks under REPEATABLE READ and their absence under READ COMMITTED, and how InnoDB rolls back a deadlock victim.
+- Jahfer Husain, [A Comprehensive (and Animated) Guide to InnoDB Locking](https://jahfer.com/posts/innodb-locks/). The guide Shopify cites: record, gap and next-key locks under REPEATABLE READ, and the supremum pseudo-record.
+- 37signals, [Introducing Solid Queue](https://dev.37signals.com/introducing-solid-queue/). The database-backed design Shopify credits: workers claim rows with `FOR UPDATE SKIP LOCKED` from a table kept small on purpose.
 
 ## 📚 Related Concepts
 

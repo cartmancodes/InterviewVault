@@ -260,81 +260,139 @@ The broader system-design lesson is a shift in where complexity lives. Thousands
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
+### 🧱 Fundamentals: LLM Building Blocks for Ranking
+
+<details>
+<summary><strong>Q1 · Mid</strong> · What are prefill and decode in LLM inference, and why does GenRec only need prefill?</summary>
+
+**Prefill** is the forward pass over the whole prompt. All prompt tokens are processed together, and the model stores each layer's keys and values in a **KV cache**. **Decode** then generates output one token at a time, and each new token needs another forward pass that depends on the tokens before it. A chatbot pays for many decode steps per answer. GenRec needs ranked IDs, not prose, so it runs one prefill pass on vLLM, takes a pooled hidden state, scores the catalog and stops. Decoding would add latency and GPU work without improving the output.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is an embedding, and how do you rank a whole catalog with one user vector?</summary>
+
+An **embedding** is a learned vector of d numbers that places similar things near each other. A recommender learns one vector per item and computes one vector for the request (the user plus context). Each item's score is the dot product of the two vectors, or a small network over them. A **softmax** turns the scores into a probability distribution over the catalog, and sorting by score gives the ranking. This is the classic two-tower shape. GenRec keeps it and swaps the user tower for an LLM that reads the verbalized history.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What is the difference between pre-training a foundation model and post-training it for a task?</summary>
+
+**Pre-training** teaches broad knowledge from a large general corpus and is expensive, so it runs rarely. **Post-training** (fine-tuning) starts from those weights and adapts them to one task with task data, labels and rewards, which is far cheaper. GenRec stacks this twice: Phase 1 adapts an open-source LLM to Netflix data, and Phase 2 post-trains that model for ranking. Netflix reports that starting Phase 2 from its Phase 1 model, instead of an off-the-shelf LLM, improved offline ranking metrics by roughly 10% to 20%.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What does Mean Reciprocal Rank (MRR) measure, and why is an offline MRR gain not enough to ship?</summary>
+
+For each request, the **reciprocal rank** is 1 divided by the position of the first relevant item: 1 if it is first, 1/2 if second, 1/3 if third. **MRR** averages that over many requests, so it rewards putting what the member actually watched near the top. It is computed offline on logged data, which records what members did with the old ranker, not what they would do with the new one. So an offline gain is a reason to run an online **A/B test**, not proof. Netflix confirmed GenRec's offline MRR gain with an A/B test before claiming online wins.
+
+</details>
+
 ### 🧠 Design Choices
 
 <details>
-<summary><strong>Q1 · Mid</strong> · Why not just ask a generic LLM to recommend titles from a member's history?</summary>
+<summary><strong>Q5 · Mid</strong> · Why not just ask a generic LLM to recommend titles from a member's history?</summary>
 
 A generic LLM has language skill but the wrong objective. It fails in four ways: **popularity bias** (global hits drown out one member's taste), **hallucination** (it can name titles that are not in the catalog), **weak personalization**, and **business constraints** (a good ranking balances content types and long-term outcomes, not just the next click). GenRec reuses the LLM's representation power but replaces open-ended generation with a learned, catalog-constrained ranking decision.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Senior</strong> · How does GenRec guarantee it never recommends a title that is not in the catalog?</summary>
+<summary><strong>Q6 · Senior</strong> · How does GenRec guarantee it never recommends a title that is not in the catalog?</summary>
 
-It makes validity structural. The model produces a pooled hidden state, and a ranking head scores that state against a learned embedding for every catalog item, with a dot product or a small MLP. The head can only score known embeddings, so it cannot output an out-of-catalog string. A prompt instruction like "only pick real titles" would be advisory. This design makes it impossible by construction.
+It makes validity structural. The model produces a pooled hidden state, and a ranking head scores that state against a learned embedding for every catalog item, with a dot product or a small MLP. The head can only score known embeddings, so it cannot output an out-of-catalog string. A prompt instruction like "only pick real titles" would be advisory. This design makes it impossible by construction. The follow-up cost: item embeddings are learned in training, so a new title must get one before the head can score it. Netflix does not say how new-title embeddings are updated, but the frequent Phase 2 refresh exists partly to follow catalog changes.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · What is the label for this ranker, and why is a plain engagement signal not enough?</summary>
+<summary><strong>Q7 · Senior</strong> · What is the label for this ranker, and why is a plain engagement signal not enough?</summary>
 
-The target is expected **long-term member utility**, using satisfaction and retention-oriented proxies, not immediate play probability. Engagement is not automatically a reward, because a long binge, an abandon, a return visit, and catalog exploration mean different things for lasting satisfaction. GenRec adds reward-weighted alignment, where scalar weights from reward models count long-term proxies more and rebalance across content types or launch stages. Netflix saw extra gains from RL-style methods such as GRPO but chose weighting because it was simpler and cheaper.
+The target is expected **long-term member utility**, using satisfaction and retention-oriented proxies, not immediate play probability. Engagement is not automatically a reward, because a long binge, an abandon, a return visit, and catalog exploration mean different things for lasting satisfaction. GenRec adds **reward-weighted alignment**: separate reward models give each training example a scalar weight that scales its ranking loss. The weights favor long-term proxies and rebalance across content types and launch stages (pre-launch, newly launched, evergreen). Netflix saw extra gains from RL-style methods such as GRPO but chose weighting because it was simpler and cheaper to train.
+
+</details>
+
+<details>
+<summary><strong>Q8 · Staff</strong> · Other LLM recommenders generate item IDs token by token with beam search. Why did Netflix use a ranking head instead?</summary>
+
+Generative retrieval turns each item into tokens (such as semantic IDs) and decodes them with **beam search**. That needs many decode steps per request, and the latency grows with how many candidates you want. GenRec's catalog-aware head scores the full catalog or a candidate set in one forward pass, so it suits high-volume ranking. It also cannot emit an invalid ID. The trade-off is that the output is a score per known item, so the model cannot propose something outside the embedding table, and new items must be added through training.
 
 </details>
 
 ### 🧾 Context and Training
 
 <details>
-<summary><strong>Q4 · Mid</strong> · What does the verbalizer do, and why can you not paste raw logs into the prompt?</summary>
+<summary><strong>Q9 · Mid</strong> · What does the verbalizer do, and why can you not paste raw logs into the prompt?</summary>
 
-The **verbalizer** selects history, title metadata, task information, and request context, then serializes them as natural language. Verbalizing every event would make prompts too long and expensive. So the context window acts as a **feature budget**. Recent and high-signal events keep rich detail, weak events are dropped, repetitive ones are compressed, and important cold-start titles are elaborated.
+The **verbalizer** selects history, title metadata, task information, and request context, then serializes them as natural language. Verbalizing every event would make prompts too long and expensive, and very long contexts can dilute attention. So the context window acts as a **feature budget**:
+
+- Keep high-signal events, such as long plays and thumbs-up, with rich metadata.
+- Drop low-signal events, such as very short plays and noisy clicks.
+- Compress repetitive behavior, such as a binge session.
+- Elaborate important cold-start titles that have little history.
+
+Older history is dropped or summarized into a brief interest summary.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Netflix trains in two phases. Why not one model refreshed constantly?</summary>
+<summary><strong>Q10 · Senior</strong> · Netflix trains in two phases. Why not one model refreshed constantly?</summary>
 
 The phases isolate a stable dependency from a volatile one. **Phase 1** adapts an open-source model to Netflix corpora for broad knowledge of content, behavior, and language. It is expensive, so it refreshes rarely. **Phase 2** post-trains on recent ranking conversations and rewards, and refreshes more often to follow catalog changes and taste drift. Netflix reports that near the Phase 1 cutoff, Phase 2 added roughly 35% to 50% over Phase 1, growing to around 80% after two weeks as the foundation went stale. That growth is the case for the faster cadence.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · How would you choose how many tokens of member history an LLM ranker's prompt gets?</summary>
+<summary><strong>Q11 · Senior</strong> · How would you choose how many tokens of member history an LLM ranker's prompt gets?</summary>
 
-Treat it as an experiment, not a guess. Sweep **token budgets** offline and plot ranking quality (such as MRR) against serving cost, since prefill work grows with prompt length. Spend the budget on recent and high-signal events, compress repetition, and put stable text in shared prefixes so prefix caching can reuse work. Netflix found about one-third of the original tokens gave negligible offline degradation and a similar cost cut, but only on its own workloads, so it is not a rule to copy.
+Treat it as an experiment, not a guess. Sweep the number of retained events offline and plot ranking quality (such as MRR) against it. Quality rises to an **elbow point**, after which extra tokens add little. Then trim the wording of each event and measure again. Put stable text in shared prefixes so prefix caching can reuse work. Netflix cut prompts from about 5,000 tokens to about 1,700, roughly one-third, with negligible offline loss, and serving cost fell by about the same factor because GenRec is compute-bound. That ratio holds for Netflix's workloads, not as a rule to copy.
+
+</details>
+
+<details>
+<summary><strong>Q12 · Senior</strong> · GenRec never generates text at inference. Why does it still train with a language-modeling loss?</summary>
+
+The language-modeling loss (next-token prediction over the verbalized inputs and outputs) keeps the backbone good at reading rich text histories and item metadata, which the ranking task depends on. It also keeps the model responsive to **prompt-based steering** and leaves room for future text uses such as explanations. Training jointly optimizes a weighted sum of the ranking loss and the language loss, with the weights tuned offline. At inference, only the ranking head is used.
 
 </details>
 
 ### 🚀 Serving and Trade-offs
 
 <details>
-<summary><strong>Q7 · Mid</strong> · Why does GenRec serve with prefill-only inference instead of normal LLM generation?</summary>
+<summary><strong>Q13 · Staff</strong> · Serving cost is too high. Which levers would you pull, and how do they interact?</summary>
 
-The product needs ranked IDs, not prose. Conversational serving pays repeatedly for autoregressive decoding, where each token depends on earlier output. GenRec runs the prompt once on vLLM, extracts the pooled state, scores the catalog, and returns IDs. Decoding would add latency and GPU work without improving the output. Prefill-only turns the LLM into a contextual encoder feeding a conventional scoring stage.
-
-</details>
-
-<details>
-<summary><strong>Q8 · Staff</strong> · Serving cost is too high. Which levers would you pull, and how do they interact?</summary>
-
-Netflix names three: smaller or distilled models, context compaction (spend tokens on high-information history and use cache-friendly shared prefixes), and prefill-only execution. They interact. A larger model may raise offline MRR but cost more per prompt, and a longer prompt adds prefill work. Better context selection can let a smaller model or shorter prompt keep quality. So you run joint experiments over model, data, prompt, batching, and cache rather than tuning model quality alone.
+Netflix notes that inference cost is roughly proportional to **model size times context length**, and names three levers: smaller or distilled models, context compaction (spend tokens on high-information history and use cache-friendly shared prefixes), and prefill-only execution. They interact. A larger model may raise offline MRR but cost more per prompt, and a longer prompt adds prefill work. Better context selection can let a smaller model or shorter prompt keep quality. So you run joint experiments over model, data, prompt, batching, and cache rather than tuning model quality alone.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · The article gave no latency numbers or failure handling. What would you add to take GenRec to production?</summary>
+<summary><strong>Q14 · Staff</strong> · Bigger models and more training data both improved GenRec. How would you decide how far to scale?</summary>
+
+Plot both curves and pick a point on the **quality and cost frontier**. Netflix found MRR rose steadily as Phase 2 data grew from 1x to 20x its smallest set, for both a model of about 1B parameters and one of about 10B. Under a fixed training budget, larger backbones consistently scored higher. But Phase 2 retrains often and serves live traffic, so every step up costs again on every refresh and every request. Netflix chose a "sweet spot" that recovers most of the quality gain within the compute budget, using the scaling curves together with context-length tests.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Staff</strong> · The article gave no latency numbers or failure handling. What would you add to take GenRec to production?</summary>
 
 These are your design requirements, not things Netflix disclosed. The post leaves out production latency, throughput, prefix-cache hit rates, failure handling, and rollout topology. You would define latency and freshness SLOs, plan GPU capacity and batching, and add a fallback ranker for when verbalization or serving fails. You also need rules for catalog-embedding updates (new titles need embeddings), model-version compatibility, cache isolation, observability, and progressive rollout. Avoid quoting invented figures.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · How would you decide whether an LLM ranker is ready to replace a mature production ranker?</summary>
+<summary><strong>Q16 · Staff</strong> · How would you decide whether an LLM ranker is ready to replace a mature production ranker?</summary>
 
-Stage the evidence. Start offline: compare MRR against the incumbent, and check data efficiency, since Netflix's low-data GenRec used about 40 times fewer Phase-2 labels and still improved MRR by about 1.6%. Then run an online **A/B test on a slice** with both short-term and long-term metrics. Netflix ran four weeks on batch-compute surfaces covering around 10% of traffic. Batch surfaces skip the real-time latency question, so latency, cost, and fallback need their own gates before you expand to other surfaces.
+Stage the evidence. Start offline: compare MRR against the incumbent, and check data efficiency, since GenRec used about 40 times fewer Phase-2 labels and still improved MRR by about 1.6%. Then run an online **A/B test on a slice** with both short-term and long-term metrics. Netflix ran four weeks on batch-compute surfaces covering around 10% of traffic. Expect small online deltas: Netflix reports a +0.006% relative gain on its core online metric, which is meaningful only at its scale. Batch surfaces skip the real-time latency question, so latency, cost, and fallback need their own gates before you expand to other surfaces.
 
 </details>
+
+### 📖 Sources
+
+- Netflix (Ying Li et al.), [GenRec: An LLM-Backed Recommendation Ranker at Netflix](https://arxiv.org/html/2608.10257). The GenRec team's paper behind the TechBlog post: verbalization and context engineering, the two phases, the ranking and language objectives, reward weighting, the catalog-aware head, prefill-only serving and every reported result.
+- vLLM, [Automatic Prefix Caching](https://docs.vllm.ai/en/latest/features/automatic_prefix_caching/). How the KV cache of a shared prompt prefix is reused so a new request skips that computation.
+- Google for Developers, [Softmax DNN for recommendation](https://developers.google.com/machine-learning/recommendation/dnn/softmax). Query and item embeddings, dot-product scoring, the softmax over items and two-tower models.
+- Wikipedia, [Mean reciprocal rank](https://en.wikipedia.org/wiki/Mean_reciprocal_rank). The definition of reciprocal rank and MRR.
 
 ## 📚 Related Concepts
 
