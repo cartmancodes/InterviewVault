@@ -1177,137 +1177,214 @@ graph TB
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧱 APIs, Data Modeling and Indexing
+### 🧱 Fundamentals
 
 <details>
-<summary><strong>Q1 · Mid</strong> · How do you choose between REST, GraphQL and gRPC?</summary>
+<summary><strong>Q1 · Mid</strong> · What does a database index do, and what does it cost?</summary>
+
+An index is a separate, sorted structure that lets the database jump to matching rows instead of scanning the whole table. Without one, finding a user by email among 10 million rows means checking every row. A **B-tree**, the default in PostgreSQL, handles equality, ranges and sorted results. A **hash** index handles equality only. The cost is that every insert, update and delete must also update each index, plus the extra storage, so add indexes on the columns your frequent queries filter on (email for login, `user_id` on orders) and drop ones nothing uses.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What is the difference between sharding and replication?</summary>
+
+**Replication** keeps full copies of the same data on several nodes. It scales reads and survives a node failure, but every node still holds all the data and every write must reach every copy. **Sharding** splits the data so each node holds only a subset, for example users split by `user_id` across 4 databases. It scales storage and write throughput, but queries and transactions that span shards get hard. Real systems use both: each shard is itself replicated, as each Redis Cluster primary owns some slots and has its own replicas.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · Explain the CAP theorem. Why is it really a choice between C and A?</summary>
+
+The three properties are **Consistency** (every read sees the latest write, formally linearizability), **Availability** (every request to a working node gets a non-error response) and **Partition tolerance** (the system keeps working when the network between nodes drops or delays messages). Networks do fail, so partition tolerance is not optional. During a partition you choose: a **CP** system returns an error rather than risk stale data, and an **AP** system answers with possibly stale data. Note that the C in CAP is not the C in ACID.
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is the difference between strong and eventual consistency? Give an example.</summary>
+
+With **strong consistency**, a read always reflects every write that completed before it. With **eventual consistency**, a read may return older data for a while, but replicas converge if writes stop. For example, a user updates their profile and the next page load reads from a lagging replica, so the old name appears for a moment. DynamoDB makes this a per-read choice: reads are eventually consistent by default, and `ConsistentRead=true` gives a strongly consistent read at twice the cost. Use strong reads where stale data causes real harm, such as stock counts.
+
+</details>
+
+<details>
+<summary><strong>Q5 · Mid</strong> · Why use consistent hashing for a cache cluster instead of <code>hash % N</code>?</summary>
+
+With `% N`, adding or removing one server changes the mapping of almost every key, about 90% when going from 10 servers to 11, so the cache effectively goes cold and the database takes the load. With a **hash ring** (0 to 2^32, keys go clockwise to the next server), only about 1/11 of keys, roughly 9%, move. **Virtual nodes** (many positions per server, for example 100) keep the load even. In an interview a one-line mention is usually enough unless the interviewer asks how it works.
+
+</details>
+
+### 🔌 APIs, Data Modeling and Indexing
+
+<details>
+<summary><strong>Q6 · Mid</strong> · How do you choose between REST, GraphQL and gRPC?</summary>
 
 **REST** is the default (it fits roughly 90% of interviews): well understood and works everywhere. Pick **GraphQL** when several client types, such as a mobile app and a web dashboard, need different fields and over-fetching or under-fetching is a pain. Pick **gRPC** for internal service-to-service calls where performance matters. It is binary over HTTP/2 and has limited browser support, so avoid it for public APIs. Do not spend long here. Sketch 4-5 endpoints in a couple of minutes and move on.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Normalized or denormalized schema: which do you start with?</summary>
+<summary><strong>Q7 · Mid</strong> · Normalized or denormalized schema: which do you start with?</summary>
 
 Start **normalized** in a relational model: no duplication, one source of truth and easy updates, at the price of joins and slower reads. Then denormalize specific hot paths only if you find a read-performance problem. Denormalizing gives fast reads with no joins, but data is duplicated, updates get complex and copies can become inconsistent. Do not propose denormalization up front without a clear reason.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Senior</strong> · In DynamoDB you need "posts by user" and also "posts by hashtag". How do you model it?</summary>
+<summary><strong>Q8 · Senior</strong> · In DynamoDB you need "posts by user" and also "posts by hashtag". How do you model it?</summary>
 
-You design NoSQL around known queries. For "posts by user", use partition key `userId` and sort key `timestamp`, which gives a fast single-partition lookup but slow hashtag queries. For hashtags, partition by `hashtag` with a timestamp sort key, and watch for a viral hashtag becoming a hot partition. With several access patterns, add a **Global Secondary Index** or keep multiple tables. The catch is that you must know your queries up front, since new access patterns are hard to add later, and each extra copy of the data needs updating on write.
-
-</details>
-
-<details>
-<summary><strong>Q4 · Mid</strong> · When do you add an index, and what does it cost?</summary>
-
-Add one on the columns your frequent queries filter on, for example the email column for login lookups or `user_id` on an orders table. A **B-tree** index (the common type) handles exact lookups, ranges and sorted results. A **hash** index handles exact matches only. Without an index, finding one user among 10 million rows means scanning them all. The costs are extra storage, **slower writes** because every index must be updated, and maintenance. So add indexes freely on read-heavy tables and carefully on write-heavy ones.
+You design NoSQL around known queries. For "posts by user", use partition key `userId` and sort key `timestamp`, which gives a fast single-partition lookup but slow hashtag queries. For hashtags, partition by `hashtag` with a timestamp sort key, and watch for a viral hashtag becoming a hot partition. With several access patterns, add a **Global Secondary Index** or keep multiple tables. Reads from a GSI are always eventually consistent, so a just-written post may not show under its hashtag for a moment. The catch is that you must know your queries up front, and each extra copy of the data costs writes.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Relational or NoSQL for an orders system versus a high-write activity feed? Defend the split.</summary>
+<summary><strong>Q9 · Senior</strong> · Relational or NoSQL for an orders system versus a high-write activity feed? Defend the split.</summary>
 
 **Relational** (PostgreSQL, MySQL) suits orders, accounts and financial data: structured relationships, joins and ACID transactions with strong consistency. **NoSQL** (DynamoDB, MongoDB) suits rapidly changing data, high write throughput and massive scale, with a flexible schema and horizontal scaling, but no complex joins and usually eventual consistency. A mixed answer is fine, and common for an e-commerce system. The trade-off for NoSQL is that you must design around your queries up front.
+
+</details>
+
+<details>
+<summary><strong>Q10 · Senior</strong> · There is a B-tree index on <code>email</code>, but <code>WHERE email LIKE '%@gmail.com'</code> still scans the table. Why?</summary>
+
+A B-tree is sorted from the first character, so it can only narrow a pattern **anchored at the start**, such as `LIKE 'alice%'`. A leading wildcard could match anywhere in the sort order, so the planner falls back to a scan. Fixes: store the domain in its own indexed column, index the reversed string and search for a reversed prefix, or use a text-search index built for substring matching. In PostgreSQL, even prefix `LIKE` needs a special operator class when the database does not use the C locale.
+
+</details>
+
+<details>
+<summary><strong>Q11 · Senior</strong> · Offset or cursor pagination for an infinite-scroll feed?</summary>
+
+Use a **cursor**. Offset pagination (`LIMIT 20 OFFSET 10000`) makes the database walk past every skipped row, so deep pages get slower, and when new items are inserted the pages shift and users see duplicates or miss items. A cursor encodes the last item seen (for example its timestamp and ID), and the next query asks for items after it, which an index serves directly. The trade-off is that cursors cannot jump to page 50. Offset is fine for small admin tables where page numbers matter.
 
 </details>
 
 ### ⚡ Caching and Sharding
 
 <details>
-<summary><strong>Q6 · Senior</strong> · Walk me through cache-aside and say what the speedup is.</summary>
+<summary><strong>Q12 · Senior</strong> · Walk me through cache-aside and say what the speedup is.</summary>
 
 Read: check Redis, on a hit return it, on a miss query the database, store the result with a TTL, then return it. Write: update the database, then delete the cache key. A Redis hit is about 0.5-1ms including the network. A simple indexed read is roughly 1-5ms, so the big latency win is on expensive queries (joins and aggregations of tens of milliseconds or more), and the other win is taking read load off the database. The risks are stale data between the write and the delete or expiry, and a stampede when a hot key expires. Mention the TTL as a backstop for staleness.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · What makes caching go wrong, and what should you not cache?</summary>
+<summary><strong>Q13 · Senior</strong> · What makes caching go wrong, and what should you not cache?</summary>
 
 Three challenges: **invalidation** (keeping data fresh, with immediate invalidation, short TTLs or write-through), **stampede and cache failure** (in-process fallback, circuit breakers, request coalescing) and **choosing what to cache** (profile first, cache hot paths). Do not cache everything. Cache data that is read often and rarely changes. If it changes on every request, a cache only adds latency and complexity. The trade-off is hit rate against memory cost.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Senior</strong> · When should you shard? What do candidates get wrong?</summary>
+<summary><strong>Q14 · Senior</strong> · When should you shard? What do candidates get wrong?</summary>
 
-Consider sharding when you hit a limit: storage beyond a few TB, writes sustained above roughly 10K TPS (the point to start checking, since one tuned node takes roughly 10-20K simple writes per second depending on hardware and query shape), or reads that replicas can no longer absorb. The biggest mistake is **sharding too early**. A well-tuned single database with read replicas goes much further than most candidates think, so first optimize queries, add indexes, add replicas and add caching. Sharding adds cost: cross-shard queries and transactions get hard and resharding is painful. Justify why one database will not work before you shard.
+Consider sharding when you hit a limit: storage beyond a few TB, writes sustained above roughly 10K TPS (the point to start checking, not a hard limit), or reads that replicas can no longer absorb. The biggest mistake is **sharding too early**. A well-tuned single database with read replicas goes much further than most candidates think, so first optimize queries, add indexes, add replicas and add caching. Sharding adds cost: cross-shard queries and transactions get hard and resharding is painful. Justify why one database will not work before you shard.
 
 </details>
 
 <details>
-<summary><strong>Q9 · Staff</strong> · How do you choose a shard key? Compare user_id, region, tenant_id and timestamp.</summary>
+<summary><strong>Q15 · Staff</strong> · How do you choose a shard key? Compare user_id, region, tenant_id and timestamp.</summary>
 
 Start from the most common query. **user_id**: fast user-scoped queries but slow global queries (Instagram style). **region**: low latency per region but cross-region queries are complex. **tenant_id**: ideal for B2B SaaS such as Slack but tenant sizes are uneven, so one huge tenant makes a hot shard. **timestamp**: good for time-based access but all current writes hit the newest shard, a hot spot. State the key and say which queries get fast and which get slow. That trade-off is what the interviewer is listening for.
 
 </details>
 
 <details>
-<summary><strong>Q10 · Staff</strong> · Name the problems sharding creates and how you would handle each.</summary>
+<summary><strong>Q16 · Staff</strong> · Name the problems sharding creates and how you would handle each.</summary>
 
-**Cross-shard transactions** are nearly impossible: draw shard boundaries so a transaction stays in one shard, and use sagas if you cannot. **Hot spots** from uneven distribution: choose the key carefully, monitor the distribution and watch for the celebrity problem. **Resharding** moves massive amounts of data: use consistent hashing, plan for growth and over-provision shards. **Cross-shard joins**: denormalize, join in the application and accept the limits. The recurring theme is that sharding trades query flexibility for scale.
-
-</details>
-
-<details>
-<summary><strong>Q11 · Staff</strong> · A multi-tenant SaaS needs sharding. Hash, range or directory-based?</summary>
-
-**Hash-based** gives an even distribution with no hot spots and fits most systems, but a range scan then touches every shard. **Range-based** (for example CompanyA on shard 1, CompanyB on shard 2) gives natural partitions and suits geographic or tenant splits, at the risk of hot spots. **Directory-based** uses a lookup table from key to shard, which is flexible (you can move a big tenant), but adds an extra dependency that every request must consult and that must stay available. For a SaaS with very uneven tenants, shard by `tenant_id` so each tenant's data stays together, and use a directory so a whale tenant can be moved to its own shard. Plain hashing is the default otherwise.
+**Cross-shard transactions** are nearly impossible: draw shard boundaries so a transaction stays in one shard, and use sagas if you cannot. **Hot spots** from uneven distribution: choose the key carefully, monitor the distribution and watch for the celebrity problem. **Resharding** moves massive amounts of data: use consistent hashing or a fixed number of logical partitions, plan for growth and over-provision shards. **Cross-shard joins**: denormalize, join in the application and accept the limits. The recurring theme is that sharding trades query flexibility for scale.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Senior</strong> · Why use consistent hashing for a cache cluster instead of <code>hash % N</code>?</summary>
+<summary><strong>Q17 · Staff</strong> · A multi-tenant SaaS needs sharding. Hash, range or directory-based?</summary>
 
-With `% N`, adding or removing one server changes the mapping of almost every key, about 90% when going from 10 servers, so the cache effectively goes cold and the database takes the load. With a **hash ring** (0 to 2^32, keys go clockwise to the next server), only about 10% of keys move. **Virtual nodes** (about 100 per server) keep the load even. In an interview a one-line mention is usually enough unless the interviewer asks how it works.
+**Hash-based** spreads keys evenly and fits most systems, but a range scan then touches every shard, and one very busy key still makes a hot shard. **Range-based** (for example CompanyA on shard 1, CompanyB on shard 2) gives natural partitions and suits geographic or tenant splits, at the risk of hot spots. **Directory-based** uses a lookup table from key to shard, which is flexible (you can move a big tenant), but adds an extra dependency that every request must consult and that must stay available. For a SaaS with very uneven tenants, shard by `tenant_id` so each tenant's data stays together, and use a directory so a whale tenant can be moved to its own shard. Plain hashing is the default otherwise.
 
 </details>
 
 ### 🌐 Distributed Systems and Numbers
 
 <details>
-<summary><strong>Q13 · Mid</strong> · Explain the CAP theorem. Why is it really a choice between C and A?</summary>
-
-The three properties are **Consistency** (all nodes see the same data), **Availability** (every request gets a response) and **Partition tolerance** (the system works when the network between nodes fails). Network partitions are unavoidable in a distributed system, so partition tolerance is not optional. During a partition you choose: a **CP** system returns an error rather than risk stale data, and an **AP** system answers with possibly stale data.
-
-</details>
-
-<details>
-<summary><strong>Q14 · Senior</strong> · For an e-commerce system, which parts would you make consistent and which available?</summary>
+<summary><strong>Q18 · Senior</strong> · For an e-commerce system, which parts would you make consistent and which available?</summary>
 
 Mix models per component. **Product catalog** and **reviews** can be eventually consistent (AP), since stale descriptions or a delayed review do no harm, so a store like DynamoDB or Cassandra fits. **Inventory** and **order processing** should be strongly consistent (CP, for example Postgres with ACID transactions) to prevent overselling and lost orders. The rule of thumb is to ask "what happens if the data is stale?". Money, bookings and stock mean CP. Feeds and analytics mean AP, where being down is worse than being slightly stale.
 
 </details>
 
 <details>
-<summary><strong>Q15 · Staff</strong> · MongoDB is often labeled CP, and Cassandra and DynamoDB AP. How far can you trust those labels?</summary>
+<summary><strong>Q19 · Staff</strong> · MongoDB is often labeled CP, and Cassandra and DynamoDB AP. How far can you trust those labels?</summary>
 
-Treat them as simplified starting points. CAP only describes behavior **during a partition**, and many databases are tunable. Cassandra lets you pick a consistency level per request, and DynamoDB offers strongly consistent reads as an option, so one system can lean either way depending on configuration. Some labels are generous: Redis with Sentinel replicates asynchronously, so a failover can lose acknowledged writes, which is not CP behavior. So in an interview, state the behavior you need ("reads of inventory must be strongly consistent") and then name how the chosen database provides it, rather than reciting a label.
+Treat them as simplified starting points. CAP only describes behavior **during a partition**, and many databases are tunable. Cassandra lets you pick a consistency level per request, and DynamoDB offers strongly consistent reads as an option, so one system can lean either way depending on configuration. Some setups fit neither label: a single-leader database with asynchronous followers is not CAP-available (a partitioned client cannot write) and not linearizable if you read from followers. Redis with Sentinel likewise can lose acknowledged writes on failover. So state the behavior you need ("reads of inventory must be strongly consistent") and then name how the chosen database provides it, rather than reciting a label.
 
 </details>
 
 <details>
-<summary><strong>Q16 · Mid</strong> · You expect 50,000 requests per second and one server handles about 5,000. How many servers?</summary>
+<summary><strong>Q20 · Staff</strong> · CAP only covers partitions. What trade-off do you make when the network is healthy?</summary>
+
+**Latency against consistency**, a framing often called PACELC. To keep replicas in two regions strongly consistent, every write must wait for a cross-region round trip, which costs 80-200ms. Asynchronous replication acknowledges the write locally and ships it later, so writes stay fast but remote replicas lag and a failover can lose recent writes. Multi-region systems often choose asynchronous replication for this latency reason, not only to survive partitions. Say which data needs the synchronous path, such as payments, and which can lag.
+
+</details>
+
+<details>
+<summary><strong>Q21 · Mid</strong> · You expect 50,000 requests per second and one server handles about 5,000. How many servers?</summary>
 
 50,000 ÷ 5,000 gives 10 servers at exactly full load. That leaves no room, so add headroom for spikes and failures: deploying 15 servers gives 50% headroom. Then monitor CPU, memory, latency and error rates. Do this math when a decision depends on it, such as an interviewer asking "how many servers do we need", not at the start.
 
 </details>
 
 <details>
-<summary><strong>Q17 · Staff</strong> · 100M users post 10 times a year at 1KB each. Do you shard?</summary>
+<summary><strong>Q22 · Staff</strong> · 100M users post 10 times a year at 1KB each. Do you shard?</summary>
 
 That is 1B posts a year, so about 1TB a year and about 5TB over 5 years. A single Postgres handles a few TB easily, so storage alone does not force sharding yet, though 5TB is near the edge. Shard if you expect to grow to 50TB or more, have high write throughput, or need geographic distribution. Otherwise first use replicas, indexes and caching. Answer with the numbers, then say what would change your mind.
 
 </details>
 
 <details>
-<summary><strong>Q18 · Senior</strong> · Using the latency numbers, why does a cache help, and why does geography matter?</summary>
+<summary><strong>Q23 · Senior</strong> · Using the latency numbers, why does a cache help, and why does geography matter?</summary>
 
 An in-process hit is about 0.01ms, and a Redis GET in the same zone is around 1ms including the network hop. A database read costs a few milliseconds when it is indexed and in memory, and 20-50ms when it has to go to disk. So a remote cache saves several to tens of times per read, and an in-process cache far more. A cross-region network call costs 80-200ms, and the speed of light cannot be optimized away. So serve data from the user's region (replicas, CDN, regional cache) rather than just adding a faster cache in the wrong place.
 
 </details>
+
+### 🪤 Spot the Mistake
+
+Each claim below is common in system design explainers, and each is wrong, outdated or simplified too far. Decide what is off before you open the answer.
+
+<details>
+<summary><strong>M1</strong> · "Redis Cluster and Kafka both use consistent hashing."</summary>
+
+Neither uses a hash ring. Redis Cluster maps each key to one of 16,384 fixed slots with `CRC16(key) mod 16384`, and moves whole slots between nodes. Kafka's default partitioner takes `murmur2(key)` modulo the partition count, which is plain modulo hashing, so adding partitions remaps keys. Memcached clients, Cassandra and Dynamo are the classic ring users.
+
+</details>
+
+<details>
+<summary><strong>M2</strong> · "CAP means you pick any two of consistency, availability and partition tolerance."</summary>
+
+Partition tolerance is not a choice, because networks do drop and delay messages. The real choice is what to give up **while a partition lasts**: consistency or availability. The terms are also narrow. C means linearizability, not ACID consistency, and many real systems, such as single-leader databases with asynchronous followers, are neither CP nor AP.
+
+</details>
+
+<details>
+<summary><strong>M3</strong> · "Hash-based sharding avoids hot spots."</summary>
+
+Hashing spreads **keys** evenly, not **traffic**. A celebrity's account or a viral hashtag is one key, so it lands on one shard however good the hash is. You still need key design (for example a suffix to split a hot key's writes), caching or replication for hot reads. Plain `hash % N` also makes resharding move most of the data.
+
+</details>
+
+<details>
+<summary><strong>M4</strong> · "Adding a cache makes reads 20-50x faster."</summary>
+
+That holds only against slow queries. An indexed read that hits the database's buffer pool can take about 1ms, close to a Redis GET at about 0.3-2ms once you count the network. The large gains come from expensive queries, cold reads from disk (20-50ms), and taking load off the database. So justify a cache by what it replaces, not by a fixed multiplier.
+
+</details>
+
+### 📖 Sources
+
+- PostgreSQL, [Indexes: Introduction](https://www.postgresql.org/docs/current/indexes-intro.html) and [Index Types](https://www.postgresql.org/docs/current/indexes-types.html). Cover why indexes avoid full scans, their write overhead, B-tree vs hash, and anchored `LIKE` patterns.
+- Martin Kleppmann, [Please stop calling databases CP or AP](https://martin.kleppmann.com/2015/05/11/please-stop-calling-databases-cp-or-ap.html). Covers the narrow CAP definitions, linearizability, single-leader systems that are neither CP nor AP, and latency as the real reason for asynchronous replication.
+- AWS, [DynamoDB read consistency](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html) and [partition key design](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html). Cover eventual vs strong reads, GSI consistency and designing for even traffic across keys.
+- Redis, [Redis Cluster specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/). Covers the 16,384 hash slots and per-primary replicas.
+- Apache Kafka, [BuiltInPartitioner source](https://raw.githubusercontent.com/apache/kafka/trunk/clients/src/main/java/org/apache/kafka/clients/producer/internals/BuiltInPartitioner.java). Shows the default keyed partitioner, `murmur2(key) % numPartitions`.
 
 ---
 
