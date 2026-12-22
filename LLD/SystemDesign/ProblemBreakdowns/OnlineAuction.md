@@ -561,24 +561,59 @@ Answer the question below to find your gaps.
 
 > Test yourself before an interview. Each question opens to show its answer. The level tag shows who is usually expected to answer it.
 
-### 🧱 Requirements and Data Model
+### 🧱 Fundamentals
 
 <details>
-<summary><strong>Q1 · Mid</strong> · What are the three hard requirements of an online auction?</summary>
+<summary><strong>Q1 · Mid</strong> · What is optimistic concurrency control, and how is it different from pessimistic locking?</summary>
+
+Both stop two writers from overwriting each other. They differ in when they pay for it.
+
+- **Pessimistic locking** takes a lock before reading. `SELECT ... FOR UPDATE` on a row makes every other transaction that tries to lock or update that row wait until the first one commits.
+- **Optimistic concurrency control (OCC)** takes no lock while you work. It remembers a version it read, and the write succeeds only if that version is unchanged. Zero rows updated means someone else got there first, so re-read and retry.
+
+Example: two people edit the same wiki page. With OCC, the second save is rejected because the version moved. OCC is cheaper when conflicts are rare. When many writers hit one row, retries pile up, and a short lock can be cheaper.
+
+</details>
+
+<details>
+<summary><strong>Q2 · Mid</strong> · What does a durable log like Kafka give a bid that an in-memory queue does not?</summary>
+
+Kafka appends each message to a **partition** log on disk and copies it to replicas on other brokers. A bid that has reached the replicas survives a crash of the broker that received it or of the service that reads it. Each consumer tracks its position with an **offset** and reads at its own pace, so a slow or restarted Bid Service picks up where it left off instead of losing what arrived meanwhile. Order is kept only inside a partition, which is why bids are keyed by `auctionId`.
+
+</details>
+
+<details>
+<summary><strong>Q3 · Mid</strong> · What are Server-Sent Events, and what does the server actually send?</summary>
+
+**SSE** is an ordinary HTTP response that the server keeps open and writes to. The browser's `EventSource` opens it, the server answers with `Content-Type: text/event-stream`, and each event is a few text lines such as `data: {"maxBid": 120}` followed by a blank line. Traffic is one-way, server to client, which is all a price display needs. If the connection drops, the browser reconnects on its own after a `retry` delay. One caveat: over HTTP/1.1 a browser allows only 6 SSE connections per domain across all tabs, so serve SSE over HTTP/2, where the limit is negotiated (100 by default).
+
+</details>
+
+<details>
+<summary><strong>Q4 · Mid</strong> · What is pub/sub, and how is it different from a work queue?</summary>
+
+In **pub/sub**, a publisher sends a message to a channel and every current subscriber gets a copy. In a **work queue**, each message goes to exactly one consumer. Fan-out needs pub/sub: when Server A accepts a bid, every server holding SSE connections for that auction must hear about it. Redis Pub/Sub is **at-most-once**. A subscriber that is disconnected when a message is published never receives it. That is acceptable for a price display, which the next bid or a reload corrects, but not for the bid itself, which goes through Kafka.
+
+</details>
+
+### 📋 Requirements and Data Model
+
+<details>
+<summary><strong>Q5 · Mid</strong> · What are the three hard requirements of an online auction?</summary>
 
 **Strong consistency** for bids (everyone sees the same highest bid, no two users think they won), **durability** (never drop a bid), and **real-time** display of the current highest bid. The scale target is 10M concurrent auctions.
 
 </details>
 
 <details>
-<summary><strong>Q2 · Mid</strong> · Why keep a bids table instead of just a <code>maxBidPrice</code> field on the auction?</summary>
+<summary><strong>Q6 · Mid</strong> · Why keep a bids table instead of just a <code>maxBidPrice</code> field on the auction?</summary>
 
 Overwriting the max destroys history. You cannot audit the bidding, investigate a dispute when a user claims their bid was not recorded, or analyze behavior. The auction row can still hold the current max for fast checks, as long as every bid is also stored.
 
 </details>
 
 <details>
-<summary><strong>Q3 · Mid</strong> · Why is bidding a separate service from the auction service?</summary>
+<summary><strong>Q7 · Mid</strong> · Why is bidding a separate service from the auction service?</summary>
 
 Bids are about 100x more frequent than auction creation, so they need independent scaling. Bidding has its own validation, race-condition and real-time logic, and it is tuned for write throughput while the auction service is read-heavy.
 
@@ -587,35 +622,35 @@ Bids are about 100x more frequent than auction creation, so they need independen
 ### 🔒 Consistency
 
 <details>
-<summary><strong>Q4 · Senior</strong> · Show how two concurrent bids can both be accepted, and how you prevent it.</summary>
+<summary><strong>Q8 · Senior</strong> · Show how two concurrent bids can both be accepted, and how you prevent it.</summary>
 
 With a max of $10, User A bids $100 and User B bids $20. If B reads the stale $10 after A reads but before A's write is visible, both pass the check and both are accepted. Prevent it by making the check and the update atomic. The best option is to store the max bid on the `Auction` row and use a lock on that single row or **optimistic concurrency control**.
 
 </details>
 
 <details>
-<summary><strong>Q5 · Senior</strong> · Why is <code>SELECT ... FOR UPDATE</code> on the bids rows a poor solution?</summary>
+<summary><strong>Q9 · Senior</strong> · Why is <code>SELECT ... FOR UPDATE</code> on the bids rows a poor solution?</summary>
 
 It locks existing rows but does not block other transactions from inserting new bids for the same auction, so the race remains unless you add something like an advisory lock. It also locks more rows as bids accumulate, and serializes bid processing, causing latency and timeouts. Lock as few rows for as short a time as possible.
 
 </details>
 
 <details>
-<summary><strong>Q6 · Senior</strong> · What are the trade-offs of keeping the max bid in Redis?</summary>
+<summary><strong>Q10 · Senior</strong> · What are the trade-offs of keeping the max bid in Redis?</summary>
 
 A Lua script makes compare-and-set atomic (`MULTI/EXEC` alone cannot read then conditionally write). But you now have a consistency problem between Redis and the database, with no cross-system transaction. Options: treat Redis as the source of truth and write asynchronously, update the cache first and roll back on a DB failure, or write the DB first and invalidate the cache if the update fails. The cleaner fix is to keep the max bid on the `Auction` row so everything stays in one database.
 
 </details>
 
 <details>
-<summary><strong>Q7 · Senior</strong> · How does optimistic concurrency control work for bids, and why does it fit?</summary>
+<summary><strong>Q11 · Senior</strong> · How does optimistic concurrency control work for bids, and why does it fit?</summary>
 
 Read the auction's max bid, check the new bid is higher, then run `UPDATE auctions SET max_bid = :new WHERE id = :id AND max_bid = :original`. If it updates a row, insert the bid record in the same transaction so the max and the bid history cannot disagree after a crash. If it updates nothing, someone else bid first, so retry from the start. It fits because most bids do not collide on the same auction, and it avoids locks at the cost of occasional retries, which rise in the final seconds of a hot auction.
 
 </details>
 
 <details>
-<summary><strong>Q8 · Staff</strong> · Do you really need strong consistency for bids, given the highest bid wins in the end anyway?</summary>
+<summary><strong>Q12 · Staff</strong> · Do you really need strong consistency for bids, given the highest bid wins in the end anyway?</summary>
 
 The argument has merit: accepting both bids and later telling User B they were outbid ends with the same winner. But it requires careful client rendering and delaying final notifications until eventual consistency settles, and it dodges the core problem. Most interviewers will still ask for strong consistency, so design for it and mention the alternative.
 
@@ -624,46 +659,60 @@ The argument has merit: accepting both bids and later telling User B they were o
 ### 📈 Durability, Real-Time and Scale
 
 <details>
-<summary><strong>Q9 · Senior</strong> · How do you guarantee no bid is lost?</summary>
+<summary><strong>Q13 · Senior</strong> · How do you guarantee no bid is lost?</summary>
 
-Put bids in a durable queue, Kafka, as early as possible. Once Kafka acknowledges with `acks=all` (replicated, not just on the leader), tell the user the bid was received, and tell them later whether it was accepted. The Bid Service consumes at its own pace, and if it fails the bid stays in Kafka to be retried. This also buffers spikes in the final minutes. The cost is a few milliseconds of latency (typically 2-10ms) and an asynchronous result.
-
-</details>
-
-<details>
-<summary><strong>Q10 · Senior</strong> · Why partition the Kafka topic by <code>auctionId</code>?</summary>
-
-Kafka orders messages within a partition, so all bids for one auction are processed in the order received, which matters when two users bid the same amount (the first wins). Different auctions still process in parallel across partitions and consumers.
+Put bids in a durable queue, Kafka, as early as possible. Once Kafka acknowledges with `acks=all` and the topic has `min.insync.replicas=2`, the bid is on at least two brokers, so tell the user it was received and tell them later whether it was accepted. `acks=all` alone waits only for the replicas currently in sync, and that set can shrink to the leader. The Bid Service consumes at its own pace, and if it fails the bid stays in Kafka to be retried. This also buffers spikes in the final minutes. The cost is a few milliseconds of latency (typically 2-10ms) and an asynchronous result.
 
 </details>
 
 <details>
-<summary><strong>Q11 · Senior</strong> · Compare polling, long polling and SSE for showing the current bid.</summary>
+<summary><strong>Q14 · Senior</strong> · Why partition the Kafka topic by <code>auctionId</code>?</summary>
+
+Kafka orders messages within a partition, so all bids for one auction are processed in the order received, which matters when two users bid the same amount (the first wins). Different auctions still process in parallel across partitions and consumers. The order is the order the partition leader appended the bids, which can differ slightly from the order users pressed the button.
+
+</details>
+
+<details>
+<summary><strong>Q15 · Senior</strong> · The Bid Service writes a bid to the database, then crashes before committing its Kafka offset. What happens?</summary>
+
+On restart it resumes from the last committed offset, so it reads that bid again. Kafka consumers are **at-least-once** by default, so without protection the bid is stored twice and judged twice. Make processing idempotent: give every bid an ID at the API, store it under a unique constraint in the same transaction as the max-bid update, and treat a duplicate-key error as "already done". Kafka's own design doc suggests the same idea: store the consumer's position in the same place as its output, instead of a two-phase commit between them.
+
+</details>
+
+<details>
+<summary><strong>Q16 · Senior</strong> · Compare polling, long polling and SSE for showing the current bid.</summary>
 
 Regular polling is slow for hot auctions and wasteful because the max usually has not changed. Long polling holds a request open until the bid changes or a 30-60 second timeout, but it holds many connections, can cause a reconnect thundering herd, and has timeout gaps. **SSE** gives one server-push connection per viewer and fits because traffic is one-way. WebSockets work but are heavier than needed.
 
 </details>
 
 <details>
-<summary><strong>Q12 · Staff</strong> · SSE connections are spread over many servers. How does a bid on Server A reach a viewer on Server B?</summary>
+<summary><strong>Q17 · Staff</strong> · SSE connections are spread over many servers. How does a bid on Server A reach a viewer on Server B?</summary>
 
-Use **pub/sub** (Redis Pub/Sub, Kafka or custom). A server that accepts a bid publishes it, every instance subscribes, and each pushes it to its own connections watching that auction. With 100M users you could have 100M connections, far more than one server holds.
+Use **pub/sub** (Redis Pub/Sub, Kafka or custom). A server that accepts a bid publishes it, every instance subscribes, and each pushes it to its own connections watching that auction. With 100M users you could have 100M connections, far more than one server holds. Two follow-ups: use a channel per auction so each server subscribes only to auctions its viewers watch, and because Redis Pub/Sub drops messages for a disconnected subscriber, have a server re-read the current max for its auctions after it reconnects.
 
 </details>
 
 <details>
-<summary><strong>Q13 · Staff</strong> · Estimate the bid throughput and storage for 10M concurrent auctions.</summary>
+<summary><strong>Q18 · Staff</strong> · Estimate the bid throughput and storage for 10M concurrent auctions.</summary>
 
 With about 100 bids per auction over a week, `10M * 100 / 7 days` is about 140M bids per day, roughly 1,400 per second, so design for 10x that, about **15K bids per second** at peak. Storage: 520M auctions per year at 1KB plus 100 bids at 500 bytes each is about 25TB per year. Storage is manageable, but 15K writes per second, each a conditional update plus an insert, is past what one Postgres primary handles comfortably, so shard by auction ID. Since every read and write for an auction lands on one shard, there are no scatter-gather queries.
 
 </details>
 
 <details>
-<summary><strong>Q14 · Staff</strong> · How would you end an auction an hour after the last bid?</summary>
+<summary><strong>Q19 · Staff</strong> · How would you end an auction an hour after the last bid?</summary>
 
-The simple, imprecise way: update the auction's end time with each bid and run a cron job to find ended auctions. For precision, use a delayed task scheduler (a database-backed job queue, a Redis sorted set with timestamps, or a Step Functions wait). When the task fires, check whether that bid is still the latest, and if so end the auction.
+The simple, imprecise way: update the auction's end time with each bid and run a cron job to find ended auctions. For precision, use a delayed task scheduler (a database-backed job queue, a Redis sorted set with timestamps, or a Step Functions wait). When the task fires, check whether that bid is still the latest, and if so end the auction. The close itself must be a conditional update (`WHERE status = 'ACTIVE' AND end_time <= now()`), so a closer that fires late, twice, or just after a new bid extended the end time does nothing.
 
 </details>
+
+### 📖 Sources
+
+- PostgreSQL, [Transaction Isolation](https://www.postgresql.org/docs/current/transaction-iso.html) and [Explicit Locking](https://www.postgresql.org/docs/current/explicit-locking.html). What `SELECT ... FOR UPDATE` locks, and how a second `UPDATE` waits for a concurrent change and then re-checks its `WHERE` clause.
+- Apache Kafka, [Design](https://kafka.apache.org/44/design/design/). Partitions and offsets, `acks=all` and `min.insync.replicas`, at-least-once consumption, and storing the offset with the output.
+- Redis, [Scripting with Lua](https://redis.io/docs/latest/develop/programmability/eval-intro/) and [Pub/Sub](https://redis.io/docs/latest/develop/pubsub/). Atomic script execution, and Pub/Sub's at-most-once delivery.
+- MDN, [Using server-sent events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events). The `text/event-stream` format, automatic reconnection, and the 6-connection limit without HTTP/2.
 
 ## 📚 Related Concepts
 
