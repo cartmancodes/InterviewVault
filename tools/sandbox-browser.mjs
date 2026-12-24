@@ -1,0 +1,179 @@
+// Browser helpers shared by the sandbox tests and the built-site sandbox check:
+// a headless Chrome with software WebGL, pages that record their own errors,
+// waits on the loader's figure states, a check of the pixels a stage drew, and a
+// small static file server.
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import puppeteer from 'puppeteer';
+
+const WEBGL_ARGS = ['--no-sandbox', '--disable-dev-shm-usage', '--use-angle=swiftshader',
+  '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
+
+export function launchBrowser() {
+  const chrome = process.env.CHROME_PATH;
+  return puppeteer.launch({
+    executablePath: chrome && fs.existsSync(chrome) ? chrome : undefined,
+    args: WEBGL_ARGS,
+  });
+}
+
+export async function openPage(browser, url, { width = 1200, height = 900, before } = {}) {
+  const page = await browser.newPage();
+  page.problems = [];
+  page.on('pageerror', error => page.problems.push(String(error?.message ?? error)));
+  page.on('console', message => { if (message.type() === 'error') page.problems.push(message.text()); });
+  await page.setViewport({ width, height });
+  if (before) await before(page);
+  await page.goto(url, { waitUntil: 'load' });
+  return page;
+}
+
+export const showFigure = (page, index = 0) => page.$$eval('figure[data-sandbox]',
+  (figures, i) => figures[i].scrollIntoView({ block: 'center', behavior: 'instant' }), index);
+
+const figureState = (page, index) => page.$$eval('figure[data-sandbox]', (figures, i) => figures[i]?.dataset.sandboxState, index);
+
+// On timeout, say what the figure is doing instead, so a failed test names the state.
+async function waitFor(page, check, args, timeout, describe) {
+  try {
+    await page.waitForFunction(check, { timeout }, ...args);
+  } catch (error) {
+    if (error?.name !== 'TimeoutError') throw error;
+    throw new Error(`${describe} within ${timeout} ms (figure state: ${await figureState(page, args[0])})`);
+  }
+}
+
+export const waitState = (page, state, index = 0, timeout = 15000) => waitFor(page,
+  (i, s) => document.querySelectorAll('figure[data-sandbox]')[i]?.dataset.sandboxState === s,
+  [index, state], timeout, `figure ${index} did not reach "${state}"`);
+
+export const waitSettled = (page, index = 0, timeout = 4000) => waitFor(page,
+  i => document.querySelectorAll('figure[data-sandbox]')[i]?.querySelector('.sandbox-stage')?.dataset.settled === 'true',
+  [index], timeout, `figure ${index} did not settle`);
+
+// ---- what the stage really drew ----------------------------------------------
+
+// Decode an 8-bit, non-interlaced RGB or RGBA PNG (what Chrome's screenshots are)
+// into RGBA bytes, with node:zlib only.
+export function decodePng(buffer) {
+  if (buffer.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') throw new Error('not a PNG');
+  let width = 0, height = 0, channels = 0;
+  const parts = [];
+  for (let at = 8; at < buffer.length;) {
+    const length = buffer.readUInt32BE(at), type = buffer.toString('latin1', at + 4, at + 8);
+    const data = buffer.subarray(at + 8, at + 8 + length);
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0); height = data.readUInt32BE(4);
+      channels = { 2: 3, 6: 4 }[data[9]];
+      if (data[8] !== 8 || !channels || data[12] !== 0) throw new Error('unsupported PNG: only 8-bit, non-interlaced RGB or RGBA');
+    } else if (type === 'IDAT') parts.push(data);
+    else if (type === 'IEND') break;
+    at += 12 + length;
+  }
+  const raw = zlib.inflateSync(Buffer.concat(parts));
+  const stride = width * channels, rgba = Buffer.alloc(width * height * 4);
+  let previous = Buffer.alloc(stride), line = Buffer.alloc(stride);
+  for (let y = 0; y < height; y++) {
+    const start = y * (stride + 1), filter = raw[start];
+    for (let x = 0; x < stride; x++) {
+      const a = x >= channels ? line[x - channels] : 0, b = previous[x], c = x >= channels ? previous[x - channels] : 0;
+      const pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - 2 * c);
+      const predictor = [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][filter];
+      if (predictor === undefined) throw new Error(`bad PNG filter ${filter}`);
+      line[x] = (raw[start + 1 + x] + predictor) & 255;
+    }
+    for (let x = 0; x < width; x++) {
+      for (let k = 0; k < channels; k++) rgba[(y * width + x) * 4 + k] = line[x * channels + k];
+      if (channels === 3) rgba[(y * width + x) * 4 + 3] = 255;
+    }
+    [previous, line] = [line, previous];
+  }
+  return { width, height, rgba };
+}
+
+// Screenshot one figure's canvas as the reader sees it, with everything the stage
+// lays over it (the HTML labels) hidden, so that only what WebGL drew is counted.
+export async function stagePixels(page, index = 0) {
+  const figure = (await page.$$('figure[data-sandbox]'))[index];
+  const canvas = await figure.$('.sandbox-stage canvas');
+  if (!canvas) throw new Error(`figure ${index} has no stage canvas`);
+  const hide = on => figure.$$eval('.sandbox-stage > :not(canvas)', (layers, on) => layers.forEach(l => { l.style.opacity = on ? '0' : ''; }), on);
+  await hide(true);
+  try {
+    return decodePng(Buffer.from(await canvas.screenshot({ captureBeyondViewport: false })));
+  } finally { await hide(false); }
+}
+
+// How many pixels, away from the edges (where a focus ring may sit), are within
+// `tolerance` of each colour on every channel.
+export function countColours({ width, height, rgba }, colours, { tolerance = 6, margin = 6 } = {}) {
+  const wanted = colours.map(hex => hex.slice(1).match(/../g).map(c => parseInt(c, 16)));
+  const counts = wanted.map(() => 0);
+  for (let y = margin; y < height - margin; y++) {
+    for (let x = margin; x < width - margin; x++) {
+      const o = (y * width + x) * 4;
+      wanted.forEach(([r, g, b], i) => {
+        if (Math.abs(rgba[o] - r) <= tolerance && Math.abs(rgba[o + 1] - g) <= tolerance && Math.abs(rgba[o + 2] - b) <= tolerance) counts[i]++;
+      });
+    }
+  }
+  return counts;
+}
+
+// A colour drawn at `opacity` over `under`. WebGL blends the sRGB values the
+// shader writes, so this is what lands on the canvas.
+export const blend = (hex, under, opacity) => '#' + hex.slice(1).match(/../g)
+  .map((c, i) => Math.round(parseInt(c, 16) * opacity + parseInt(under.slice(1 + i * 2, 3 + i * 2), 16) * (1 - opacity))
+    .toString(16).padStart(2, '0')).join('');
+
+// A problem sentence unless the canvas has `least` pixels of the line colour and
+// `least` of at least one of `colours`; null when it is really drawn.
+export function notDrawn(pixels, { line, colours, least = 200 }) {
+  const [lines, ...each] = countColours(pixels, [line, ...colours]);
+  const best = Math.max(0, ...each);
+  return lines >= least && best >= least ? null
+    : `the stage is not drawn: ${lines} pixels of ${line} and ${best} of the most-drawn database colour, need ${least} of each`;
+}
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png',
+  '.jpg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml',
+};
+
+// Serve on a free local port. route(pathname) returns { body, type } or a file path, or null for 404.
+export function listen(route, port = 0) {
+  const server = http.createServer((request, response) => {
+    let pathname;
+    try { pathname = decodeURIComponent(new URL(request.url, 'http://local').pathname); } catch { pathname = null; }
+    const found = pathname && route(pathname);
+    const file = typeof found === 'string' && fs.existsSync(found) && fs.statSync(found).isFile() ? found : null;
+    if (!found || (typeof found === 'string' && !file)) {
+      response.writeHead(404, { 'content-type': 'text/plain' });
+      response.end('not found');
+      return;
+    }
+    const body = file ? fs.readFileSync(file) : found.body;
+    const type = file ? MIME[path.extname(file)] || 'application/octet-stream' : found.type;
+    response.writeHead(200, { 'content-type': type, 'cache-control': 'no-store' });
+    response.end(body);
+  });
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => resolve({
+      url: `http://127.0.0.1:${server.address().port}/`,
+      close: () => new Promise(done => { server.closeAllConnections(); server.close(() => done()); }),
+    }));
+  });
+}
+
+// Inside dir only: a path that climbs out of it is a 404.
+export function fileIn(dir, pathname) {
+  const root = path.resolve(dir);
+  const file = path.resolve(root, '.' + path.posix.normalize(pathname));
+  return file === root || file.startsWith(root + path.sep) ? file : null;
+}
+
+export const serveDir = dir => listen(pathname => fileIn(dir, pathname.endsWith('/') ? pathname + 'index.html' : pathname));

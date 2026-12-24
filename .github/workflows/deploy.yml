@@ -64,6 +64,11 @@ jobs:
       - name: Check portfolio motion is pausable
         run: node tools/check-motion.mjs
 
+      # Unit tests for the sandbox scene models and the build helpers. No
+      # browser needed, so they run before the build.
+      - name: Test sandbox models and build helpers
+        run: node --test tools/sandbox.test.mjs
+
       - name: Render diagrams
         working-directory: tools
         run: node render-diagrams.mjs
@@ -74,6 +79,15 @@ jobs:
 
       - name: Check links, assets and anchors
         run: node tools/check-site.mjs
+
+      # Both run in Puppeteer's Chrome before the artifact is uploaded. The
+      # browser test serves tools/template through its own harness; the
+      # sandbox check drives the built site, so it must follow the build.
+      - name: Test the sandbox loader in a browser
+        run: node --test tools/sandbox-browser.test.mjs
+
+      - name: Check sandboxes on built pages
+        run: node tools/check-sandbox.mjs
 
       - name: Upload site
         uses: actions/upload-artifact@v4

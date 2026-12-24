@@ -1,0 +1,434 @@
+import test, { before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { startHarness, ALT } from './sandbox-dev.mjs';
+import { launchBrowser, openPage, showFigure, waitState, waitSettled } from './sandbox-browser.mjs';
+
+let browser;
+before(async () => { browser = await launchBrowser(); });
+after(async () => { await browser.close(); });
+
+const probe = (preset = {}) => ({ scene: 'probe', preset });
+async function harness(figures, run, options) {
+  const server = await startHarness({ figures, fixtures: true });
+  const page = await openPage(browser, server.url, options);
+  try { await run(page); if (options?.problems !== false) assert.deepEqual(page.problems, []); }
+  finally { await page.close(); await server.close(); }
+}
+const state = (page, i = 0) => page.$$eval('figure[data-sandbox]', (f, i) => f[i].dataset.sandboxState, i);
+const visible = (page, selector) => page.$eval(selector, el => !el.hidden && el.getClientRects().length > 0);
+const countFrames = page => page.evaluateOnNewDocument(() => {
+  window.__frames = 0;
+  const raf = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = fn => raf(t => { window.__frames++; fn(t); });
+});
+
+test('nothing loads until the figure is near, then the sandbox takes the diagram\'s place', () =>
+  harness([probe()], async page => {
+    const requested = [];
+    page.on('request', r => requested.push(r.url()));
+    await new Promise(r => setTimeout(r, 400));
+    assert.ok(!requested.some(u => u.includes('/assets/vendor/')));
+    assert.ok(await visible(page, '.figure-viewport'));
+    await showFigure(page);
+    await waitState(page, 'ready');
+    assert.ok(!(await visible(page, '.figure-viewport')));
+    assert.ok(await visible(page, '.sandbox-host canvas'));
+    assert.ok(!(await visible(page, '.figure-expand')));
+    assert.equal(await page.$eval('.sandbox-toggle', b => b.textContent), 'Show the diagram');
+    assert.equal(await page.$eval('.sandbox-stage canvas', c => c.getAttribute('aria-hidden')), 'true');
+  }));
+
+test('the toggle swaps diagram and sandbox, and full size is only offered for the diagram', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'ready');
+    await page.click('.sandbox-toggle');
+    assert.ok(await visible(page, '.figure-viewport'));
+    assert.ok(await visible(page, '.figure-expand'));
+    // The label says what a press does, so the button carries no pressed state as well.
+    assert.equal(await page.$eval('.sandbox-toggle', b => `${b.textContent}|${b.getAttribute('aria-pressed')}`), 'Show the sandbox|null');
+    await page.click('.figure-expand');
+    assert.ok(!(await visible(page, '.figure-dialog .sandbox-toggle')));
+    await page.click('.figure-dialog [data-close]');
+    await page.click('.sandbox-toggle');
+    assert.ok(await visible(page, '.sandbox-host canvas'));
+  }));
+
+test('the heading and caption are the diagram\'s own unless the sandbox is showing', () =>
+  harness([probe()], async page => {
+    const sandbox = ['Sandbox 1: probe', 'The probe scene, mounted by the dev harness.'];
+    assert.deepEqual(await words(page), DIAGRAM_WORDS);
+    assert.equal(await page.$eval('.figure-kind', el => el.textContent), 'Interactive sandbox');
+    await showFigure(page); await waitState(page, 'ready');
+    assert.deepEqual(await words(page), sandbox);
+    await page.click('.sandbox-toggle');
+    assert.deepEqual(await words(page), DIAGRAM_WORDS);
+    await page.click('.sandbox-toggle');
+    assert.deepEqual(await words(page), sandbox);
+  }));
+
+// Hold three.js back until the test lets it through.
+const holdThree = page => {
+  page.held = [];
+  page.release = () => page.held.splice(0).forEach(r => r.continue());
+  return page.setRequestInterception(true).then(() => page.on('request', r => {
+    if (r.url().includes('/assets/vendor/')) page.held.push(r); else r.continue();
+  }));
+};
+
+test('opening full size during a slow load keeps the diagram in the dialog, and the sandbox can be shown after', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'loading');
+    await page.click('.figure-expand');
+    assert.ok(await page.$eval('figure[data-sandbox]', f => !!f.closest('dialog[open]')));
+    page.release();
+    await waitState(page, 'ready');
+    assert.ok(await page.$eval('figure[data-sandbox]', f => !!f.closest('dialog[open]')));
+    assert.ok(await visible(page, '.figure-dialog .figure-viewport'));
+    assert.ok(!(await visible(page, '.figure-dialog .sandbox-host')));
+    assert.deepEqual(await words(page), DIAGRAM_WORDS);
+    await page.click('.figure-dialog [data-close]');
+    await page.waitForFunction(() => !document.querySelector('figure[data-sandbox]').closest('dialog'));
+    assert.equal(await page.$eval('.sandbox-toggle', b => b.textContent), 'Show the sandbox');
+    await page.click('.sandbox-toggle');
+    assert.ok(await visible(page, '.sandbox-host canvas'));
+    assert.ok(!(await visible(page, '.figure-viewport')));
+    assert.deepEqual(await words(page), ['Sandbox 1: probe', 'The probe scene, mounted by the dev harness.']);
+  }, { before: holdThree }));
+
+test('without WebGL the figure stays exactly as built', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'static');
+    assert.equal(await page.$('.sandbox-host, .sandbox-note, .sandbox-toggle'), null);
+    assert.ok(await visible(page, '.figure-viewport'));
+    assert.deepEqual(await words(page), DIAGRAM_WORDS);
+  }, { before: page => page.evaluateOnNewDocument(() => { HTMLCanvasElement.prototype.getContext = () => null; }) }));
+
+test('with Save-Data the reader chooses to load', () =>
+  harness([probe()], async page => {
+    const vendor = []; page.on('request', r => { if (r.url().includes('/assets/vendor/')) vendor.push(r.url()); });
+    await showFigure(page); await waitState(page, 'waiting');
+    await new Promise(r => setTimeout(r, 400));
+    assert.deepEqual(vendor, []);
+    await page.click('.sandbox-load');
+    await waitState(page, 'ready');
+    assert.equal(await page.$('.sandbox-load'), null);
+    assert.equal(await page.evaluate(() => document.activeElement?.className), 'sandbox-toggle');
+  }, { before: page => page.evaluateOnNewDocument(() => Object.defineProperty(navigator, 'connection', { value: { saveData: true } })) }));
+
+const FAILED = 'The 3D sandbox could not load. The diagram above still shows the idea.';
+const words = (page, i = 0) => page.$$eval('figure[data-sandbox]', (f, i) =>
+  [f[i].querySelector('.figure-heading strong').textContent, f[i].querySelector('figcaption').textContent], i);
+const DIAGRAM_WORDS = ['Harness figure 1: probe', ALT];
+const assertFailed = async page => {
+  await waitState(page, 'failed');
+  assert.ok(await visible(page, '.figure-viewport'));
+  assert.ok(await visible(page, '.figure-expand'));
+  assert.equal(await page.$('.sandbox-host, .sandbox-toggle'), null);
+  assert.deepEqual(await page.$$eval('p.sandbox-note', ps => ps.map(p => p.textContent)), [FAILED]);
+  const [heading, caption] = await words(page);
+  assert.match(heading, /^Harness figure 1: /);
+  assert.equal(caption, ALT);
+};
+
+test('a scene that cannot be fetched leaves the diagram and says so', async () => {
+  const server = await startHarness({ figures: [{ scene: 'missing', preset: {} }], fixtures: true });
+  const page = await openPage(browser, server.url);
+  try { await showFigure(page); await assertFailed(page); } finally { await page.close(); await server.close(); }
+});
+
+test('a scene that throws while mounting leaves the diagram and says so, and warns why', async () => {
+  const server = await startHarness({ figures: [probe({ throw: true })], fixtures: true });
+  const warnings = [];
+  const page = await openPage(browser, server.url, { before: page => page.on('console', m => { if (m.type() === 'warn') warnings.push(m.text()); }) });
+  try {
+    await showFigure(page); await assertFailed(page);
+    assert.ok(warnings.some(w => w.includes('harness-0') && w.includes('probe: told to throw')), warnings.join('\n'));
+  } finally { await page.close(); await server.close(); }
+});
+
+test('a lost WebGL context falls back to the diagram', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'ready');
+    await page.$eval('.sandbox-stage canvas', c => c.getContext('webgl2').getExtension('WEBGL_lose_context').loseContext());
+    await assertFailed(page);
+    assert.equal(await page.evaluate(() => window.__probe.disposed), 1);
+  }, { problems: false }));
+
+test('mounting above the viewport does not move what the reader is reading', () =>
+  harness([probe()], async page => {
+    const markerTop = () => page.$eval('#after', el => el.getBoundingClientRect().top);
+    await page.evaluate(() => window.scrollTo(0, document.querySelector('#after').offsetTop + 1200));
+    assert.equal(await state(page), undefined);
+    await page.evaluate(() => window.scrollTo(0, document.querySelector('#after').offsetTop + 150));
+    const before = await markerTop();
+    await waitState(page, 'ready');
+    await new Promise(r => setTimeout(r, 200));
+    assert.ok(Math.abs(await markerTop() - before) <= 2);
+  }));
+
+test('nothing moves on its own, and the loop stops when the figure leaves the screen', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'ready'); await waitSettled(page);
+    const idle = await page.evaluate(() => window.__frames);
+    await new Promise(r => setTimeout(r, 1000));
+    assert.equal(await page.evaluate(() => window.__frames), idle);
+    await page.click('[data-action="go"]');
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await new Promise(r => setTimeout(r, 300));
+    const away = await page.evaluate(() => window.__frames);
+    await new Promise(r => setTimeout(r, 600));
+    assert.equal(await page.evaluate(() => window.__frames), away);
+  }, { before: countFrames }));
+
+test('the view turns from the keyboard and Home puts it back', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'ready'); await waitSettled(page);
+    const where = () => page.$eval('.sandbox-labels > *', el => el.getBoundingClientRect().left);
+    const start = await where();
+    await page.focus('.sandbox-stage');
+    await page.keyboard.press('ArrowLeft'); await waitSettled(page);
+    assert.ok(Math.abs(await where() - start) > 3);
+    await page.keyboard.press('Home'); await waitSettled(page);
+    assert.ok(Math.abs(await where() - start) <= 1);
+    assert.ok(await page.$eval('.sandbox-stage', el => document.getElementById(el.getAttribute('aria-describedby')).textContent.includes('arrow keys')));
+  }));
+
+test('after many turns, Home takes the short way back', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'ready'); await waitSettled(page);
+    const where = () => page.$eval('.sandbox-labels > *', el => el.getBoundingClientRect().left);
+    const start = await where();
+    await page.focus('.sandbox-stage');
+    // 63 steps of 0.1 is one full turn and a hair more: the view is almost home.
+    for (let i = 0; i < 63; i++) await page.keyboard.press('ArrowLeft');
+    await waitSettled(page);
+    const off = Math.abs(await where() - start);
+    await page.evaluate(() => {
+      const label = document.querySelector('.sandbox-labels > *');
+      window.__lefts = [];
+      const sample = () => { window.__lefts.push(label.getBoundingClientRect().left); if (window.__lefts.length < 90) requestAnimationFrame(sample); };
+      requestAnimationFrame(sample);
+    });
+    await page.keyboard.press('Home'); await waitSettled(page);
+    await page.waitForFunction(() => window.__lefts.length >= 90);
+    const lefts = await page.evaluate(() => window.__lefts);
+    const worst = Math.max(...lefts.map(left => Math.abs(left - start)));
+    assert.ok(worst <= off + 2, `the label started ${off.toFixed(1)} px from home and strayed ${worst.toFixed(1)} px on the way`);
+  }));
+
+test('only a primary-button drag turns the view, and a lost capture ends it', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'ready'); await waitSettled(page);
+    await page.$eval('.sandbox-stage canvas', c => c.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    const box = await (await page.$('.sandbox-stage canvas')).boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down({ button: 'right' });
+    await waitSettled(page, 0, 1500);
+    await page.mouse.up({ button: 'right' });
+    await page.$eval('.sandbox-stage canvas', canvas => canvas.addEventListener('gotpointercapture', () => { window.__captured = true; }));
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 4, box.y + box.height / 2);   // capture takes effect at the next pointer event
+    await page.waitForFunction(() => window.__captured && document.querySelector('.sandbox-stage').dataset.settled === 'false', { timeout: 3000 });
+    await page.$eval('.sandbox-stage canvas', canvas => canvas.releasePointerCapture(1));
+    await page.mouse.move(box.x + box.width / 2 + 8, box.y + box.height / 2);
+    await waitSettled(page, 0, 1500);
+    await page.mouse.up();
+  }));
+
+test('reduced motion switched on while open makes the next change jump', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'ready'); await waitSettled(page);
+    await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+    await page.click('[data-action="go"]');
+    await waitSettled(page, 0, 150);
+    assert.equal(await page.$eval('.sandbox-status', el => el.textContent), 'moved 1');
+  }));
+
+test('switching the site theme restyles the controls and leaves the stage blue', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'ready');
+    const look = () => page.evaluate(() => [getComputedStyle(document.querySelector('.sandbox-controls')).backgroundColor,
+      getComputedStyle(document.querySelector('.sandbox-stage')).backgroundColor]);
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+    const light = await look();
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+    const dark = await look();
+    assert.notEqual(dark[0], light[0]);
+    assert.deepEqual([light[1], dark[1]], ['rgb(28, 76, 134)', 'rgb(28, 76, 134)']);
+  }));
+
+test('two sandboxes on one page both mount without sharing ids', () =>
+  harness([probe(), probe()], async page => {
+    await showFigure(page, 0); await waitState(page, 'ready', 0);
+    await showFigure(page, 1); await waitState(page, 'ready', 1);
+    const ids = await page.$$eval('[id]', els => els.map(el => el.id));
+    assert.equal(new Set(ids).size, ids.length);
+    assert.equal(await page.evaluate(() => window.__probe.mounts), 2);
+  }));
+
+test('on a 360 px phone the page does not scroll sideways and the stage is 4:3', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'ready');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    const box = await page.$eval('.sandbox-stage', el => { const r = el.getBoundingClientRect(); return r.width / r.height; });
+    assert.ok(Math.abs(box - 4 / 3) < 0.02);
+  }, { width: 360, height: 740 }));
+
+test('a frame callback that asks for frames still gets one frame per display frame, and none after dispose', () =>
+  harness([probe({ spin: true })], async page => {
+    await showFigure(page); await waitState(page, 'ready'); await waitSettled(page);
+    await page.evaluate(() => {
+      window.__display = 0;
+      const tick = () => { window.__display++; if (!window.__probe.spun) requestAnimationFrame(tick); };
+      requestAnimationFrame(tick);
+    });
+    await page.click('[data-action="spin"]');
+    await page.waitForFunction(() => window.__probe.spun === 1, { timeout: 5000 });
+    const { ticks, display } = await page.evaluate(() => ({ ticks: window.__probe.ticks, display: window.__display }));
+    assert.ok(ticks > 0 && ticks <= display + 1, `${ticks} frame callbacks in ${display} display frames`);
+    await page.click('[data-action="spin"]');
+    await new Promise(r => setTimeout(r, 100));
+    const before = await page.evaluate(() => { document.querySelector('[data-action="dispose"]').click(); return window.__frames; });
+    await new Promise(r => setTimeout(r, 300));
+    assert.equal(await page.evaluate(() => window.__frames), before);
+    assert.equal(await page.$('.sandbox-stage'), null);
+    assert.equal(await state(page), 'ready');
+    assert.equal(await page.$('p.sandbox-note'), null);
+    assert.deepEqual(await page.evaluate(() => window.__probe.canvases.map(c => c.getContext('webgl2').isContextLost())), [true]);
+  }, { before: countFrames }));
+
+const trackVisibility = page => page.evaluateOnNewDocument(() => {
+  const listeners = window.__visibility = new Set();
+  const add = document.addEventListener.bind(document), remove = document.removeEventListener.bind(document);
+  document.addEventListener = (type, fn, ...rest) => { if (type === 'visibilitychange') listeners.add(fn); return add(type, fn, ...rest); };
+  document.removeEventListener = (type, fn, ...rest) => { if (type === 'visibilitychange') listeners.delete(fn); return remove(type, fn, ...rest); };
+});
+
+test('a scene that throws after making its stage leaves nothing running', () =>
+  harness([probe({ throwAfterStage: true })], async page => {
+    const listening = () => page.evaluate(() => window.__visibility.size);
+    const baseline = await listening();
+    await showFigure(page); await assertFailed(page);
+    assert.equal(await page.$('canvas'), null);
+    assert.equal(await listening(), baseline);
+    assert.deepEqual(await page.evaluate(() => window.__probe.canvases.map(c => c.getContext('webgl2').isContextLost())), [true]);
+  }, { before: trackVisibility }));
+
+import { createRing, describe as say, tallyRows, VNODE_STOPS } from './template/sandbox/scenes/hash-ring.model.js';
+
+const ring = preset => [{ scene: 'hash-ring', preset }];
+async function ringPage(preset, run, options) {
+  const server = await startHarness({ figures: ring(preset) });
+  const page = await openPage(browser, server.url, options);
+  try { await showFigure(page); await waitState(page, 'ready'); await run(page); assert.deepEqual(page.problems, []); }
+  finally { await page.close(); await server.close(); }
+}
+const shown = page => page.evaluate(() => ({
+  strong: document.querySelector('.sandbox-status strong').textContent,
+  rest: [...document.querySelector('.sandbox-status').childNodes].filter(n => n.nodeName !== 'STRONG').map(n => n.textContent).join('').trim(),
+  tally: [...document.querySelectorAll('.sandbox-tally-row')].map(r => r.textContent.trim()),
+}));
+const expected = model => ({ ...say(model), tally: tallyRows(model).map(r => r.text) });
+const setStop = (page, stop) => page.$eval('[data-control="vnodes"]', (input, index) => {
+  input.value = String(index); input.dispatchEvent(new Event('input', { bubbles: true }));
+}, VNODE_STOPS.indexOf(stop));
+
+for (const preset of [{ servers: 3, virtualNodes: 3 }, { servers: 4, virtualNodes: 3 }]) {
+  test(`every control reports what the model computes (${preset.servers} databases)`, () => ringPage(preset, async page => {
+    const model = createRing(preset);
+    assert.deepEqual(await shown(page), expected(model));
+    const steps = [
+      [() => page.click('[data-remove="DB2"]'), () => model.removeServer('DB2')],
+      [() => page.click('[data-action="add"]'), () => model.addServer()],
+      [() => page.click('[data-action="keys"]'), () => model.addKeys()],
+      ...VNODE_STOPS.map(stop => [() => setStop(page, stop), () => model.setVirtualNodes(stop)]),
+      [() => page.click('[data-action="reset"]'), () => model.reset()],
+    ];
+    for (const [act, mirror] of steps) { await act(); mirror(); assert.deepEqual(await shown(page), expected(model)); }
+  }));
+}
+
+test('controls are disabled at the limits', () => ringPage({ servers: 3, virtualNodes: 3 }, async page => {
+  const disabled = selector => page.$$eval(selector, els => els.map(el => el.disabled));
+  for (let i = 0; i < 3; i++) await page.click('[data-action="add"]');
+  assert.deepEqual(await disabled('[data-action="add"]'), [true]);
+  for (let i = 0; i < 3; i++) await page.click('[data-action="keys"]');
+  assert.deepEqual(await disabled('[data-action="keys"]'), [true]);
+  for (let i = 0; i < 5; i++) await page.click('[data-remove]');
+  assert.deepEqual(await disabled('[data-remove]'), [true]);
+}));
+
+test('a change settles within two seconds, and at once under reduced motion', () => ringPage({ servers: 3, virtualNodes: 3 }, async page => {
+  await waitSettled(page);
+  await page.click('[data-remove="DB1"]');
+  await waitSettled(page, 0, 2500);
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  await page.click('[data-action="add"]');
+  await waitSettled(page, 0, 150);
+}));
+
+test('fast repeated input ends on the model\'s state and still settles', () => ringPage({ servers: 3, virtualNodes: 3 }, async page => {
+  const model = createRing({ servers: 3, virtualNodes: 3 });
+  await page.evaluate(count => {
+    const slider = document.querySelector('[data-control="vnodes"]');
+    for (let i = 0; i < count; i++) { slider.value = String(i); slider.dispatchEvent(new Event('input', { bubbles: true })); }
+    document.querySelector('[data-action="add"]').click();
+    document.querySelector('[data-remove="DB1"]').click();
+    document.querySelector('[data-action="keys"]').click();
+  }, VNODE_STOPS.length);
+  for (const stop of VNODE_STOPS) model.setVirtualNodes(stop);
+  model.addServer(); model.removeServer('DB1'); model.addKeys();
+  assert.deepEqual(await shown(page), expected(model));
+  await waitSettled(page, 0, 4000);
+}));
+
+test('the fullest ring still mounts, hides per-node labels and settles', () => ringPage({ servers: 3, virtualNodes: 3 }, async page => {
+  for (let i = 0; i < 3; i++) { await page.click('[data-action="add"]'); await page.click('[data-action="keys"]'); }
+  await setStop(page, 64);
+  await waitSettled(page, 0, 4000);
+  assert.ok(await page.$eval('.sandbox-stage', el => el.classList.contains('is-crowded')));
+}));
+
+test('the controls have names, and the status is announced', () => ringPage({ servers: 3, virtualNodes: 3 }, async page => {
+  assert.equal(await page.$eval('.sandbox-status', el => `${el.getAttribute('aria-live')}|${el.getAttribute('aria-atomic')}`), 'polite|true');
+  assert.equal(await page.$eval('[data-control="vnodes"]', el => `${el.labels[0].textContent.includes('Virtual nodes per database')}|${el.getAttribute('aria-valuetext')}`), 'true|3 virtual nodes per database');
+  assert.deepEqual(await page.$$eval('[data-remove]', els => els.map(el => el.textContent.trim())), ['Remove DB1', 'Remove DB2', 'Remove DB3']);
+  assert.match(await page.$eval('.sandbox-stage', el => el.getAttribute('aria-label')), /^Hash ring with 3 databases\./);
+  assert.match(await page.$eval('.sandbox-host .sandbox-note', el => el.textContent), /^Positions here come from a real hash/);
+}));
+
+test('the ring fits a 360 px phone, with the hint in full below the stage', () => ringPage({ servers: 4, virtualNodes: 3 }, async page => {
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  const { stage, hint, text, clipped, touch } = await page.$eval('.sandbox-stage', el => {
+    const hint = document.getElementById(el.getAttribute('aria-describedby'));
+    const rect = node => { const r = node.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: r.height }; };
+    return { stage: rect(el), hint: rect(hint), text: hint.textContent, clipped: hint.scrollHeight > hint.clientHeight + 1, touch: getComputedStyle(el).touchAction };
+  });
+  assert.ok(hint.top >= stage.bottom - 0.5, `the hint starts at ${hint.top}, above the stage's bottom edge at ${stage.bottom}`);
+  assert.ok(hint.height > 0 && !clipped);
+  assert.match(text, /arrow keys/);
+  assert.match(text, /double-click or double-tap/i);
+  assert.equal(touch, 'pan-y pinch-zoom');
+}, { width: 360, height: 740 }));
+
+test('ring labels use the blueprint label colour', () => ringPage({ servers: 3, virtualNodes: 3 }, async page => {
+  await waitSettled(page);
+  const colours = await page.$$eval('.ring-tick, .ring-node', els => [...new Set(els.map(el => `${el.className.split(' ').pop()} ${getComputedStyle(el).color}`))].sort());
+  assert.deepEqual(colours, ['ring-node rgb(234, 243, 255)', 'ring-tick rgb(234, 243, 255)']);
+}));
+
+import { stagePixels, notDrawn, blend } from './sandbox-browser.mjs';
+import { BLUEPRINT } from './template/sandbox/kit.js';
+import { BAND_OPACITY } from './template/sandbox/scenes/hash-ring.js';
+import { COLORS } from './template/sandbox/scenes/hash-ring.model.js';
+
+const RING_DRAWN = { line: BLUEPRINT.line, colours: COLORS.map(color => blend(color, BLUEPRINT.stage, BAND_OPACITY)) };
+
+test('the ring is really drawn on the stage, and again after the toggle', () => ringPage({ servers: 3, virtualNodes: 3 }, async page => {
+  await waitSettled(page);
+  assert.equal(notDrawn(await stagePixels(page), RING_DRAWN), null);
+  await page.click('.sandbox-toggle');
+  await page.click('.sandbox-toggle');
+  await waitSettled(page);
+  assert.equal(notDrawn(await stagePixels(page), RING_DRAWN), null);
+}));

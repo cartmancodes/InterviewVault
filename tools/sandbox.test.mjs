@@ -1,0 +1,377 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRing, ringFrom, hash32, positionOf, describe, tallyRows, percentages,
+  LIMITS, VNODE_STOPS, COLORS, KEY_SEED } from './template/sandbox/scenes/hash-ring.model.js';
+import { chooseSeed } from './calibrate-hash-ring.mjs';
+
+const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
+const two = () => ringFrom({
+  servers: [{ id: 'DB1', positions: [10, 60] }, { id: 'DB2', positions: [30, 80] }],
+  keys: [[5, 1], [20, 3], [50, 5], [70, 2], [90, 4]].map(([pos, hash], i) => ({ id: `k${i}`, pos, hash })),
+});
+
+test('a key belongs to the first virtual node at or after it, wrapping past the end', () => {
+  const ring = two();
+  assert.equal(ring.ownerOf(10).pos, 10);
+  assert.equal(ring.ownerOf(10.01).pos, 30);
+  assert.equal(ring.ownerOf(90).pos, 10);
+  assert.deepEqual([...ring.counts()], [['DB1', 3], ['DB2', 2]]);
+  assert.deepEqual([...ring.assignment()].map(([id, a]) => [id, a.vnode.pos, a.slot]),
+    [['k0', 10, 0], ['k1', 30, 0], ['k2', 60, 0], ['k3', 80, 0], ['k4', 10, 1]]);
+});
+
+test('shares come from arc lengths and sum to 1', () => {
+  const ring = two();
+  near(ring.shares().get('DB1'), 0.6);
+  near(ring.shares().get('DB2'), 0.4);
+  near(ring.spread(), 20);
+  near([...createRing().shares().values()].reduce((a, b) => a + b, 0), 1);
+});
+
+test('removing a database moves only its keys, and modulo hashing is counted on the same keys', () => {
+  const ring = two();
+  const report = ring.removeServer('DB2');
+  assert.deepEqual({ ...report, transfers: [...report.transfers] },
+    { kind: 'remove', serverId: 'DB2', total: 5, moved: 2, movedModulo: 3, transfers: [['DB1', 2]] });
+  assert.equal(ring.last, report);
+  for (const id of ['DB1', 'DB2', 'DB3']) {
+    const hashed = createRing();
+    const held = hashed.counts().get(id);
+    assert.equal(hashed.removeServer(id).moved, held);
+  }
+});
+
+test('adding a database only pulls keys onto the new database', () => {
+  const ring = createRing();
+  const before = new Map([...ring.assignment()].map(([id, a]) => [id, a.vnode.serverId]));
+  const report = ring.addServer();
+  assert.equal(report.serverId, 'DB4');
+  const changed = [...ring.assignment()].filter(([id, a]) => a.vnode.serverId !== before.get(id));
+  assert.ok(changed.every(([, a]) => a.vnode.serverId === 'DB4'));
+  assert.equal(report.moved, changed.length);
+  assert.equal([...report.transfers.values()].reduce((a, b) => a + b, 0), report.moved);
+  assert.equal(ring.servers.at(-1).color, COLORS[3]);
+});
+
+test('the lowest free database name is reused', () => {
+  const ring = createRing();
+  ring.removeServer('DB2');
+  assert.equal(ring.addServer().serverId, 'DB2');
+});
+
+test('limits hold and are reported as null, not thrown', () => {
+  const ring = createRing();
+  while (ring.servers.length < LIMITS.maxServers) assert.ok(ring.addServer());
+  assert.equal(ring.addServer(), null);
+  while (ring.keys.length < LIMITS.maxKeys) assert.equal(ring.addKeys().added, LIMITS.keyBatch);
+  assert.equal(ring.addKeys(), null);
+  while (ring.servers.length > LIMITS.minServers) assert.ok(ring.removeServer(ring.servers[0].id));
+  assert.equal(ring.removeServer(ring.servers[0].id), null);
+  assert.equal(ring.removeServer('DB9'), null);
+  assert.throws(() => ring.setVirtualNodes(5), RangeError);
+});
+
+test('positions are hashed, named DBn-vnK, deterministic and inside the ring', () => {
+  const a = createRing(), b = createRing();
+  assert.deepEqual(a.servers, b.servers);
+  assert.deepEqual(a.keys, b.keys);
+  assert.equal(a.servers[0].positions[0], positionOf('DB1-vn1'));
+  assert.equal(a.keys[0].hash, hash32(`${KEY_SEED}0`));
+  for (const stop of VNODE_STOPS) {
+    const report = a.setVirtualNodes(stop);
+    assert.equal(report.virtualNodes, stop);
+    assert.ok(a.servers.every(s => s.positions.length === stop));
+    assert.ok(a.vnodes().every(v => v.pos >= 0 && v.pos < 100 && Math.abs(v.pos * 100 - Math.round(v.pos * 100)) < 1e-6));
+  }
+});
+
+test('changing virtual nodes reports the spread before and after', () => {
+  const ring = createRing();
+  const previous = ring.spread();
+  const report = ring.setVirtualNodes(8);
+  near(report.previousSpread, previous);
+  near(report.spread, ring.spread());
+});
+
+test('every change raises the version, and reset restores the start', () => {
+  const ring = createRing({ servers: 4 });
+  const fresh = JSON.stringify([ring.servers, ring.keys, ring.virtualNodes]);
+  let version = ring.version;
+  for (const change of [() => ring.addServer(), () => ring.removeServer('DB1'), () => ring.addKeys(),
+    () => ring.setVirtualNodes(16), () => ring.reset()]) {
+    change();
+    assert.ok(ring.version > version);
+    version = ring.version;
+  }
+  assert.equal(JSON.stringify([ring.servers, ring.keys, ring.virtualNodes]), fresh);
+  assert.equal(ring.last.kind, 'reset');
+});
+
+test('sentences are built from the report', () => {
+  const ring = two();
+  assert.deepEqual(describe(ring), { strong: '5 keys on 2 databases.', rest: 'Remove a database and watch which stacks move.' });
+  assert.deepEqual(tallyRows(ring).map(r => [r.text, r.color]),
+    [['DB1 owns 60% of the ring, holds 3', COLORS[0]], ['DB2 owns 40% of the ring, holds 2', COLORS[1]]]);
+  near(tallyRows(ring)[1].fraction, 2 / 3);
+  ring.removeServer('DB2');
+  assert.deepEqual(describe(ring), { strong: 'Removing DB2 moved 2 of 5 keys.',
+    rest: "With hash mod N, the same change would have moved 3 of 5. DB2's keys went to DB1 (2)." });
+  assert.equal(describe(ringFrom({ servers: [{ id: 'DB1', positions: [10] }], keys: [] })).strong, '0 keys on 1 database.');
+  const hashed = createRing();
+  hashed.addKeys();
+  assert.deepEqual(describe(hashed), { strong: '10 more keys, 40 in all.',
+    rest: 'Each one walked clockwise to the first virtual node after its position.' });
+  // Shares before 34.55, 43.7, 21.75 (shown 34, 44, 22) and after 40.63, 43.5, 15.87 (shown 41, 43, 16).
+  hashed.setVirtualNodes(1);
+  assert.deepEqual(describe(hashed), { strong: '1 virtual node per database.',
+    rest: 'Shares now run from 16% to 43%, a spread of 27 points. Before, the spread was 22 points.' });
+  const added = hashed.addServer();
+  assert.match(describe(hashed).strong, new RegExp(`^Adding DB4 moved ${added.moved} of 40 keys\\.$`));
+  assert.match(describe(hashed).rest, added.moved ? /DB4 took keys from DB\d \(\d+\)/ : /DB4 took no keys\.$/);
+});
+
+test('a ring outside the limits, or between virtual-node stops, is refused', () => {
+  for (const preset of [{ servers: 0 }, { servers: 7 }, { servers: 9, virtualNodes: 5 }, { servers: 2.5 }, { servers: '3' },
+    { virtualNodes: 5 }, { virtualNodes: 0 }, { virtualNodes: 128 }]) {
+    assert.throws(() => createRing(preset), RangeError, JSON.stringify(preset));
+  }
+  for (let servers = LIMITS.minServers; servers <= LIMITS.maxServers; servers++) {
+    for (const virtualNodes of VNODE_STOPS) assert.equal(createRing({ servers, virtualNodes }).vnodes().length, servers * virtualNodes);
+  }
+});
+
+test('shown percentages are whole and sum to 100, the largest remainders taking what is left', () => {
+  assert.deepEqual(percentages([0.3546, 0.4402, 0.2052]), [35, 44, 21]);
+  assert.deepEqual(percentages([1 / 3, 1 / 3, 1 / 3]), [34, 33, 33]);
+  assert.deepEqual(percentages([0.6, 0.4]), [60, 40]);
+  assert.deepEqual(percentages([1]), [100]);
+});
+
+test('every number the reader sees agrees with the others, at every size and stop', () => {
+  const sentence = /^Shares now run from (\d+)% to (\d+)%, a spread of (\d+) (points?)\. Before, the spread was (\d+) (points?)\.$/;
+  const tally = ring => tallyRows(ring).map(row => Number(row.text.match(/ owns (\d+)% of the ring/)[1]));
+  const sum = values => values.reduce((a, b) => a + b, 0);
+  const word = n => (n === 1 ? 'point' : 'points');
+  for (let servers = LIMITS.minServers; servers <= LIMITS.maxServers; servers++) {
+    for (const from of VNODE_STOPS) {
+      const before = tally(createRing({ servers, virtualNodes: from }));
+      assert.equal(sum(before), 100, `${servers} databases at ${from}: ${before}`);
+      for (const to of VNODE_STOPS) {
+        const ring = createRing({ servers, virtualNodes: from });
+        ring.setVirtualNodes(to);
+        const now = tally(ring), where = `${servers} databases, ${from} to ${to}`;
+        assert.equal(sum(now), 100, `${where}: ${now}`);
+        const [, low, high, spread, unit, previous, previousUnit] = describe(ring).rest.match(sentence) ?? assert.fail(`${where}: ${describe(ring).rest}`);
+        assert.deepEqual([Number(low), Number(high)], [Math.min(...now), Math.max(...now)], where);
+        assert.equal(Number(spread), high - low, where);
+        assert.equal(Number(previous), Math.max(...before) - Math.min(...before), where);
+        assert.equal(unit, word(Number(spread)), where);
+        assert.equal(previousUnit, word(Number(previous)), where);
+      }
+    }
+  }
+  // No preset reaches a spread of exactly 1, so check the singular on a ring built for it.
+  const even = ringFrom({ servers: [{ id: 'DB1', positions: [10] }, { id: 'DB2', positions: [60] }], keys: [] });
+  even.last = { kind: 'vnodes', virtualNodes: 1, previousShares: [0.334, 0.333, 0.333] };
+  assert.equal(describe(even).rest, 'Shares now run from 50% to 50%, a spread of 0 points. Before, the spread was 1 point.');
+});
+
+test('the starting key set is typical, not flattering', () => {
+  assert.equal(KEY_SEED, chooseSeed());
+});
+
+import { validateSandboxes } from './sandbox-registry.mjs';
+import { renderFigure } from './figure-markup.mjs';
+
+const entry = (over = {}) => ({ id: 'ring-a', scene: 'hash-ring', asset: 'content/visuals/a.svg',
+  title: 'Change the ring', description: 'Add or remove a database.', preset: { servers: 3 }, ...over });
+const checks = (over = {}) => ({ walkthroughAssets: new Set(), sceneExists: () => true, assetExists: () => true, ...over });
+
+test('a valid registry is keyed by asset', () => {
+  const map = validateSandboxes([entry()], checks());
+  assert.equal(map.get('content/visuals/a.svg').scene, 'hash-ring');
+});
+
+test('the registry rejects entries the build could not honour', () => {
+  const bad = [
+    [[entry({ title: '' })], checks(), /ring-a.*title/],
+    [[entry({ id: 'Ring A' })], checks(), /Ring A.*id/],
+    [[entry(), entry({ asset: 'content/visuals/b.svg' })], checks(), /ring-a.*duplicate id/],
+    [[entry(), entry({ id: 'ring-b' })], checks(), /ring-b.*duplicate asset/],
+    [[entry()], checks({ walkthroughAssets: new Set(['content/visuals/a.svg']) }), /ring-a.*walkthrough/],
+    [[entry()], checks({ sceneExists: () => false }), /ring-a.*scene hash-ring/],
+    [[entry()], checks({ assetExists: () => false }), /ring-a.*asset/],
+  ];
+  for (const [entries, options, message] of bad) {
+    assert.throws(() => validateSandboxes(entries, options), err => err.message.startsWith('sandboxes.json: ') && message.test(err.message));
+  }
+});
+
+test('registry errors name the file and the entry, and a scene name must be a plain id', () => {
+  const says = text => err => err.message === text;
+  assert.throws(() => validateSandboxes({ id: 'ring-a' }, checks()), says('sandboxes.json: expected a list of entries'));
+  assert.throws(() => validateSandboxes([entry(), null], checks()), says('sandboxes.json: entry 2: missing id'));
+  assert.throws(() => validateSandboxes([entry(), entry({ id: 'ring-b', title: '' })], checks()), says('sandboxes.json: entry 2 (ring-b): missing title'));
+  for (const scene of ['../x', 'Hash-Ring', 'a/b', 'x.js', 'x?y']) {
+    assert.throws(() => validateSandboxes([entry({ scene })], checks()),
+      says('sandboxes.json: entry 1 (ring-a): scene must use lowercase letters, digits and hyphens'), scene);
+  }
+  const root = tmp();
+  fs.mkdirSync(path.join(root, 'content/visuals'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'content/visuals/walkthroughs.json'), '[]');
+  fs.writeFileSync(path.join(root, 'content/visuals/sandboxes.json'), '[{ not json');
+  assert.throws(() => loadSandboxes(root), err => err.message.startsWith('content/visuals/sandboxes.json: invalid JSON: '));
+  fs.writeFileSync(path.join(root, 'content/visuals/sandboxes.json'), '{ "id": "ring-a" }');
+  assert.throws(() => loadSandboxes(root), says('sandboxes.json: expected a list of entries'));
+  fs.writeFileSync(path.join(root, 'content/visuals/sandboxes.json'), '[]');
+  assert.equal(loadSandboxes(root).size, 0);
+});
+
+test('a sandbox figure is the static figure plus a mount point and its entry', () => {
+  const markup = renderFigure({ id: 'f1', title: 'A ring diagram', src: '/a.svg', alt: 'A ring', kind: 'Interactive sandbox',
+    labels: ['DB1'], sandbox: entry({ description: 'Add </script> a database' }) });
+  assert.match(markup, /<figure class="content-figure has-sandbox" id="f1" data-sandbox="ring-a"/);
+  assert.match(markup, /<img src="\/a\.svg" alt="A ring"/);
+  // The built heading and caption are the diagram's own. The loader shows the entry's only with the sandbox.
+  assert.match(markup, /<span class="figure-kind">Interactive sandbox<\/span><strong id="f1-title">A ring diagram<\/strong>/);
+  assert.match(markup, /<figcaption id="f1-caption">A ring<\/figcaption>/);
+  assert.equal(markup.replace(/<script[\s\S]*?<\/script>/g, '').includes('a database'), false);
+  assert.match(markup, /Read diagram labels/);
+  const json = markup.match(/<script type="application\/json" class="figure-sandbox">([\s\S]*?)<\/script>/)[1];
+  assert.deepEqual(JSON.parse(json), { id: 'ring-a', scene: 'hash-ring', title: 'Change the ring',
+    description: 'Add </script> a database', preset: { servers: 3 } });
+  assert.equal((markup.match(/<\/script>/g) || []).length, 1);
+  assert.throws(() => renderFigure({ id: 'f2', title: 't', src: '/a.svg', sandbox: entry(), walkthrough: { steps: [] } }));
+});
+
+test('figures without a sandbox are unchanged', () => {
+  const markup = renderFigure({ id: 'f3', title: 'Plain', src: '/a.svg', alt: 'A' });
+  assert.match(markup, /<figure class="content-figure" id="f3" aria-labelledby="f3-title">/);
+  assert.ok(!markup.includes('data-sandbox') && !markup.includes('figure-sandbox'));
+});
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { gzipSync } from 'node:zlib';
+import { transformSync } from 'esbuild';
+import { sandboxUrls, buildSandboxAssets, sandboxHead, sandboxScript } from './sandbox-assets.mjs';
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-'));
+const gz = file => gzipSync(fs.readFileSync(file), { level: 9 }).length;
+
+test('three.js is built into one minified module under a versioned path, within budget', () => {
+  const site = tmp();
+  const out = buildSandboxAssets(site);
+  assert.match(out.three, /^\/assets\/vendor\/three-0\.187\.0\.[0-9a-f]{8}\.min\.js$/);
+  const file = path.join(site, out.three);
+  const text = fs.readFileSync(file, 'utf8');
+  transformSync(text, { format: 'esm' });
+  assert.match(text, /\bWebGLRenderer\b/);
+  assert.doesNotMatch(text, /from\s*["']three["']/);
+  assert.match(text, /@license/);
+  assert.ok(gz(file) <= 204800, `three.js is ${gz(file)} bytes gzip`);
+});
+
+test('sandbox files are copied under a folder named for their content', () => {
+  const source = tmp(), site = tmp();
+  fs.mkdirSync(path.join(source, 'scenes'));
+  fs.writeFileSync(path.join(source, 'loader.js'), 'export const a = 1;');
+  fs.writeFileSync(path.join(source, 'scenes', 'x.js'), 'export const b = 2;');
+  fs.writeFileSync(path.join(source, 'README.md'), 'not shipped');
+  const first = sandboxUrls({ sourceDir: source });
+  assert.match(first.base, /^\/assets\/sandbox\/[0-9a-f]{10}\/$/);
+  const out = buildSandboxAssets(site, { sourceDir: source });
+  assert.deepEqual({ base: out.base, loader: out.loader, css: out.css, three: out.three }, first);
+  assert.ok(fs.existsSync(path.join(site, first.base, 'scenes', 'x.js')));
+  assert.ok(!fs.existsSync(path.join(site, first.base, 'README.md')));
+  fs.writeFileSync(path.join(source, 'scenes', 'x.js'), 'export const b = 3;');
+  const second = sandboxUrls({ sourceDir: source });
+  assert.notEqual(second.base, first.base);
+  assert.equal(second.three, first.three);
+  buildSandboxAssets(site, { sourceDir: source });
+  assert.deepEqual(fs.readdirSync(path.join(site, 'assets', 'sandbox')), [second.base.split('/')[3]]);
+});
+
+test('the page tags carry the three.js URL to the loader', () => {
+  const urls = { base: '/assets/sandbox/abc/', loader: '/assets/sandbox/abc/loader.js', css: '/assets/sandbox/abc/sandbox.css', three: '/assets/vendor/three-1.min.js' };
+  assert.equal(sandboxHead(urls), '<link rel="stylesheet" href="/assets/sandbox/abc/sandbox.css">');
+  assert.equal(sandboxScript(urls), '<script type="module" src="/assets/sandbox/abc/loader.js" data-sandbox-loader data-three="/assets/vendor/three-1.min.js"></script>');
+});
+
+import { BLUEPRINT } from './template/sandbox/kit.js';
+import { BAND_OPACITY } from './template/sandbox/scenes/hash-ring.js';
+import { SANDBOX_SOURCE } from './sandbox-assets.mjs';
+
+const luminance = hex => { const [r, g, b] = hex.slice(1).match(/../g).map(c => parseInt(c, 16) / 255)
+  .map(v => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+const contrast = (a, b) => { const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
+const sandboxFiles = (dir = SANDBOX_SOURCE) => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e =>
+  e.isDirectory() ? sandboxFiles(path.join(dir, e.name)) : /\.(js|css)$/.test(e.name) ? [path.join(dir, e.name)] : []);
+
+// The arc bands are see-through, so what the reader sees is the colour blended
+// over the stage (WebGL blends the sRGB values), and that is what must reach 3:1.
+const over = (hex, under, opacity) => '#' + [0, 1, 2].map(i => Math.round(parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16) * opacity
+  + parseInt(under.slice(1 + i * 2, 3 + i * 2), 16) * (1 - opacity)).toString(16).padStart(2, '0')).join('');
+
+test('labels and database colours are readable on the blue stage', () => {
+  assert.equal(BLUEPRINT.stage, '#1C4C86');
+  assert.ok(contrast(BLUEPRINT.line, BLUEPRINT.stage) >= 4.5);
+  for (const color of COLORS) assert.ok(contrast(color, BLUEPRINT.stage) >= 3, color);
+  for (const color of COLORS) {
+    const drawn = over(color, BLUEPRINT.stage, BAND_OPACITY);
+    assert.ok(contrast(drawn, BLUEPRINT.stage) >= 3, `${color} drawn at ${BAND_OPACITY} is ${drawn}, ${contrast(drawn, BLUEPRINT.stage).toFixed(2)}:1`);
+  }
+});
+
+test('sandbox modules reach three.js only through THREE, and only names in the export list', () => {
+  const exported = new Set(fs.readFileSync(new URL('./sandbox-three-entry.mjs', import.meta.url), 'utf8')
+    .match(/export\s*\{([^}]*)\}/)[1].split(',').map(s => s.trim()).filter(Boolean));
+  for (const file of sandboxFiles().filter(f => f.endsWith('.js'))) {
+    const text = fs.readFileSync(file, 'utf8');
+    assert.doesNotMatch(text, /from\s*['"]three['"]|import\(\s*['"]three['"]/, file);
+    for (const [, name] of text.matchAll(/\bTHREE\.([A-Z]\w*)/g)) assert.ok(exported.has(name), `${path.basename(file)} uses THREE.${name}`);
+  }
+});
+
+test('the loader stays within its budget', () => {
+  assert.ok(gz(path.join(SANDBOX_SOURCE, 'loader.js')) <= 3072);
+});
+
+import { fileURLToPath } from 'node:url';
+import { loadSandboxes } from './sandbox-registry.mjs';
+
+test('the shipped registry is valid and names both consistent hashing figures', () => {
+  const map = loadSandboxes(fileURLToPath(new URL('..', import.meta.url)));
+  assert.deepEqual([...map.values()].map(e => [e.id, e.scene, e.preset]), [
+    ['hash-ring-deep-notes', 'hash-ring', { servers: 3, virtualNodes: 3 }],
+    ['hash-ring-core-concepts', 'hash-ring', { servers: 4, virtualNodes: 3 }],
+  ]);
+});
+
+import { version as esbuildVersion } from 'esbuild';
+import { threeHashInput, THREE_BUILD_OPTIONS } from './sandbox-assets.mjs';
+
+test('the three.js file name depends on esbuild and the build options as well as three', () => {
+  const input = threeHashInput({ threeVersion: '0.0.1', entrySource: 'export {}' });
+  assert.ok(input.includes(`esbuild ${esbuildVersion}`), 'the esbuild version is hashed');
+  assert.ok(input.includes('0.0.1') && input.includes('export {}'), 'three and the entry file are hashed');
+  for (const [name, value] of Object.entries(THREE_BUILD_OPTIONS)) {
+    assert.ok(input.includes(`${name}=${JSON.stringify(value)}`), `option ${name} is hashed`);
+  }
+  assert.notEqual(input, threeHashInput({ threeVersion: '0.0.1', entrySource: 'export {}', options: { ...THREE_BUILD_OPTIONS, minify: false } }));
+  assert.ok(!('entryPoints' in THREE_BUILD_OPTIONS) && !('outfile' in THREE_BUILD_OPTIONS));
+});
+
+test('the export list holds no three.js name the sandbox does not use', () => {
+  const exported = fs.readFileSync(new URL('./sandbox-three-entry.mjs', import.meta.url), 'utf8')
+    .match(/export\s*\{([^}]*)\}/)[1].split(',').map(s => s.trim()).filter(Boolean);
+  const used = new Set(sandboxFiles().filter(f => f.endsWith('.js'))
+    .flatMap(f => [...fs.readFileSync(f, 'utf8').matchAll(/\bTHREE\.([A-Z]\w*)/g)].map(m => m[1])));
+  assert.deepEqual(exported.filter(name => !used.has(name)), []);
+});
+
+test('kit, scene, model and stylesheet together stay within budget', () => {
+  const total = sandboxFiles().filter(f => path.basename(f) !== 'loader.js').reduce((sum, f) => sum + gz(f), 0);
+  assert.ok(total <= 20480, `${total} bytes gzip`);
+});

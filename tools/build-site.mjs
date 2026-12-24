@@ -9,6 +9,8 @@ import { buildChallenges } from './gen-challenges.mjs';
 import { DSA_TOPICS } from './dsa-config.mjs';
 import { renderFigure, sectionAt, extractSvgLabels } from './figure-markup.mjs';
 import { SITE_ORIGIN } from './site-config.mjs';
+import { loadSandboxes } from './sandbox-registry.mjs';
+import { buildSandboxAssets, sandboxUrls, sandboxHead, sandboxScript } from './sandbox-assets.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(__dirname, '..');
@@ -17,6 +19,7 @@ const TPL = path.join(__dirname, 'template');
 const DIAGRAMS = path.join(SITE, 'assets', 'diagrams');
 const walkthroughs = JSON.parse(readFileSync(path.join(REPO, 'content/visuals/walkthroughs.json'), 'utf8'));
 const walkthroughByAsset = new Map(walkthroughs.map(item => [item.asset, item]));
+const sandboxByAsset = loadSandboxes(REPO);
 const seoBySource = JSON.parse(readFileSync(path.join(REPO, 'content/seo.json'), 'utf8'));
 
 /* ── collections: repo dir -> site section ─────────────── */
@@ -159,6 +162,7 @@ function renderDoc(doc) {
   const diagramTitles = new Map();
   const diagramGuides = new Map();
   let figureNumber = 0;
+  let hasSandbox = false;
   const originalMarkdown = md;
   md = md.replace(/```mermaid\n([\s\S]*?)```/g, (_, src, offset) => {
     const h = hashOf(src);
@@ -199,11 +203,13 @@ function renderDoc(doc) {
     const context = [...imageHtml.slice(0, offset).matchAll(/<h[234][^>]*>([\s\S]*?)<\/h[234]>/g)].at(-1)?.[1];
     const section = context ? stripEmoji(decodeEnt(context.replace(/<[^>]*>/g, ''))) : doc.title;
     const walkthrough = walkthroughByAsset.get(repoRel);
+    const sandbox = sandboxByAsset.get(repoRel);
     const assetSvg = repoRel?.endsWith('.svg') ? readFileSync(path.join(REPO, repoRel), 'utf8') : null;
     const title = walkthrough?.title || (alt && alt.length <= 90 && !/^(image|diagram|screenshot)(?: \d+)?$/i.test(alt) ? alt : section);
+    if (sandbox) hasSandbox = true;
     return renderFigure({ id: `figure-image-${++figureNumber}`, title, src: newSrc, alt,
-      kind: walkthrough ? 'Interactive explanation' : /\.svg$/i.test(src) ? 'Diagram' : 'Reference image',
-      svg: walkthrough ? assetSvg : null, labels: assetSvg ? extractSvgLabels(assetSvg) : [], walkthrough });
+      kind: sandbox ? 'Interactive sandbox' : walkthrough ? 'Interactive explanation' : /\.svg$/i.test(src) ? 'Diagram' : 'Reference image',
+      svg: walkthrough ? assetSvg : null, labels: assetSvg ? extractSvgLabels(assetSvg) : [], walkthrough, sandbox });
   });
   // Markdown image paragraphs must not wrap block-level figures. Split mixed
   // image/text paragraphs so the HTML parser cannot silently rearrange the page.
@@ -238,7 +244,7 @@ function renderDoc(doc) {
 
   if (doc.col.key === 'dsa') html = decorateDsaSections(html);
 
-  return { html, headings, diagramCount: diagrams.length };
+  return { html, headings, diagramCount: diagrams.length, hasSandbox };
 }
 
 /* ── page shell ────────────────────────────────────────── */
@@ -306,7 +312,7 @@ function pageTitleForDoc(doc) {
  * @param {string} [options.type] - Open Graph page type.
  * @returns {string} Rendered HTML string.
  */
-function page({ title, desc, body, active, cls = '', chrome = true, path: pagePath = '/', type = 'website' }) {
+function page({ title, desc, body, active, cls = '', chrome = true, path: pagePath = '/', type = 'website', head = '' }) {
   const canonicalUrl = `${SITE_ORIGIN}${pagePath.startsWith('/') ? pagePath : '/' + pagePath}`;
   return `<!DOCTYPE html>
 <html lang="en">
@@ -327,7 +333,7 @@ function page({ title, desc, body, active, cls = '', chrome = true, path: pagePa
 ${FONTS}
 <link rel="stylesheet" href="/assets/site.css">
 <link rel="stylesheet" href="/assets/figures.css">
-<link rel="stylesheet" href="/assets/theme.css">
+<link rel="stylesheet" href="/assets/theme.css">${head}
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
 </head>
 <body class="${cls}">
@@ -347,7 +353,7 @@ function challengesForDoc(doc) {
 }
 
 function buildDocPage(doc, siblings, idx) {
-  const { html, headings } = renderDoc(doc);
+  const { html, headings, hasSandbox } = renderDoc(doc);
   const prev = siblings[idx - 1], next = siblings[idx + 1];
   const ch = challengesForDoc(doc);
   const inlinePractice = doc.col.key === 'quickref' && ch.authoredCount > 0;
@@ -409,7 +415,7 @@ ${rail}
 </div>
 ${sheetBtn}
 <script src="/assets/doc.js" defer></script>
-<script src="/assets/figures.js" defer></script>${vaultScript}`;
+<script src="/assets/figures.js" defer></script>${hasSandbox ? sandboxScript(sandboxUrls()) : ''}${vaultScript}`;
 
   mkdirSync(path.dirname(doc.out), { recursive: true });
   const seo = seoBySource[doc.rel];
@@ -419,6 +425,7 @@ ${sheetBtn}
     type: 'article',
     body, active: doc.col.key, cls: doc.dsa ? 'doc dsa-doc' : 'doc',
     path: doc.url,
+    head: hasSandbox ? sandboxHead(sandboxUrls()) : '',
   }));
 }
 
@@ -748,6 +755,7 @@ function build() {
   copyFileSync(path.join(TPL, 'vault.js'), path.join(SITE, 'assets', 'vault.js'));
   copyFileSync(path.join(TPL, 'progress.js'), path.join(SITE, 'assets', 'progress.js'));
   copyFileSync(path.join(TPL, 'portfolio.js'), path.join(SITE, 'assets', 'portfolio.js'));
+  buildSandboxAssets(SITE);
   copyFileSync(path.join(TPL, 'favicon.svg'), path.join(SITE, 'assets', 'favicon.svg'));
   copyFileSync(path.join(TPL, 'cartman-typing.png'), path.join(SITE, 'assets', 'cartman-typing.png'));
   for (const f of ['_headers', '_redirects', 'robots.txt']) {

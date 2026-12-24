@@ -1,0 +1,18 @@
+[
+  {
+    "id": "hash-ring-deep-notes",
+    "scene": "hash-ring",
+    "asset": "content/visuals/virtual-node-ring.svg",
+    "title": "Change the ring yourself",
+    "description": "Add or remove a database, add keys, and change how many virtual nodes each database gets.",
+    "preset": { "servers": 3, "virtualNodes": 3 }
+  },
+  {
+    "id": "hash-ring-core-concepts",
+    "scene": "hash-ring",
+    "asset": "LLD/SystemDesign/CoreConcepts/assets/c4QXQ-8FZC_W.3zu-s0zd1-05j.svg",
+    "title": "Change the ring yourself",
+    "description": "Add or remove a database, add keys, and change how many virtual nodes each database gets.",
+    "preset": { "servers": 4, "virtualNodes": 3 }
+  }
+]

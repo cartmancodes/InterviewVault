@@ -27,7 +27,8 @@ export function sectionAt(markdown, offset, fallback) {
     .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '').trim();
 }
 
-export function renderFigure({ id, title, src, svg, alt, kind = 'Diagram', walkthrough, labels = [] }) {
+export function renderFigure({ id, title, src, svg, alt, kind = 'Diagram', walkthrough, sandbox, labels = [] }) {
+  if (walkthrough && sandbox) throw new Error(`figure ${id}: a figure cannot have both a walkthrough and a sandbox`);
   const captionId = `${id}-caption`;
   const titleId = `${id}-title`;
   const safe = escapeHtml;
@@ -38,10 +39,12 @@ export function renderFigure({ id, title, src, svg, alt, kind = 'Diagram', walkt
   const steps = walkthrough ? `<details class="figure-transcript"><summary>Read the ${walkthrough.steps.length}-step explanation</summary><ol>${walkthrough.steps.map(step => `<li><strong>${safe(step.title)}.</strong> ${safe(step.description)}</li>`).join('')}</ol></details>
   <script type="application/json" class="figure-steps">${JSON.stringify(walkthrough.steps).replace(/</g, '\\u003c')}</script>`
     : labels.length ? `<details class="figure-transcript"><summary>Read diagram labels</summary><ul>${labels.map(label => `<li>${safe(label)}</li>`).join('')}</ul></details>` : '';
-  return `<figure class="content-figure${walkthrough ? ' has-walkthrough' : ''}" id="${id}" aria-labelledby="${titleId}">
+  const mount = sandbox ? `
+  <script type="application/json" class="figure-sandbox">${JSON.stringify({ id: sandbox.id, scene: sandbox.scene, title: sandbox.title, description: sandbox.description, preset: sandbox.preset }).replace(/</g, '\\u003c')}</script>` : '';
+  return `<figure class="content-figure${walkthrough ? ' has-walkthrough' : ''}${sandbox ? ' has-sandbox' : ''}" id="${id}"${sandbox ? ` data-sandbox="${safe(sandbox.id)}"` : ''} aria-labelledby="${titleId}">
     <div class="figure-heading"><div><span class="figure-kind">${safe(kind)}</span><strong id="${titleId}">${safe(title)}</strong></div>
     <a class="figure-expand" href="${safe(src)}" aria-label="Open full-size figure: ${safe(title)}">Open full size <span aria-hidden="true">↗</span></a></div>
     <div class="figure-viewport"><div class="figure-canvas">${content}</div></div>
-    <figcaption id="${captionId}">${safe(description)}</figcaption>${steps}
+    <figcaption id="${captionId}">${safe(description)}</figcaption>${steps}${mount}
   </figure>`;
 }
