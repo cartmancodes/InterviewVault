@@ -16,6 +16,7 @@ const RATE = 14;           // easing per second for drops, hops and growth
 const WALK = 2.4;          // walking speed in radians per second...
 const WALK_TIME = 0.8;     // ...raised so that no walk takes longer than this
 const TAU = Math.PI * 2;
+export const BAND_OPACITY = 0.6;   // the arc bands are drawn this opaque over the stage
 const NOTE = 'Positions here come from a real hash, so they differ from the hand-placed diagram. More virtual nodes even out the shares on average, though one ring can get less even between two stops.';
 
 const angleOf = pos => pos / 100 * TAU;
@@ -54,7 +55,7 @@ export function mount(host, { kit, THREE, preset }) {
 
   // ---- the arc each virtual node owns, as one coloured band mesh ----
   const bands = new THREE.Mesh(new THREE.BufferGeometry(),
-    basic({ vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: 0.6, depthWrite: false }));
+    basic({ vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: BAND_OPACITY, depthWrite: false }));
   stage.scene.add(bands);
   function drawBands(vnodes) {
     const points = [], colors = [], index = [];

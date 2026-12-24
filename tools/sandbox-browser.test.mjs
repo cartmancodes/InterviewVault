@@ -309,3 +309,19 @@ test('ring labels use the blueprint label colour', () => ringPage({ servers: 3, 
   const colours = await page.$$eval('.ring-tick, .ring-node', els => [...new Set(els.map(el => `${el.className.split(' ').pop()} ${getComputedStyle(el).color}`))].sort());
   assert.deepEqual(colours, ['ring-node rgb(234, 243, 255)', 'ring-tick rgb(234, 243, 255)']);
 }));
+
+import { stagePixels, notDrawn, blend } from './sandbox-browser.mjs';
+import { BLUEPRINT } from './template/sandbox/kit.js';
+import { BAND_OPACITY } from './template/sandbox/scenes/hash-ring.js';
+import { COLORS } from './template/sandbox/scenes/hash-ring.model.js';
+
+const RING_DRAWN = { line: BLUEPRINT.line, colours: COLORS.map(color => blend(color, BLUEPRINT.stage, BAND_OPACITY)) };
+
+test('the ring is really drawn on the stage, and again after the toggle', () => ringPage({ servers: 3, virtualNodes: 3 }, async page => {
+  await waitSettled(page);
+  assert.equal(notDrawn(await stagePixels(page), RING_DRAWN), null);
+  await page.click('.sandbox-toggle');
+  await page.click('.sandbox-toggle');
+  await waitSettled(page);
+  assert.equal(notDrawn(await stagePixels(page), RING_DRAWN), null);
+}));

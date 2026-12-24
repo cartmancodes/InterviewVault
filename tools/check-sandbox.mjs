@@ -1,12 +1,16 @@
 // Opens the built pages that carry a 3D sandbox in headless Chrome and uses each
-// one the way a reader would. Run after build-site.mjs:
+// one the way a reader would, checking that its stage is really drawn. Run after
+// build-site.mjs:
 //   node check-sandbox.mjs                  check every sandbox figure
 //   node check-sandbox.mjs --shots <dir>    also write <id>-light/-dark/-phone.png
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadSandboxes } from './sandbox-registry.mjs';
-import { launchBrowser, openPage, showFigure, waitState, waitSettled, serveDir } from './sandbox-browser.mjs';
+import { launchBrowser, openPage, showFigure, waitState, waitSettled, serveDir, stagePixels, notDrawn, blend } from './sandbox-browser.mjs';
+import { BLUEPRINT } from './template/sandbox/kit.js';
+import { BAND_OPACITY } from './template/sandbox/scenes/hash-ring.js';
+import { COLORS } from './template/sandbox/scenes/hash-ring.model.js';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SITE = path.join(REPO, 'site');
@@ -24,6 +28,10 @@ function pagesWithSandboxes(dir, found = []) {
   return found.sort().map(route => (route === '/' ? route : route + '/'));
 }
 
+// What a drawn ring has on its canvas: the line colour, and the arc bands in the
+// database colours as they land on the stage.
+const RING_DRAWN = { line: BLUEPRINT.line, colours: COLORS.map(color => blend(color, BLUEPRINT.stage, BAND_OPACITY)) };
+
 const statusOf = figure => figure.$eval('.sandbox-status', node => node.textContent.trim()).catch(() => null);
 
 async function useFigure(page, index, label, problems) {
@@ -36,6 +44,13 @@ async function useFigure(page, index, label, problems) {
     return fail(error.message);
   }
   const figure = (await page.$$(FIGURES))[index];
+  const drawn = async when => {
+    try {
+      const problem = notDrawn(await stagePixels(page, index), RING_DRAWN);
+      if (problem) fail(`${when}, ${problem}`);
+    } catch (error) { fail(`${when}, could not read the stage: ${error.message}`); }
+  };
+  await drawn('once settled');
   let status = await statusOf(figure);
   if (!status) return fail('no status line to read');
 
@@ -70,6 +85,7 @@ async function useFigure(page, index, label, problems) {
       await toggle.click();
       await toggle.click();
       await waitSettled(page, index, SETTLE_MS);
+      await drawn('after toggling back to the sandbox');
     } catch (error) { fail(`toggle: ${error.message}`); }
   }
 
