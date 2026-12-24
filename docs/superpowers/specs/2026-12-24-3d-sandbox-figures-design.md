@@ -1,10 +1,11 @@
 # 3D Sandbox Figures — Design
 
 **Date:** 2026-12-24
-**Status:** Draft for owner approval. The owner asked for three.js to "explain all
-concepts in a much more user intuitive manner", was shown four live prototypes, and
-chose **Sandbox in 3D**. Everything below that the owner did not say is the designer's
-call and is marked "(designer's call)".
+**Status:** Approved by the owner on 2026-12-24, including the `CLAUDE.md` gate-list
+edit and the two new dependencies. The owner asked for three.js to "explain all concepts
+in a much more user intuitive manner", was shown four live prototypes, and chose
+**Sandbox in 3D**. Everything below that the owner did not say is the designer's call
+and is marked "(designer's call)".
 
 ## Intent and the why
 
@@ -232,7 +233,8 @@ the ring would use belongs in the ring's scene.
    sandbox is never moved into that dialog.
 6. If any file fails to load or the scene throws while mounting, the static figure stays
    and one line appears under it: "The 3D sandbox could not load. The diagram above
-   shows the same ring."
+   still shows the idea." (Reworded after approval: the loader is shared by every
+   scene, and the sandbox's ring is no longer the diagram's ring.)
 7. Mounting must not move what the reader is looking at. The stage keeps a fixed aspect
    ratio at every width.
 
