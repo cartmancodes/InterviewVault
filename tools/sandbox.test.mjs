@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRing, ringFrom, hash32, positionOf, describe, tallyRows,
+import { createRing, ringFrom, hash32, positionOf, describe, tallyRows, percentages,
   LIMITS, VNODE_STOPS, COLORS, KEY_SEED } from './template/sandbox/scenes/hash-ring.model.js';
 import { chooseSeed } from './calibrate-hash-ring.mjs';
 
@@ -121,13 +121,59 @@ test('sentences are built from the report', () => {
   hashed.addKeys();
   assert.deepEqual(describe(hashed), { strong: '10 more keys, 40 in all.',
     rest: 'Each one walked clockwise to the first virtual node after its position.' });
-  const r = hashed.setVirtualNodes(1);
-  const shares = [...hashed.shares().values()].map(s => Math.round(s * 100));
+  // Shares before 34.55, 43.7, 21.75 (shown 34, 44, 22) and after 40.63, 43.5, 15.87 (shown 41, 43, 16).
+  hashed.setVirtualNodes(1);
   assert.deepEqual(describe(hashed), { strong: '1 virtual node per database.',
-    rest: `Shares now run from ${Math.min(...shares)}% to ${Math.max(...shares)}%, a spread of ${Math.round(r.spread)} points. Before, the spread was ${Math.round(r.previousSpread)} points.` });
+    rest: 'Shares now run from 16% to 43%, a spread of 27 points. Before, the spread was 22 points.' });
   const added = hashed.addServer();
   assert.match(describe(hashed).strong, new RegExp(`^Adding DB4 moved ${added.moved} of 40 keys\\.$`));
   assert.match(describe(hashed).rest, added.moved ? /DB4 took keys from DB\d \(\d+\)/ : /DB4 took no keys\.$/);
+});
+
+test('a ring outside the limits, or between virtual-node stops, is refused', () => {
+  for (const preset of [{ servers: 0 }, { servers: 7 }, { servers: 9, virtualNodes: 5 }, { servers: 2.5 }, { servers: '3' },
+    { virtualNodes: 5 }, { virtualNodes: 0 }, { virtualNodes: 128 }]) {
+    assert.throws(() => createRing(preset), RangeError, JSON.stringify(preset));
+  }
+  for (let servers = LIMITS.minServers; servers <= LIMITS.maxServers; servers++) {
+    for (const virtualNodes of VNODE_STOPS) assert.equal(createRing({ servers, virtualNodes }).vnodes().length, servers * virtualNodes);
+  }
+});
+
+test('shown percentages are whole and sum to 100, the largest remainders taking what is left', () => {
+  assert.deepEqual(percentages([0.3546, 0.4402, 0.2052]), [35, 44, 21]);
+  assert.deepEqual(percentages([1 / 3, 1 / 3, 1 / 3]), [34, 33, 33]);
+  assert.deepEqual(percentages([0.6, 0.4]), [60, 40]);
+  assert.deepEqual(percentages([1]), [100]);
+});
+
+test('every number the reader sees agrees with the others, at every size and stop', () => {
+  const sentence = /^Shares now run from (\d+)% to (\d+)%, a spread of (\d+) (points?)\. Before, the spread was (\d+) (points?)\.$/;
+  const tally = ring => tallyRows(ring).map(row => Number(row.text.match(/ owns (\d+)% of the ring/)[1]));
+  const sum = values => values.reduce((a, b) => a + b, 0);
+  const word = n => (n === 1 ? 'point' : 'points');
+  for (let servers = LIMITS.minServers; servers <= LIMITS.maxServers; servers++) {
+    for (const from of VNODE_STOPS) {
+      const before = tally(createRing({ servers, virtualNodes: from }));
+      assert.equal(sum(before), 100, `${servers} databases at ${from}: ${before}`);
+      for (const to of VNODE_STOPS) {
+        const ring = createRing({ servers, virtualNodes: from });
+        ring.setVirtualNodes(to);
+        const now = tally(ring), where = `${servers} databases, ${from} to ${to}`;
+        assert.equal(sum(now), 100, `${where}: ${now}`);
+        const [, low, high, spread, unit, previous, previousUnit] = describe(ring).rest.match(sentence) ?? assert.fail(`${where}: ${describe(ring).rest}`);
+        assert.deepEqual([Number(low), Number(high)], [Math.min(...now), Math.max(...now)], where);
+        assert.equal(Number(spread), high - low, where);
+        assert.equal(Number(previous), Math.max(...before) - Math.min(...before), where);
+        assert.equal(unit, word(Number(spread)), where);
+        assert.equal(previousUnit, word(Number(previous)), where);
+      }
+    }
+  }
+  // No preset reaches a spread of exactly 1, so check the singular on a ring built for it.
+  const even = ringFrom({ servers: [{ id: 'DB1', positions: [10] }, { id: 'DB2', positions: [60] }], keys: [] });
+  even.last = { kind: 'vnodes', virtualNodes: 1, previousShares: [0.334, 0.333, 0.333] };
+  assert.equal(describe(even).rest, 'Shares now run from 50% to 50%, a spread of 0 points. Before, the spread was 1 point.');
 });
 
 test('the starting key set is typical, not flattering', () => {
@@ -159,6 +205,26 @@ test('the registry rejects entries the build could not honour', () => {
   for (const [entries, options, message] of bad) {
     assert.throws(() => validateSandboxes(entries, options), err => err.message.startsWith('sandboxes.json: ') && message.test(err.message));
   }
+});
+
+test('registry errors name the file and the entry, and a scene name must be a plain id', () => {
+  const says = text => err => err.message === text;
+  assert.throws(() => validateSandboxes({ id: 'ring-a' }, checks()), says('sandboxes.json: expected a list of entries'));
+  assert.throws(() => validateSandboxes([entry(), null], checks()), says('sandboxes.json: entry 2: missing id'));
+  assert.throws(() => validateSandboxes([entry(), entry({ id: 'ring-b', title: '' })], checks()), says('sandboxes.json: entry 2 (ring-b): missing title'));
+  for (const scene of ['../x', 'Hash-Ring', 'a/b', 'x.js', 'x?y']) {
+    assert.throws(() => validateSandboxes([entry({ scene })], checks()),
+      says('sandboxes.json: entry 1 (ring-a): scene must use lowercase letters, digits and hyphens'), scene);
+  }
+  const root = tmp();
+  fs.mkdirSync(path.join(root, 'content/visuals'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'content/visuals/walkthroughs.json'), '[]');
+  fs.writeFileSync(path.join(root, 'content/visuals/sandboxes.json'), '[{ not json');
+  assert.throws(() => loadSandboxes(root), err => err.message.startsWith('content/visuals/sandboxes.json: invalid JSON: '));
+  fs.writeFileSync(path.join(root, 'content/visuals/sandboxes.json'), '{ "id": "ring-a" }');
+  assert.throws(() => loadSandboxes(root), says('sandboxes.json: expected a list of entries'));
+  fs.writeFileSync(path.join(root, 'content/visuals/sandboxes.json'), '[]');
+  assert.equal(loadSandboxes(root).size, 0);
 });
 
 test('a sandbox figure is the static figure plus a mount point and its entry', () => {

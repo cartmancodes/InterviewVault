@@ -157,12 +157,12 @@ class Ring {
   }
 
   setVirtualNodes(n) {
-    if (!VNODE_STOPS.includes(n)) throw new RangeError(`virtual nodes must be one of ${VNODE_STOPS.join(', ')}`);
-    const previousSpread = this.spread();
+    checkStop(n);
+    const previousSpread = this.spread(), previousShares = [...this.shares().values()];
     this.virtualNodes = n;
     for (const s of this.servers) s.positions = vnodePositions(s.id, n);
     this.version++;
-    return this.changed({ kind: 'vnodes', virtualNodes: n, spread: this.spread(), previousSpread });
+    return this.changed({ kind: 'vnodes', virtualNodes: n, spread: this.spread(), previousSpread, previousShares });
   }
 
   reset() {
@@ -177,7 +177,15 @@ export function ringFrom({ servers, keys }) {
     virtualNodes: list[0]?.positions.length ?? 0 }, KEY_SEED);
 }
 
+function checkStop(n) {
+  if (!VNODE_STOPS.includes(n)) throw new RangeError(`virtual nodes must be one of ${VNODE_STOPS.join(', ')}`);
+}
+
 export function createRing({ servers = 3, virtualNodes = 3, keySeed = KEY_SEED } = {}) {
+  if (!Number.isInteger(servers) || servers < LIMITS.minServers || servers > LIMITS.maxServers) {
+    throw new RangeError(`databases must be ${LIMITS.minServers} to ${LIMITS.maxServers}`);
+  }
+  checkStop(virtualNodes);
   const list = Array.from({ length: servers }, (_, i) => {
     const id = `DB${i + 1}`;
     return { id, color: COLORS[i], positions: vnodePositions(id, virtualNodes) };
@@ -191,6 +199,23 @@ export function createRing({ servers = 3, virtualNodes = 3, keySeed = KEY_SEED }
 const join = items => items.length < 2 ? items.join('')
   : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
 const listOf = transfers => join([...transfers].map(([id, n]) => `${id} (${n})`));
+const points = n => `${n} ${n === 1 ? 'point' : 'points'}`;
+
+// Whole percentages that always sum to 100: round each down, then give the
+// points left over to the largest remainders, ties to the first. Every
+// percentage the reader sees goes through this.
+export function percentages(fractions) {
+  const exact = fractions.map(f => f * 100);
+  const whole = exact.map(x => Math.floor(x + 1e-9));
+  let left = 100 - whole.reduce((a, b) => a + b, 0);
+  for (const [, i] of exact.map((x, i) => [x - whole[i], i]).sort((a, b) => b[0] - a[0] || a[1] - b[1])) {
+    if (left-- <= 0) break;
+    whole[i]++;
+  }
+  return whole;
+}
+// The spread the reader sees: the largest shown share minus the smallest.
+const shownRange = fractions => { const p = percentages(fractions); return [Math.min(...p), Math.max(...p)]; };
 
 export function describe(ring) {
   const last = ring.last;
@@ -204,10 +229,10 @@ export function describe(ring) {
       rest: 'Each one walked clockwise to the first virtual node after its position.' };
   }
   if (last.kind === 'vnodes') {
-    const shares = [...ring.shares().values()].map(s => Math.round(s * 100));
+    const [low, high] = shownRange([...ring.shares().values()]), [before, after] = shownRange(last.previousShares);
     return {
       strong: last.virtualNodes === 1 ? '1 virtual node per database.' : `${last.virtualNodes} virtual nodes per database.`,
-      rest: `Shares now run from ${Math.min(...shares)}% to ${Math.max(...shares)}%, a spread of ${Math.round(last.spread)} points. Before, the spread was ${Math.round(last.previousSpread)} points.`,
+      rest: `Shares now run from ${low}% to ${high}%, a spread of ${points(high - low)}. Before, the spread was ${points(after - before)}.`,
     };
   }
   const removing = last.kind === 'remove';
@@ -224,9 +249,10 @@ export function describe(ring) {
 export function tallyRows(ring) {
   const counts = ring.counts(), shares = ring.shares();
   const most = Math.max(1, ...counts.values());
-  return ring.servers.map(s => ({
+  const shown = percentages(ring.servers.map(s => shares.get(s.id)));
+  return ring.servers.map((s, i) => ({
     id: s.id, color: s.color,
-    text: `${s.id} owns ${Math.round(shares.get(s.id) * 100)}% of the ring, holds ${counts.get(s.id)}`,
+    text: `${s.id} owns ${shown[i]}% of the ring, holds ${counts.get(s.id)}`,
     fraction: counts.get(s.id) / most,
   }));
 }
