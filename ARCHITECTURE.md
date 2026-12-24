@@ -97,14 +97,18 @@ wrangler.toml                 Cloudflare Worker static-asset config
 
 ## 3. The build pipeline
 
-Six stages. CI runs all six; a non-zero exit at any stage blocks the deploy.
+Six stages, plus two sandbox test steps (§11). CI runs all eight; a non-zero exit at
+any step blocks the deploy.
 
 ```bash
 node tools/check-dsa.mjs
 python3 tools/check-python.py
 node tools/check-motion.mjs
+node --test tools/sandbox.test.mjs
 cd tools && node render-diagrams.mjs && node build-site.mjs && cd ..
 node tools/check-site.mjs
+node --test tools/sandbox-browser.test.mjs
+node tools/check-sandbox.mjs
 ```
 
 ### Stage 0a — `check-dsa.mjs`
@@ -700,3 +704,103 @@ follow automatically.
 **Change the design** — everything visual is `tools/template/site.css`. It is copied
 verbatim into `site/assets/`, so a CSS-only change needs `build-site.mjs` but not a
 re-render of diagrams.
+
+---
+
+## 11. Sandbox figures
+
+A sandbox figure is an ordinary diagram that, in a browser that can draw it, is
+replaced by a three.js scene the reader can change. The markdown is untouched: the
+build recognises the diagram by its image path and wraps it. If anything fails, the
+static diagram is still in the page.
+
+**Registry.** `content/visuals/sandboxes.json` is a list of entries with `id`,
+`scene`, `asset`, `title`, `description` and an optional `preset`. `asset` is the
+repository path of the image the entry replaces, the same key `walkthroughs.json`
+uses. `tools/sandbox-registry.mjs` validates it at build time: every field present,
+ids lowercase and unique, one entry per asset, an asset that is not also a
+walkthrough, and a scene file and an asset that exist. A bad entry stops the build.
+
+**What the build emits.** `tools/sandbox-assets.mjs` copies `tools/template/sandbox/`
+(the loader, the kit, the scenes and the stylesheet) to `site/assets/sandbox/<hash>/`
+and bundles three.js into one minified module, `site/assets/vendor/three-<version>.<hash>.min.js`.
+Both URLs are named by content: the first by the sandbox files, the second by the
+three.js version, the esbuild version, the build options and the export list, so a
+changed file always has a new URL and correctness never depends on cache headers.
+Only pages that carry a sandbox figure get the stylesheet and a
+`<script type="module" data-sandbox-loader data-three="...">`; every other page
+references nothing under `/assets/sandbox/` or `/assets/vendor/`. The figure gets
+`data-sandbox="<id>"` and a JSON block holding `{ id, scene, title, description, preset }`.
+Nothing is fetched from a CDN, at build time or run time.
+
+**The three.js export list.** `tools/sandbox-three-entry.mjs` re-exports only the names
+the sandbox uses, which keeps the bundle small. Modules never import `three` by
+specifier. They receive it as the `THREE` object and write `THREE.Name`, so a test can
+read the names by text: every name used must be exported and every name exported must
+be used.
+
+**Loader states.** `loader.js` watches each `figure[data-sandbox]` and sets
+`data-sandbox-state` on it:
+
+| State | Meaning |
+|---|---|
+| `static` | the browser has no WebGL 2. The figure is left exactly as built. |
+| `waiting` | Save-Data is on. A "Load the 3D sandbox" button lets the reader choose. |
+| `loading` | within 300px of the screen, so three.js, the kit and the scene are being fetched. |
+| `ready` | mounted. A toggle swaps the sandbox and the diagram, and full size is offered only for the diagram. |
+| `failed` | a fetch, the mount or the WebGL context failed. The scene is disposed, the diagram returns, and a note says so. |
+
+**The scene contract.** A scene is `tools/template/sandbox/scenes/<name>.js` and exports
+`mount(host, { kit, THREE, preset, reducedMotion })`, which may be async and returns
+`{ dispose() }`. It builds objects with `THREE.*`, makes its controls with the kit, and
+keeps its rules in a separate `<name>.model.js` with no DOM and no three.js, so the
+unit tests can run it in Node. Controls change only the model. The picture reads the
+model each frame and moves toward it.
+
+**The kit.** `createKit(THREE)` in `kit.js`, plus the exported `BLUEPRINT` colours:
+
+- `kit.stage(host, { label, radius })` makes the blueprint stage, with a camera that
+  turns by drag and by arrow keys (Home resets), and returns `{ el, scene, reducedMotion,
+  label(text, className, getPosition), onFrame(fn), invalidate(), dispose() }`. The render
+  loop draws only while something moves or is dragged, and stops when the figure is
+  off-screen or the tab is hidden.
+- `kit.solid(color)` and `kit.outline(geometry)` make materials and edge lines the kit
+  disposes for you.
+- `kit.controls(host)` makes the panel under the stage: `button`, `stops` (a slider over
+  fixed stops), `group`, `tally`, `status` (a live region) and `note`.
+- `kit.dispose()` releases every live stage and everything the kit made, including a
+  stage a scene created before it threw.
+
+**Dev harness.** `cd tools && npm run sandbox:dev -- [scene]` (that is `node sandbox-dev.mjs [scene]`)
+serves a local page that runs the real loader, figure chrome and themes against a scene,
+on port 8900. Scenes under `tools/sandbox-fixtures/scenes/` load there too.
+
+**Gates.** Two beyond the unit tests, both run after the build:
+
+- `tools/sandbox-browser.test.mjs` (`node --test`) drives the loader in Puppeteer's
+  Chrome against fixture scenes and the real ring: lazy loading, the toggle, no WebGL,
+  Save-Data, failed fetches, a throwing scene, a lost context, scroll anchoring, motion
+  that stops, reduced motion, themes and a 360px phone.
+- `tools/check-sandbox.mjs` opens every built page that carries a sandbox and uses each
+  figure as a reader would: add and remove a database, move the slider, use the toggle,
+  and fail on any page error or on a state other than `ready`. `--shots <dir>` also
+  writes light, dark and phone screenshots.
+
+`tools/sandbox.test.mjs` is the unit gate: the models, the build helpers, the registry,
+the export list and the budgets, which are gzip level 9: the loader 3,072 bytes, the kit,
+scenes, models and stylesheet together 20,480, and the three.js file 204,800.
+`npm run test:sandbox` runs both test files.
+
+### Adding a sandbox
+
+1. **Scene model, with tests.** Write `scenes/<name>.model.js` with the rules and the
+   reader-facing sentences, computed from the model, and test it in `sandbox.test.mjs`.
+2. **Scene module.** Write `scenes/<name>.js` exporting `mount`, using the kit for the
+   stage and controls. Try it with `npm run sandbox:dev -- <name>`.
+3. **three.js names.** Add any new `THREE.Name` you use to the export list in
+   `tools/sandbox-three-entry.mjs`, and remove any you no longer use. The tests check
+   both directions.
+4. **Registry entry.** Add the entry to `content/visuals/sandboxes.json`, pointing
+   `asset` at the diagram it replaces.
+5. **Gates.** Run the eight commands in §3 and check the screenshots from
+   `node tools/check-sandbox.mjs --shots <dir>`.

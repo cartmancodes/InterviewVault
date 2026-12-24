@@ -9,7 +9,9 @@
   "scripts": {
     "build": "node build-site.mjs",
     "check:dsa": "node check-dsa.mjs",
-    "test:dsa": "node --test check-dsa.test.mjs"
+    "test:dsa": "node --test check-dsa.test.mjs",
+    "sandbox:dev": "node sandbox-dev.mjs",
+    "test:sandbox": "node --test sandbox.test.mjs sandbox-browser.test.mjs"
   },
   "dependencies": {
     "esbuild": "0.28.2",

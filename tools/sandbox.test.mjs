@@ -283,3 +283,16 @@ test('the three.js file name depends on esbuild and the build options as well as
   assert.notEqual(input, threeHashInput({ threeVersion: '0.0.1', entrySource: 'export {}', options: { ...THREE_BUILD_OPTIONS, minify: false } }));
   assert.ok(!('entryPoints' in THREE_BUILD_OPTIONS) && !('outfile' in THREE_BUILD_OPTIONS));
 });
+
+test('the export list holds no three.js name the sandbox does not use', () => {
+  const exported = fs.readFileSync(new URL('./sandbox-three-entry.mjs', import.meta.url), 'utf8')
+    .match(/export\s*\{([^}]*)\}/)[1].split(',').map(s => s.trim()).filter(Boolean);
+  const used = new Set(sandboxFiles().filter(f => f.endsWith('.js'))
+    .flatMap(f => [...fs.readFileSync(f, 'utf8').matchAll(/\bTHREE\.([A-Z]\w*)/g)].map(m => m[1])));
+  assert.deepEqual(exported.filter(name => !used.has(name)), []);
+});
+
+test('kit, scene, model and stylesheet together stay within budget', () => {
+  const total = sandboxFiles().filter(f => path.basename(f) !== 'loader.js').reduce((sum, f) => sum + gz(f), 0);
+  assert.ok(total <= 20480, `${total} bytes gzip`);
+});
