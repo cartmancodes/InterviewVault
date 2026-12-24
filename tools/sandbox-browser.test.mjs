@@ -303,3 +303,9 @@ test('the controls have names, and the status is announced', () => ringPage({ se
 test('the ring fits a 360 px phone', () => ringPage({ servers: 4, virtualNodes: 3 }, async page => {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
 }, { width: 360, height: 740 }));
+
+test('ring labels use the blueprint label colour', () => ringPage({ servers: 3, virtualNodes: 3 }, async page => {
+  await waitSettled(page);
+  const colours = await page.$$eval('.ring-tick, .ring-node', els => [...new Set(els.map(el => `${el.className.split(' ').pop()} ${getComputedStyle(el).color}`))].sort());
+  assert.deepEqual(colours, ['ring-node rgb(234, 243, 255)', 'ring-tick rgb(234, 243, 255)']);
+}));
