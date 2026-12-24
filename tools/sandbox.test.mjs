@@ -1,0 +1,135 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRing, ringFrom, hash32, positionOf, describe, tallyRows,
+  LIMITS, VNODE_STOPS, COLORS, KEY_SEED } from './template/sandbox/scenes/hash-ring.model.js';
+import { chooseSeed } from './calibrate-hash-ring.mjs';
+
+const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
+const two = () => ringFrom({
+  servers: [{ id: 'DB1', positions: [10, 60] }, { id: 'DB2', positions: [30, 80] }],
+  keys: [[5, 1], [20, 3], [50, 5], [70, 2], [90, 4]].map(([pos, hash], i) => ({ id: `k${i}`, pos, hash })),
+});
+
+test('a key belongs to the first virtual node at or after it, wrapping past the end', () => {
+  const ring = two();
+  assert.equal(ring.ownerOf(10).pos, 10);
+  assert.equal(ring.ownerOf(10.01).pos, 30);
+  assert.equal(ring.ownerOf(90).pos, 10);
+  assert.deepEqual([...ring.counts()], [['DB1', 3], ['DB2', 2]]);
+  assert.deepEqual([...ring.assignment()].map(([id, a]) => [id, a.vnode.pos, a.slot]),
+    [['k0', 10, 0], ['k1', 30, 0], ['k2', 60, 0], ['k3', 80, 0], ['k4', 10, 1]]);
+});
+
+test('shares come from arc lengths and sum to 1', () => {
+  const ring = two();
+  near(ring.shares().get('DB1'), 0.6);
+  near(ring.shares().get('DB2'), 0.4);
+  near(ring.spread(), 20);
+  near([...createRing().shares().values()].reduce((a, b) => a + b, 0), 1);
+});
+
+test('removing a database moves only its keys, and modulo hashing is counted on the same keys', () => {
+  const ring = two();
+  const report = ring.removeServer('DB2');
+  assert.deepEqual({ ...report, transfers: [...report.transfers] },
+    { kind: 'remove', serverId: 'DB2', total: 5, moved: 2, movedModulo: 3, transfers: [['DB1', 2]] });
+  assert.equal(ring.last, report);
+  for (const id of ['DB1', 'DB2', 'DB3']) {
+    const hashed = createRing();
+    const held = hashed.counts().get(id);
+    assert.equal(hashed.removeServer(id).moved, held);
+  }
+});
+
+test('adding a database only pulls keys onto the new database', () => {
+  const ring = createRing();
+  const before = new Map([...ring.assignment()].map(([id, a]) => [id, a.vnode.serverId]));
+  const report = ring.addServer();
+  assert.equal(report.serverId, 'DB4');
+  const changed = [...ring.assignment()].filter(([id, a]) => a.vnode.serverId !== before.get(id));
+  assert.ok(changed.every(([, a]) => a.vnode.serverId === 'DB4'));
+  assert.equal(report.moved, changed.length);
+  assert.equal([...report.transfers.values()].reduce((a, b) => a + b, 0), report.moved);
+  assert.equal(ring.servers.at(-1).color, COLORS[3]);
+});
+
+test('the lowest free database name is reused', () => {
+  const ring = createRing();
+  ring.removeServer('DB2');
+  assert.equal(ring.addServer().serverId, 'DB2');
+});
+
+test('limits hold and are reported as null, not thrown', () => {
+  const ring = createRing();
+  while (ring.servers.length < LIMITS.maxServers) assert.ok(ring.addServer());
+  assert.equal(ring.addServer(), null);
+  while (ring.keys.length < LIMITS.maxKeys) assert.equal(ring.addKeys().added, LIMITS.keyBatch);
+  assert.equal(ring.addKeys(), null);
+  while (ring.servers.length > LIMITS.minServers) assert.ok(ring.removeServer(ring.servers[0].id));
+  assert.equal(ring.removeServer(ring.servers[0].id), null);
+  assert.equal(ring.removeServer('DB9'), null);
+  assert.throws(() => ring.setVirtualNodes(5), RangeError);
+});
+
+test('positions are hashed, named DBn-vnK, deterministic and inside the ring', () => {
+  const a = createRing(), b = createRing();
+  assert.deepEqual(a.servers, b.servers);
+  assert.deepEqual(a.keys, b.keys);
+  assert.equal(a.servers[0].positions[0], positionOf('DB1-vn1'));
+  assert.equal(a.keys[0].hash, hash32(`${KEY_SEED}0`));
+  for (const stop of VNODE_STOPS) {
+    const report = a.setVirtualNodes(stop);
+    assert.equal(report.virtualNodes, stop);
+    assert.ok(a.servers.every(s => s.positions.length === stop));
+    assert.ok(a.vnodes().every(v => v.pos >= 0 && v.pos < 100 && Math.abs(v.pos * 100 - Math.round(v.pos * 100)) < 1e-6));
+  }
+});
+
+test('changing virtual nodes reports the spread before and after', () => {
+  const ring = createRing();
+  const previous = ring.spread();
+  const report = ring.setVirtualNodes(8);
+  near(report.previousSpread, previous);
+  near(report.spread, ring.spread());
+});
+
+test('every change raises the version, and reset restores the start', () => {
+  const ring = createRing({ servers: 4 });
+  const fresh = JSON.stringify([ring.servers, ring.keys, ring.virtualNodes]);
+  let version = ring.version;
+  for (const change of [() => ring.addServer(), () => ring.removeServer('DB1'), () => ring.addKeys(),
+    () => ring.setVirtualNodes(16), () => ring.reset()]) {
+    change();
+    assert.ok(ring.version > version);
+    version = ring.version;
+  }
+  assert.equal(JSON.stringify([ring.servers, ring.keys, ring.virtualNodes]), fresh);
+  assert.equal(ring.last.kind, 'reset');
+});
+
+test('sentences are built from the report', () => {
+  const ring = two();
+  assert.deepEqual(describe(ring), { strong: '5 keys on 2 databases.', rest: 'Remove a database and watch which stacks move.' });
+  assert.deepEqual(tallyRows(ring).map(r => [r.text, r.color]),
+    [['DB1 owns 60% of the ring, holds 3', COLORS[0]], ['DB2 owns 40% of the ring, holds 2', COLORS[1]]]);
+  near(tallyRows(ring)[1].fraction, 2 / 3);
+  ring.removeServer('DB2');
+  assert.deepEqual(describe(ring), { strong: 'Removing DB2 moved 2 of 5 keys.',
+    rest: "With hash mod N, the same change would have moved 3 of 5. DB2's keys went to DB1 (2)." });
+  assert.equal(describe(ringFrom({ servers: [{ id: 'DB1', positions: [10] }], keys: [] })).strong, '0 keys on 1 database.');
+  const hashed = createRing();
+  hashed.addKeys();
+  assert.deepEqual(describe(hashed), { strong: '10 more keys, 40 in all.',
+    rest: 'Each one walked clockwise to the first virtual node after its position.' });
+  const r = hashed.setVirtualNodes(1);
+  const shares = [...hashed.shares().values()].map(s => Math.round(s * 100));
+  assert.deepEqual(describe(hashed), { strong: '1 virtual node per database.',
+    rest: `Shares now run from ${Math.min(...shares)}% to ${Math.max(...shares)}%, a spread of ${Math.round(r.spread)} points. Before, the spread was ${Math.round(r.previousSpread)} points.` });
+  const added = hashed.addServer();
+  assert.match(describe(hashed).strong, new RegExp(`^Adding DB4 moved ${added.moved} of 40 keys\\.$`));
+  assert.match(describe(hashed).rest, added.moved ? /DB4 took keys from DB\d \(\d+\)/ : /DB4 took no keys\.$/);
+});
+
+test('the starting key set is typical, not flattering', () => {
+  assert.equal(KEY_SEED, chooseSeed());
+});
