@@ -14,6 +14,7 @@ const FIXTURES = path.join(here, 'sandbox-fixtures');
 const VISUALS = path.join(here, '..', 'content', 'visuals');
 const POSTER = '/content/visuals/virtual-node-ring.svg';
 const BASE = '/assets/sandbox/dev/';
+export const ALT = 'A hash ring with three databases, each placed at several virtual node positions.';
 
 // three.js takes a few seconds to build, so each process builds it once.
 let built = null;
@@ -29,9 +30,9 @@ function three() {
 
 function page(figures, urls) {
   const markup = figures.map(({ scene, preset }, i) => renderFigure({
-    id: `harness-${i}`, title: `Harness figure ${i + 1}: ${scene}`, src: POSTER, kind: 'Sandbox',
-    alt: 'A hash ring with three databases, each placed at several virtual node positions.',
-    sandbox: { id: `harness-${i}`, scene, title: scene, description: `The ${scene} scene, mounted by the dev harness.`, preset },
+    id: `harness-${i}`, title: `Harness figure ${i + 1}: ${scene}`, src: POSTER, kind: 'Interactive sandbox',
+    alt: ALT,
+    sandbox: { id: `harness-${i}`, scene, title: `Sandbox ${i + 1}: ${scene}`, description: `The ${scene} scene, mounted by the dev harness.`, preset },
   })).join('\n');
   return `<!DOCTYPE html>
 <html lang="en">

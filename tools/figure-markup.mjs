@@ -32,7 +32,7 @@ export function renderFigure({ id, title, src, svg, alt, kind = 'Diagram', walkt
   const captionId = `${id}-caption`;
   const titleId = `${id}-title`;
   const safe = escapeHtml;
-  const description = sandbox?.description || walkthrough?.description || alt || title;
+  const description = walkthrough?.description || alt || title;
   const content = svg
     ? svg.replace(/<svg\b([^>]*)>/, (_, attrs) => `<svg${attrs.replace(/\s(?:role|aria-label|aria-labelledby|aria-describedby|tabindex)="[^"]*"/g, '')} role="img" aria-labelledby="${titleId} ${captionId}">`)
     : `<img src="${safe(src)}" alt="${safe(alt || title)}" loading="lazy" decoding="async">`;

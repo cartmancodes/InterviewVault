@@ -1,6 +1,6 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startHarness } from './sandbox-dev.mjs';
+import { startHarness, ALT } from './sandbox-dev.mjs';
 import { launchBrowser, openPage, showFigure, waitState, waitSettled } from './sandbox-browser.mjs';
 
 let browser;
@@ -44,7 +44,8 @@ test('the toggle swaps diagram and sandbox, and full size is only offered for th
     await page.click('.sandbox-toggle');
     assert.ok(await visible(page, '.figure-viewport'));
     assert.ok(await visible(page, '.figure-expand'));
-    assert.equal(await page.$eval('.sandbox-toggle', b => `${b.textContent}|${b.getAttribute('aria-pressed')}`), 'Show the sandbox|true');
+    // The label says what a press does, so the button carries no pressed state as well.
+    assert.equal(await page.$eval('.sandbox-toggle', b => `${b.textContent}|${b.getAttribute('aria-pressed')}`), 'Show the sandbox|null');
     await page.click('.figure-expand');
     assert.ok(!(await visible(page, '.figure-dialog .sandbox-toggle')));
     await page.click('.figure-dialog [data-close]');
@@ -52,11 +53,54 @@ test('the toggle swaps diagram and sandbox, and full size is only offered for th
     assert.ok(await visible(page, '.sandbox-host canvas'));
   }));
 
+test('the heading and caption are the diagram\'s own unless the sandbox is showing', () =>
+  harness([probe()], async page => {
+    const sandbox = ['Sandbox 1: probe', 'The probe scene, mounted by the dev harness.'];
+    assert.deepEqual(await words(page), DIAGRAM_WORDS);
+    assert.equal(await page.$eval('.figure-kind', el => el.textContent), 'Interactive sandbox');
+    await showFigure(page); await waitState(page, 'ready');
+    assert.deepEqual(await words(page), sandbox);
+    await page.click('.sandbox-toggle');
+    assert.deepEqual(await words(page), DIAGRAM_WORDS);
+    await page.click('.sandbox-toggle');
+    assert.deepEqual(await words(page), sandbox);
+  }));
+
+// Hold three.js back until the test lets it through.
+const holdThree = page => {
+  page.held = [];
+  page.release = () => page.held.splice(0).forEach(r => r.continue());
+  return page.setRequestInterception(true).then(() => page.on('request', r => {
+    if (r.url().includes('/assets/vendor/')) page.held.push(r); else r.continue();
+  }));
+};
+
+test('opening full size during a slow load keeps the diagram in the dialog, and the sandbox can be shown after', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'loading');
+    await page.click('.figure-expand');
+    assert.ok(await page.$eval('figure[data-sandbox]', f => !!f.closest('dialog[open]')));
+    page.release();
+    await waitState(page, 'ready');
+    assert.ok(await page.$eval('figure[data-sandbox]', f => !!f.closest('dialog[open]')));
+    assert.ok(await visible(page, '.figure-dialog .figure-viewport'));
+    assert.ok(!(await visible(page, '.figure-dialog .sandbox-host')));
+    assert.deepEqual(await words(page), DIAGRAM_WORDS);
+    await page.click('.figure-dialog [data-close]');
+    await page.waitForFunction(() => !document.querySelector('figure[data-sandbox]').closest('dialog'));
+    assert.equal(await page.$eval('.sandbox-toggle', b => b.textContent), 'Show the sandbox');
+    await page.click('.sandbox-toggle');
+    assert.ok(await visible(page, '.sandbox-host canvas'));
+    assert.ok(!(await visible(page, '.figure-viewport')));
+    assert.deepEqual(await words(page), ['Sandbox 1: probe', 'The probe scene, mounted by the dev harness.']);
+  }, { before: holdThree }));
+
 test('without WebGL the figure stays exactly as built', () =>
   harness([probe()], async page => {
     await showFigure(page); await waitState(page, 'static');
     assert.equal(await page.$('.sandbox-host, .sandbox-note, .sandbox-toggle'), null);
     assert.ok(await visible(page, '.figure-viewport'));
+    assert.deepEqual(await words(page), DIAGRAM_WORDS);
   }, { before: page => page.evaluateOnNewDocument(() => { HTMLCanvasElement.prototype.getContext = () => null; }) }));
 
 test('with Save-Data the reader chooses to load', () =>
@@ -68,15 +112,22 @@ test('with Save-Data the reader chooses to load', () =>
     await page.click('.sandbox-load');
     await waitState(page, 'ready');
     assert.equal(await page.$('.sandbox-load'), null);
+    assert.equal(await page.evaluate(() => document.activeElement?.className), 'sandbox-toggle');
   }, { before: page => page.evaluateOnNewDocument(() => Object.defineProperty(navigator, 'connection', { value: { saveData: true } })) }));
 
 const FAILED = 'The 3D sandbox could not load. The diagram above still shows the idea.';
+const words = (page, i = 0) => page.$$eval('figure[data-sandbox]', (f, i) =>
+  [f[i].querySelector('.figure-heading strong').textContent, f[i].querySelector('figcaption').textContent], i);
+const DIAGRAM_WORDS = ['Harness figure 1: probe', ALT];
 const assertFailed = async page => {
   await waitState(page, 'failed');
   assert.ok(await visible(page, '.figure-viewport'));
   assert.ok(await visible(page, '.figure-expand'));
   assert.equal(await page.$('.sandbox-host, .sandbox-toggle'), null);
   assert.deepEqual(await page.$$eval('p.sandbox-note', ps => ps.map(p => p.textContent)), [FAILED]);
+  const [heading, caption] = await words(page);
+  assert.match(heading, /^Harness figure 1: /);
+  assert.equal(caption, ALT);
 };
 
 test('a scene that cannot be fetched leaves the diagram and says so', async () => {
@@ -85,10 +136,14 @@ test('a scene that cannot be fetched leaves the diagram and says so', async () =
   try { await showFigure(page); await assertFailed(page); } finally { await page.close(); await server.close(); }
 });
 
-test('a scene that throws while mounting leaves the diagram and says so', async () => {
+test('a scene that throws while mounting leaves the diagram and says so, and warns why', async () => {
   const server = await startHarness({ figures: [probe({ throw: true })], fixtures: true });
-  const page = await openPage(browser, server.url);
-  try { await showFigure(page); await assertFailed(page); } finally { await page.close(); await server.close(); }
+  const warnings = [];
+  const page = await openPage(browser, server.url, { before: page => page.on('console', m => { if (m.type() === 'warn') warnings.push(m.text()); }) });
+  try {
+    await showFigure(page); await assertFailed(page);
+    assert.ok(warnings.some(w => w.includes('harness-0') && w.includes('probe: told to throw')), warnings.join('\n'));
+  } finally { await page.close(); await server.close(); }
 });
 
 test('a lost WebGL context falls back to the diagram', () =>

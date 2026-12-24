@@ -207,7 +207,7 @@ function renderDoc(doc) {
     const assetSvg = repoRel?.endsWith('.svg') ? readFileSync(path.join(REPO, repoRel), 'utf8') : null;
     const title = walkthrough?.title || (alt && alt.length <= 90 && !/^(image|diagram|screenshot)(?: \d+)?$/i.test(alt) ? alt : section);
     if (sandbox) hasSandbox = true;
-    return renderFigure({ id: `figure-image-${++figureNumber}`, title: sandbox ? sandbox.title : title, src: newSrc, alt,
+    return renderFigure({ id: `figure-image-${++figureNumber}`, title, src: newSrc, alt,
       kind: sandbox ? 'Interactive sandbox' : walkthrough ? 'Interactive explanation' : /\.svg$/i.test(src) ? 'Diagram' : 'Reference image',
       svg: walkthrough ? assetSvg : null, labels: assetSvg ? extractSvgLabels(assetSvg) : [], walkthrough, sandbox });
   });

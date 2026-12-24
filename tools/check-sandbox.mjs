@@ -81,9 +81,19 @@ async function useFigure(page, index, label, problems) {
   const toggle = await figure.$('.sandbox-toggle');
   if (!toggle) fail('no .sandbox-toggle button');
   else {
+    // The heading and caption are the entry's while the sandbox shows, and the
+    // diagram's own while the diagram does.
+    const entryWords = () => figure.evaluate(f => {
+      const entry = JSON.parse(f.querySelector('.figure-sandbox').textContent);
+      return f.querySelector('.figure-heading strong').textContent === entry.title
+        && f.querySelector('figcaption').textContent === entry.description;
+    });
     try {
+      if (!(await entryWords())) fail('the sandbox is showing without its own title and description');
       await toggle.click();
+      if (await entryWords()) fail('the diagram is showing with the sandbox\'s title and description');
       await toggle.click();
+      if (!(await entryWords())) fail('the sandbox is showing again without its own title and description');
       await waitSettled(page, index, SETTLE_MS);
       await drawn('after toggling back to the sandbox');
     } catch (error) { fail(`toggle: ${error.message}`); }

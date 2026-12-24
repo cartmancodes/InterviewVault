@@ -35,10 +35,15 @@ function keepPlace(figure, change) {
   });
 }
 
-async function load(figure) {
+// While the sandbox shows, the heading and caption are the entry's. Otherwise
+// they are the diagram's own, as built.
+async function load(figure, { focus = false } = {}) {
   const viewport = figure.querySelector('.figure-viewport');
   const expand = figure.querySelector('.figure-expand');
+  const heading = figure.querySelector('.figure-heading strong');
   const caption = figure.querySelector('figcaption');
+  const own = [heading.textContent, caption.textContent];
+  const words = ([title, text]) => { heading.textContent = title; caption.textContent = text; };
   let host = null, toggle = null, mounted = null, kit = null, failed = false;
   // The kit also reaches a stage that a scene made before it threw.
   const dispose = () => {
@@ -46,14 +51,16 @@ async function load(figure) {
     try { kit?.dispose(); } catch { /* As above. */ }
     mounted = null;
   };
-  const fail = () => {
+  const fail = reason => {
     if (failed) return;
     failed = true;
+    console.warn(`Sandbox ${figure.dataset.sandbox} fell back to the diagram:`, reason);
     dispose();
     host?.remove();
     toggle?.remove();
     viewport.hidden = false;
     expand.hidden = false;
+    words(own);
     figure.dataset.sandboxState = 'failed';
     if (!figure.querySelector(':scope > p.sandbox-note')) {
       const note = element('p', 'sandbox-note', FAILED);
@@ -73,30 +80,37 @@ async function load(figure) {
     host = document.createElement('div');
     host.className = 'sandbox-host';
     host.hidden = true;
-    host.addEventListener('sandbox:lost', fail);
+    host.addEventListener('sandbox:lost', () => fail('the WebGL context was lost'));
     viewport.after(host);
     mounted = await scene.mount(host, { kit, THREE, preset: entry.preset, reducedMotion: motion.matches });
     if (failed) return dispose();   // the context was lost while the scene was mounting
     await nextFrame();
     await nextFrame();
     if (failed) return;
-    toggle = element('button', 'sandbox-toggle', 'Show the diagram');
+    toggle = element('button', 'sandbox-toggle', '');
     toggle.type = 'button';
-    const show = diagram => {
+    let diagram;
+    const show = next => {
+      diagram = next;
       viewport.hidden = !diagram;
       host.hidden = diagram;
       expand.hidden = !diagram;
       toggle.textContent = diagram ? 'Show the sandbox' : 'Show the diagram';
-      toggle.setAttribute('aria-pressed', String(diagram));
+      words(diagram ? own : [entry.title, entry.description]);
     };
-    toggle.addEventListener('click', () => keepPlace(figure, () => show(toggle.getAttribute('aria-pressed') !== 'true')));
+    toggle.addEventListener('click', () => keepPlace(figure, () => show(!diagram)));
+    // The full-size dialog holds the diagram only: a figure in it keeps the
+    // diagram, and the toggle offers the sandbox once the dialog closes.
+    const zoomed = !!figure.closest('dialog');
     keepPlace(figure, () => {
-      show(false);
+      show(zoomed);
       expand.before(toggle);
     });
     figure.dataset.sandboxState = 'ready';
-  } catch {
-    fail();
+    // The pressed "Load" button is gone, so give the keyboard the toggle.
+    if (focus && document.activeElement === document.body) toggle.focus();
+  } catch (error) {
+    fail(error);
   }
 }
 
@@ -108,7 +122,7 @@ function approach(figure) {
     const note = element('div', 'sandbox-note', '');
     const button = element('button', 'sandbox-load', 'Load the 3D sandbox');
     button.type = 'button';
-    button.addEventListener('click', () => { note.remove(); load(figure); });
+    button.addEventListener('click', () => { note.remove(); load(figure, { focus: true }); });
     note.append(button);
     figure.querySelector('figcaption').after(note);
   } else load(figure);

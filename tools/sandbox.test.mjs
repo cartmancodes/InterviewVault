@@ -162,11 +162,14 @@ test('the registry rejects entries the build could not honour', () => {
 });
 
 test('a sandbox figure is the static figure plus a mount point and its entry', () => {
-  const markup = renderFigure({ id: 'f1', title: 'Change the ring', src: '/a.svg', alt: 'A ring', kind: 'Interactive sandbox',
+  const markup = renderFigure({ id: 'f1', title: 'A ring diagram', src: '/a.svg', alt: 'A ring', kind: 'Interactive sandbox',
     labels: ['DB1'], sandbox: entry({ description: 'Add </script> a database' }) });
   assert.match(markup, /<figure class="content-figure has-sandbox" id="f1" data-sandbox="ring-a"/);
   assert.match(markup, /<img src="\/a\.svg" alt="A ring"/);
-  assert.match(markup, /<figcaption id="f1-caption">Add &lt;\/script&gt; a database<\/figcaption>/);
+  // The built heading and caption are the diagram's own. The loader shows the entry's only with the sandbox.
+  assert.match(markup, /<span class="figure-kind">Interactive sandbox<\/span><strong id="f1-title">A ring diagram<\/strong>/);
+  assert.match(markup, /<figcaption id="f1-caption">A ring<\/figcaption>/);
+  assert.equal(markup.replace(/<script[\s\S]*?<\/script>/g, '').includes('a database'), false);
   assert.match(markup, /Read diagram labels/);
   const json = markup.match(/<script type="application\/json" class="figure-sandbox">([\s\S]*?)<\/script>/)[1];
   assert.deepEqual(JSON.parse(json), { id: 'ring-a', scene: 'hash-ring', title: 'Change the ring',

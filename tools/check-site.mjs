@@ -297,18 +297,31 @@ for (const file of pages) {
     if (loaders.length !== 1) problems.push(`${rel}: expected exactly one data-sandbox-loader script, found ${loaders.length}`);
     if (sheets.length !== 1) problems.push(`${rel}: expected exactly one sandbox.css link, found ${sheets.length}`);
     const base = (loaders[0]?.[0].match(/\ssrc="(\/assets\/sandbox\/[^"]*\/)loader\.js"/) || [])[1];
-    for (const m of html.matchAll(/<script\b[^>]*\bclass="figure-sandbox"[^>]*>([\s\S]*?)<\/script>/g)) {
+    for (const [markup] of html.matchAll(/<figure\b[^>]*\bdata-sandbox="[^"]*"[\s\S]*?<\/figure>/g)) {
       sandboxCount++;
+      const text = pattern => (markup.match(pattern)?.[1] ?? '').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"').replace(/&amp;/g, '&');
       let figure;
       try {
-        figure = JSON.parse(m[1]);
+        figure = JSON.parse(markup.match(/<script\b[^>]*\bclass="figure-sandbox"[^>]*>([\s\S]*?)<\/script>/)?.[1]);
       } catch (err) {
-        problems.push(`${rel}: invalid figure-sandbox payload — ${err.message}`);
+        problems.push(`${rel}: invalid or missing figure-sandbox payload — ${err.message}`);
         continue;
       }
       sandboxFigures.set(figure.id, [...(sandboxFigures.get(figure.id) || []), rel]);
       if (base && !existsSync(path.join(SITE, base, 'scenes', `${figure.scene}.js`))) {
         problems.push(`${rel}: sandbox ${figure.id} has no scene file ${base}scenes/${figure.scene}.js`);
+      }
+      // As built, the figure is the static diagram, so it keeps the diagram's own
+      // heading and caption. The loader shows the entry's only with the sandbox.
+      if (text(/<span class="figure-kind">([^<]*)<\/span>/) !== 'Interactive sandbox') {
+        problems.push(`${rel}: sandbox ${figure.id} is not labelled "Interactive sandbox"`);
+      }
+      if (text(/<strong id="[^"]*-title">([^<]*)<\/strong>/) === figure.title) {
+        problems.push(`${rel}: sandbox ${figure.id} is built with the sandbox's title, not the diagram's`);
+      }
+      if (text(/<figcaption\b[^>]*>([^<]*)<\/figcaption>/) === figure.description) {
+        problems.push(`${rel}: sandbox ${figure.id} is built with the sandbox's description, not the diagram's caption`);
       }
     }
   } else if (/\/assets\/(?:sandbox|vendor)\//.test(html)) {
