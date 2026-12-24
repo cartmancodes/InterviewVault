@@ -234,6 +234,7 @@ test('the page tags carry the three.js URL to the loader', () => {
 });
 
 import { BLUEPRINT } from './template/sandbox/kit.js';
+import { BAND_OPACITY } from './template/sandbox/scenes/hash-ring.js';
 import { SANDBOX_SOURCE } from './sandbox-assets.mjs';
 
 const luminance = hex => { const [r, g, b] = hex.slice(1).match(/../g).map(c => parseInt(c, 16) / 255)
@@ -242,10 +243,19 @@ const contrast = (a, b) => { const [hi, lo] = [luminance(a), luminance(b)].sort(
 const sandboxFiles = (dir = SANDBOX_SOURCE) => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e =>
   e.isDirectory() ? sandboxFiles(path.join(dir, e.name)) : /\.(js|css)$/.test(e.name) ? [path.join(dir, e.name)] : []);
 
+// The arc bands are see-through, so what the reader sees is the colour blended
+// over the stage (WebGL blends the sRGB values), and that is what must reach 3:1.
+const over = (hex, under, opacity) => '#' + [0, 1, 2].map(i => Math.round(parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16) * opacity
+  + parseInt(under.slice(1 + i * 2, 3 + i * 2), 16) * (1 - opacity)).toString(16).padStart(2, '0')).join('');
+
 test('labels and database colours are readable on the blue stage', () => {
   assert.equal(BLUEPRINT.stage, '#1C4C86');
   assert.ok(contrast(BLUEPRINT.line, BLUEPRINT.stage) >= 4.5);
   for (const color of COLORS) assert.ok(contrast(color, BLUEPRINT.stage) >= 3, color);
+  for (const color of COLORS) {
+    const drawn = over(color, BLUEPRINT.stage, BAND_OPACITY);
+    assert.ok(contrast(drawn, BLUEPRINT.stage) >= 3, `${color} drawn at ${BAND_OPACITY} is ${drawn}, ${contrast(drawn, BLUEPRINT.stage).toFixed(2)}:1`);
+  }
 });
 
 test('sandbox modules reach three.js only through THREE, and only names in the export list', () => {

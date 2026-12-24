@@ -16,7 +16,7 @@ const RATE = 14;           // easing per second for drops, hops and growth
 const WALK = 2.4;          // walking speed in radians per second...
 const WALK_TIME = 0.8;     // ...raised so that no walk takes longer than this
 const TAU = Math.PI * 2;
-export const BAND_OPACITY = 0.6;   // the arc bands are drawn this opaque over the stage
+export const BAND_OPACITY = 0.85;   // so each band, blended over the stage, still meets 3:1 against it
 const NOTE = 'Positions here come from a real hash, so they differ from the hand-placed diagram. More virtual nodes even out the shares on average, though one ring can get less even between two stops.';
 
 const angleOf = pos => pos / 100 * TAU;

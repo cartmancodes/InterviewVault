@@ -193,6 +193,48 @@ test('the view turns from the keyboard and Home puts it back', () =>
     assert.ok(await page.$eval('.sandbox-stage', el => document.getElementById(el.getAttribute('aria-describedby')).textContent.includes('arrow keys')));
   }));
 
+test('after many turns, Home takes the short way back', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'ready'); await waitSettled(page);
+    const where = () => page.$eval('.sandbox-labels > *', el => el.getBoundingClientRect().left);
+    const start = await where();
+    await page.focus('.sandbox-stage');
+    // 63 steps of 0.1 is one full turn and a hair more: the view is almost home.
+    for (let i = 0; i < 63; i++) await page.keyboard.press('ArrowLeft');
+    await waitSettled(page);
+    const off = Math.abs(await where() - start);
+    await page.evaluate(() => {
+      const label = document.querySelector('.sandbox-labels > *');
+      window.__lefts = [];
+      const sample = () => { window.__lefts.push(label.getBoundingClientRect().left); if (window.__lefts.length < 90) requestAnimationFrame(sample); };
+      requestAnimationFrame(sample);
+    });
+    await page.keyboard.press('Home'); await waitSettled(page);
+    await page.waitForFunction(() => window.__lefts.length >= 90);
+    const lefts = await page.evaluate(() => window.__lefts);
+    const worst = Math.max(...lefts.map(left => Math.abs(left - start)));
+    assert.ok(worst <= off + 2, `the label started ${off.toFixed(1)} px from home and strayed ${worst.toFixed(1)} px on the way`);
+  }));
+
+test('only a primary-button drag turns the view, and a lost capture ends it', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'ready'); await waitSettled(page);
+    await page.$eval('.sandbox-stage canvas', c => c.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    const box = await (await page.$('.sandbox-stage canvas')).boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down({ button: 'right' });
+    await waitSettled(page, 0, 1500);
+    await page.mouse.up({ button: 'right' });
+    await page.$eval('.sandbox-stage canvas', canvas => canvas.addEventListener('gotpointercapture', () => { window.__captured = true; }));
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 4, box.y + box.height / 2);   // capture takes effect at the next pointer event
+    await page.waitForFunction(() => window.__captured && document.querySelector('.sandbox-stage').dataset.settled === 'false', { timeout: 3000 });
+    await page.$eval('.sandbox-stage canvas', canvas => canvas.releasePointerCapture(1));
+    await page.mouse.move(box.x + box.width / 2 + 8, box.y + box.height / 2);
+    await waitSettled(page, 0, 1500);
+    await page.mouse.up();
+  }));
+
 test('reduced motion switched on while open makes the next change jump', () =>
   harness([probe()], async page => {
     await showFigure(page); await waitState(page, 'ready'); await waitSettled(page);
@@ -355,8 +397,18 @@ test('the controls have names, and the status is announced', () => ringPage({ se
   assert.match(await page.$eval('.sandbox-host .sandbox-note', el => el.textContent), /^Positions here come from a real hash/);
 }));
 
-test('the ring fits a 360 px phone', () => ringPage({ servers: 4, virtualNodes: 3 }, async page => {
+test('the ring fits a 360 px phone, with the hint in full below the stage', () => ringPage({ servers: 4, virtualNodes: 3 }, async page => {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  const { stage, hint, text, clipped, touch } = await page.$eval('.sandbox-stage', el => {
+    const hint = document.getElementById(el.getAttribute('aria-describedby'));
+    const rect = node => { const r = node.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: r.height }; };
+    return { stage: rect(el), hint: rect(hint), text: hint.textContent, clipped: hint.scrollHeight > hint.clientHeight + 1, touch: getComputedStyle(el).touchAction };
+  });
+  assert.ok(hint.top >= stage.bottom - 0.5, `the hint starts at ${hint.top}, above the stage's bottom edge at ${stage.bottom}`);
+  assert.ok(hint.height > 0 && !clipped);
+  assert.match(text, /arrow keys/);
+  assert.match(text, /double-click or double-tap/i);
+  assert.equal(touch, 'pan-y pinch-zoom');
 }, { width: 360, height: 740 }));
 
 test('ring labels use the blueprint label colour', () => ringPage({ servers: 3, virtualNodes: 3 }, async page => {

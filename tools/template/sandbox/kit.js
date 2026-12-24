@@ -4,10 +4,11 @@
 
 export const BLUEPRINT = { stage: '#1C4C86', line: '#EAF3FF', grid: '#4C7FBE', gridMinor: '#3767A6' };
 
-const HINT = 'Drag to turn the view. With the keyboard, focus the view and use the arrow keys. Home resets it.';
+const HINT = 'Drag to turn the view. Double-click or double-tap to reset it. With the keyboard, focus the view and use the arrow keys. Home resets it.';
 const HOME = { yaw: -0.55, pitch: 0.62 };
 const PITCH = [0.25, 1.2];
 const KEYS = { ArrowLeft: [0.1, 0], ArrowRight: [-0.1, 0], ArrowUp: [0, -0.06], ArrowDown: [0, 0.06] };
+const TURN = Math.PI * 2;
 const EASE = 10;   // camera easing rate per second: a full turn back settles in about a second
 
 let ids = 0;
@@ -42,10 +43,11 @@ export function createKit(THREE) {
     canvas.setAttribute('aria-hidden', 'true');
     const layer = h('div', 'sandbox-labels');
     layer.setAttribute('aria-hidden', 'true');
+    // The hint sits under the stage, so it never covers the scene.
     const hint = h('p', 'sandbox-hint', HINT);
     hint.id = hintId;
-    el.append(canvas, layer, hint);
-    host.append(el);
+    el.append(canvas, layer);
+    host.append(el, hint);
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(BLUEPRINT.stage);
@@ -152,8 +154,13 @@ export function createKit(THREE) {
 
     // Drag sideways to turn, up or down to tilt. Arrow keys do the same in steps.
     let drag = null;
-    const reset = () => { Object.assign(goal, HOME); invalidate(); };
+    const reset = () => {
+      view.yaw -= Math.round((view.yaw - HOME.yaw) / TURN) * TURN;   // drop whole turns, so it eases back the short way
+      Object.assign(goal, HOME);
+      invalidate();
+    };
     canvas.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || !event.isPrimary) return;
       drag = { x: event.clientX, y: event.clientY, yaw: goal.yaw, pitch: goal.pitch };
       canvas.setPointerCapture(event.pointerId);
       dragging = true;
@@ -165,8 +172,7 @@ export function createKit(THREE) {
       goal.pitch = clamp(drag.pitch + (event.clientY - drag.y) * 0.006, PITCH);
     });
     const endDrag = () => { drag = null; dragging = false; };
-    canvas.addEventListener('pointerup', endDrag);
-    canvas.addEventListener('pointercancel', endDrag);
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) canvas.addEventListener(type, endDrag);
     canvas.addEventListener('dblclick', reset);
     el.addEventListener('keydown', event => {
       const turn = KEYS[event.key];
@@ -219,6 +225,7 @@ export function createKit(THREE) {
         renderer.dispose();
         if (!renderer.getContext().isContextLost()) renderer.forceContextLoss();
         el.remove();
+        hint.remove();
       },
     };
     stages.add(api);

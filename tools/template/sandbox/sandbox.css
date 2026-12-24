@@ -4,7 +4,7 @@
 
 .sandbox-stage {
   position: relative; width: 100%; aspect-ratio: 4 / 3; overflow: hidden;
-  background: #1C4C86; color: #EAF3FF; touch-action: pan-y;
+  background: #1C4C86; color: #EAF3FF; touch-action: pan-y pinch-zoom;
 }
 .sandbox-stage canvas { display: block; width: 100%; height: 100%; cursor: grab; }
 .sandbox-stage canvas:active { cursor: grabbing; }
@@ -16,9 +16,8 @@
   font: 600 11px/1 var(--mono, ui-monospace, monospace); color: #EAF3FF;
 }
 .sandbox-hint {
-  position: absolute; left: 10px; bottom: 8px; max-width: calc(100% - 20px); margin: 0;
-  padding: 3px 7px; border-radius: 5px; background: rgb(10 18 32 / .55); color: #EAF3FF;
-  font: 500 11px/1.4 var(--mono, ui-monospace, monospace); pointer-events: none;
+  margin: 0; padding: 10px 18px 0; background: var(--sky-wash, #EAF5FD); color: var(--ink-2, #3A4A61);
+  font: 500 11px/1.5 var(--mono, ui-monospace, monospace);
 }
 
 .sandbox-controls {
@@ -26,6 +25,7 @@
   border-top: 1px solid #DDE4EB; background: var(--sky-wash, #EAF5FD); color: var(--ink, #0E1A2B);
   font: 13px/1.5 var(--sans, Arial, sans-serif);
 }
+.sandbox-hint + .sandbox-controls { border-top: 0; }
 .sandbox-controls button, .sandbox-load, .sandbox-toggle {
   min-height: 44px; padding: 8px 12px; border: 1px solid var(--mut, #4F5F79); border-radius: 6px;
   background: var(--paper, #fff); color: var(--ink, #0E1A2B); font: 600 12px/1.3 var(--sans, Arial, sans-serif);
@@ -79,6 +79,7 @@ html[data-theme="dark"] .sandbox-controls button.is-primary { border-color: var(
   .figure-heading:has(.sandbox-toggle) { flex-wrap: wrap; }
   .figure-heading:has(.sandbox-toggle) > div { flex: 1 1 100%; }
   .sandbox-controls, .content-figure > .sandbox-note { padding: 12px; }
+  .sandbox-hint { padding: 10px 12px 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .sandbox-bar > i { transition: none; }
