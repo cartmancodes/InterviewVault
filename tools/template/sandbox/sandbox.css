@@ -67,6 +67,11 @@ html[data-theme="dark"] :is(.sandbox-controls, .content-figure > .sandbox-note) 
 html[data-theme="dark"] .content-figure > .sandbox-note { background: var(--soft); }
 html[data-theme="dark"] .sandbox-controls button.is-primary { border-color: var(--acc); }
 
+/* Hash ring scene */
+.ring-tick { color: #BCD4F2; font-weight: 500; }
+.ring-node { padding: 3px 5px; border: 1px solid var(--tint); border-radius: 4px; background: rgb(28 76 134 / .85); color: #fff; }
+.sandbox-group button { display: inline-flex; align-items: center; gap: 8px; }
+
 /* The full-size dialog shows the diagram only. */
 .figure-dialog :is(.sandbox-toggle, .sandbox-note) { display: none; }
 

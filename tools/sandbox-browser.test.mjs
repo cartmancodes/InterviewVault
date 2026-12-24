@@ -216,3 +216,90 @@ test('a scene that throws after making its stage leaves nothing running', () =>
     assert.equal(await listening(), baseline);
     assert.deepEqual(await page.evaluate(() => window.__probe.canvases.map(c => c.getContext('webgl2').isContextLost())), [true]);
   }, { before: trackVisibility }));
+
+import { createRing, describe as say, tallyRows, VNODE_STOPS } from './template/sandbox/scenes/hash-ring.model.js';
+
+const ring = preset => [{ scene: 'hash-ring', preset }];
+async function ringPage(preset, run, options) {
+  const server = await startHarness({ figures: ring(preset) });
+  const page = await openPage(browser, server.url, options);
+  try { await showFigure(page); await waitState(page, 'ready'); await run(page); assert.deepEqual(page.problems, []); }
+  finally { await page.close(); await server.close(); }
+}
+const shown = page => page.evaluate(() => ({
+  strong: document.querySelector('.sandbox-status strong').textContent,
+  rest: [...document.querySelector('.sandbox-status').childNodes].filter(n => n.nodeName !== 'STRONG').map(n => n.textContent).join('').trim(),
+  tally: [...document.querySelectorAll('.sandbox-tally-row')].map(r => r.textContent.trim()),
+}));
+const expected = model => ({ ...say(model), tally: tallyRows(model).map(r => r.text) });
+const setStop = (page, stop) => page.$eval('[data-control="vnodes"]', (input, index) => {
+  input.value = String(index); input.dispatchEvent(new Event('input', { bubbles: true }));
+}, VNODE_STOPS.indexOf(stop));
+
+for (const preset of [{ servers: 3, virtualNodes: 3 }, { servers: 4, virtualNodes: 3 }]) {
+  test(`every control reports what the model computes (${preset.servers} databases)`, () => ringPage(preset, async page => {
+    const model = createRing(preset);
+    assert.deepEqual(await shown(page), expected(model));
+    const steps = [
+      [() => page.click('[data-remove="DB2"]'), () => model.removeServer('DB2')],
+      [() => page.click('[data-action="add"]'), () => model.addServer()],
+      [() => page.click('[data-action="keys"]'), () => model.addKeys()],
+      ...VNODE_STOPS.map(stop => [() => setStop(page, stop), () => model.setVirtualNodes(stop)]),
+      [() => page.click('[data-action="reset"]'), () => model.reset()],
+    ];
+    for (const [act, mirror] of steps) { await act(); mirror(); assert.deepEqual(await shown(page), expected(model)); }
+  }));
+}
+
+test('controls are disabled at the limits', () => ringPage({ servers: 3, virtualNodes: 3 }, async page => {
+  const disabled = selector => page.$$eval(selector, els => els.map(el => el.disabled));
+  for (let i = 0; i < 3; i++) await page.click('[data-action="add"]');
+  assert.deepEqual(await disabled('[data-action="add"]'), [true]);
+  for (let i = 0; i < 3; i++) await page.click('[data-action="keys"]');
+  assert.deepEqual(await disabled('[data-action="keys"]'), [true]);
+  for (let i = 0; i < 5; i++) await page.click('[data-remove]');
+  assert.deepEqual(await disabled('[data-remove]'), [true]);
+}));
+
+test('a change settles within two seconds, and at once under reduced motion', () => ringPage({ servers: 3, virtualNodes: 3 }, async page => {
+  await waitSettled(page);
+  await page.click('[data-remove="DB1"]');
+  await waitSettled(page, 0, 2500);
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  await page.click('[data-action="add"]');
+  await waitSettled(page, 0, 150);
+}));
+
+test('fast repeated input ends on the model\'s state and still settles', () => ringPage({ servers: 3, virtualNodes: 3 }, async page => {
+  const model = createRing({ servers: 3, virtualNodes: 3 });
+  await page.evaluate(count => {
+    const slider = document.querySelector('[data-control="vnodes"]');
+    for (let i = 0; i < count; i++) { slider.value = String(i); slider.dispatchEvent(new Event('input', { bubbles: true })); }
+    document.querySelector('[data-action="add"]').click();
+    document.querySelector('[data-remove="DB1"]').click();
+    document.querySelector('[data-action="keys"]').click();
+  }, VNODE_STOPS.length);
+  for (const stop of VNODE_STOPS) model.setVirtualNodes(stop);
+  model.addServer(); model.removeServer('DB1'); model.addKeys();
+  assert.deepEqual(await shown(page), expected(model));
+  await waitSettled(page, 0, 4000);
+}));
+
+test('the fullest ring still mounts, hides per-node labels and settles', () => ringPage({ servers: 3, virtualNodes: 3 }, async page => {
+  for (let i = 0; i < 3; i++) { await page.click('[data-action="add"]'); await page.click('[data-action="keys"]'); }
+  await setStop(page, 64);
+  await waitSettled(page, 0, 4000);
+  assert.ok(await page.$eval('.sandbox-stage', el => el.classList.contains('is-crowded')));
+}));
+
+test('the controls have names, and the status is announced', () => ringPage({ servers: 3, virtualNodes: 3 }, async page => {
+  assert.equal(await page.$eval('.sandbox-status', el => `${el.getAttribute('aria-live')}|${el.getAttribute('aria-atomic')}`), 'polite|true');
+  assert.equal(await page.$eval('[data-control="vnodes"]', el => `${el.labels[0].textContent.includes('Virtual nodes per database')}|${el.getAttribute('aria-valuetext')}`), 'true|3 virtual nodes per database');
+  assert.deepEqual(await page.$$eval('[data-remove]', els => els.map(el => el.textContent.trim())), ['Remove DB1', 'Remove DB2', 'Remove DB3']);
+  assert.match(await page.$eval('.sandbox-stage', el => el.getAttribute('aria-label')), /^Hash ring with 3 databases\./);
+  assert.match(await page.$eval('.sandbox-host .sandbox-note', el => el.textContent), /^Positions here come from a real hash/);
+}));
+
+test('the ring fits a 360 px phone', () => ringPage({ servers: 4, virtualNodes: 3 }, async page => {
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+}, { width: 360, height: 740 }));
