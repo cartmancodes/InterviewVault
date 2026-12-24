@@ -12,9 +12,11 @@
     "test:dsa": "node --test check-dsa.test.mjs"
   },
   "dependencies": {
+    "esbuild": "0.28.2",
     "marked": "^12.0.0",
     "mermaid": "^11.17.2",
-    "puppeteer": "^25.12.0"
+    "puppeteer": "^25.12.0",
+    "three": "0.187.0"
   },
   "overrides": {
     "katex": "^0.18.2"

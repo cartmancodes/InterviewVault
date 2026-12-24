@@ -180,3 +180,52 @@ test('figures without a sandbox are unchanged', () => {
   assert.match(markup, /<figure class="content-figure" id="f3" aria-labelledby="f3-title">/);
   assert.ok(!markup.includes('data-sandbox') && !markup.includes('figure-sandbox'));
 });
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { gzipSync } from 'node:zlib';
+import { transformSync } from 'esbuild';
+import { sandboxUrls, buildSandboxAssets, sandboxHead, sandboxScript } from './sandbox-assets.mjs';
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-'));
+const gz = file => gzipSync(fs.readFileSync(file), { level: 9 }).length;
+
+test('three.js is built into one minified module under a versioned path, within budget', () => {
+  const site = tmp();
+  const out = buildSandboxAssets(site);
+  assert.match(out.three, /^\/assets\/vendor\/three-0\.187\.0\.[0-9a-f]{8}\.min\.js$/);
+  const file = path.join(site, out.three);
+  const text = fs.readFileSync(file, 'utf8');
+  transformSync(text, { format: 'esm' });
+  assert.match(text, /\bWebGLRenderer\b/);
+  assert.doesNotMatch(text, /from\s*["']three["']/);
+  assert.match(text, /@license/);
+  assert.ok(gz(file) <= 204800, `three.js is ${gz(file)} bytes gzip`);
+});
+
+test('sandbox files are copied under a folder named for their content', () => {
+  const source = tmp(), site = tmp();
+  fs.mkdirSync(path.join(source, 'scenes'));
+  fs.writeFileSync(path.join(source, 'loader.js'), 'export const a = 1;');
+  fs.writeFileSync(path.join(source, 'scenes', 'x.js'), 'export const b = 2;');
+  fs.writeFileSync(path.join(source, 'README.md'), 'not shipped');
+  const first = sandboxUrls({ sourceDir: source });
+  assert.match(first.base, /^\/assets\/sandbox\/[0-9a-f]{10}\/$/);
+  const out = buildSandboxAssets(site, { sourceDir: source });
+  assert.deepEqual({ base: out.base, loader: out.loader, css: out.css, three: out.three }, first);
+  assert.ok(fs.existsSync(path.join(site, first.base, 'scenes', 'x.js')));
+  assert.ok(!fs.existsSync(path.join(site, first.base, 'README.md')));
+  fs.writeFileSync(path.join(source, 'scenes', 'x.js'), 'export const b = 3;');
+  const second = sandboxUrls({ sourceDir: source });
+  assert.notEqual(second.base, first.base);
+  assert.equal(second.three, first.three);
+  buildSandboxAssets(site, { sourceDir: source });
+  assert.deepEqual(fs.readdirSync(path.join(site, 'assets', 'sandbox')), [second.base.split('/')[3]]);
+});
+
+test('the page tags carry the three.js URL to the loader', () => {
+  const urls = { base: '/assets/sandbox/abc/', loader: '/assets/sandbox/abc/loader.js', css: '/assets/sandbox/abc/sandbox.css', three: '/assets/vendor/three-1.min.js' };
+  assert.equal(sandboxHead(urls), '<link rel="stylesheet" href="/assets/sandbox/abc/sandbox.css">');
+  assert.equal(sandboxScript(urls), '<script type="module" src="/assets/sandbox/abc/loader.js" data-sandbox-loader data-three="/assets/vendor/three-1.min.js"></script>');
+});
