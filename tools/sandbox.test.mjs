@@ -258,3 +258,28 @@ test('sandbox modules reach three.js only through THREE, and only names in the e
 test('the loader stays within its budget', () => {
   assert.ok(gz(path.join(SANDBOX_SOURCE, 'loader.js')) <= 3072);
 });
+
+import { fileURLToPath } from 'node:url';
+import { loadSandboxes } from './sandbox-registry.mjs';
+
+test('the shipped registry is valid and names both consistent hashing figures', () => {
+  const map = loadSandboxes(fileURLToPath(new URL('..', import.meta.url)));
+  assert.deepEqual([...map.values()].map(e => [e.id, e.scene, e.preset]), [
+    ['hash-ring-deep-notes', 'hash-ring', { servers: 3, virtualNodes: 3 }],
+    ['hash-ring-core-concepts', 'hash-ring', { servers: 4, virtualNodes: 3 }],
+  ]);
+});
+
+import { version as esbuildVersion } from 'esbuild';
+import { threeHashInput, THREE_BUILD_OPTIONS } from './sandbox-assets.mjs';
+
+test('the three.js file name depends on esbuild and the build options as well as three', () => {
+  const input = threeHashInput({ threeVersion: '0.0.1', entrySource: 'export {}' });
+  assert.ok(input.includes(`esbuild ${esbuildVersion}`), 'the esbuild version is hashed');
+  assert.ok(input.includes('0.0.1') && input.includes('export {}'), 'three and the entry file are hashed');
+  for (const [name, value] of Object.entries(THREE_BUILD_OPTIONS)) {
+    assert.ok(input.includes(`${name}=${JSON.stringify(value)}`), `option ${name} is hashed`);
+  }
+  assert.notEqual(input, threeHashInput({ threeVersion: '0.0.1', entrySource: 'export {}', options: { ...THREE_BUILD_OPTIONS, minify: false } }));
+  assert.ok(!('entryPoints' in THREE_BUILD_OPTIONS) && !('outfile' in THREE_BUILD_OPTIONS));
+});
