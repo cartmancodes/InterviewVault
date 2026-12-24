@@ -97,8 +97,8 @@ wrangler.toml                 Cloudflare Worker static-asset config
 
 ## 3. The build pipeline
 
-Six stages, plus two sandbox test steps (§11). CI runs all eight; a non-zero exit at
-any step blocks the deploy.
+CI runs the eight commands below, in this order (the sandbox ones are described in
+§11). A non-zero exit at any step blocks the deploy.
 
 ```bash
 node tools/check-dsa.mjs
@@ -610,7 +610,7 @@ otherwise stretch the column and push the whole page into horizontal scroll.
 
 **build job** — checkout → Node 20 with `tools/package-lock.json` npm cache →
 `npm ci` → install Chrome for Puppeteer → **restore the diagram cache** →
-the six gates → upload `site/` as an artifact.
+the eight gates in §3 → upload `site/` as an artifact.
 
 The diagram cache is keyed on `hashFiles('LLD/**/*.md', 'DSA/**/*.md')` with a
 `diagrams-` restore prefix, so an exact hit skips rendering entirely and a partial
@@ -718,8 +718,10 @@ static diagram is still in the page.
 `scene`, `asset`, `title`, `description` and an optional `preset`. `asset` is the
 repository path of the image the entry replaces, the same key `walkthroughs.json`
 uses. `tools/sandbox-registry.mjs` validates it at build time: every field present,
-ids lowercase and unique, one entry per asset, an asset that is not also a
-walkthrough, and a scene file and an asset that exist. A bad entry stops the build.
+ids lowercase and unique, scene names held to the same pattern (they become part of
+a module URL), one entry per asset, an asset that is not also a walkthrough, and a
+scene file and an asset that exist. A bad entry stops the build, with an error that
+names the file and the entry's position.
 
 **What the build emits.** `tools/sandbox-assets.mjs` copies `tools/template/sandbox/`
 (the loader, the kit, the scenes and the stylesheet) to `site/assets/sandbox/<hash>/`
@@ -730,7 +732,10 @@ changed file always has a new URL and correctness never depends on cache headers
 Only pages that carry a sandbox figure get the stylesheet and a
 `<script type="module" data-sandbox-loader data-three="...">`; every other page
 references nothing under `/assets/sandbox/` or `/assets/vendor/`. The figure gets
-`data-sandbox="<id>"` and a JSON block holding `{ id, scene, title, description, preset }`.
+`data-sandbox="<id>"`, the kind label "Interactive sandbox" and a JSON block holding
+`{ id, scene, title, description, preset }`. Its heading and caption stay the diagram's
+own, because the built figure is the static diagram: with no script, no WebGL, in print,
+under Save-Data and in the full-size dialog, nothing in it can be operated.
 Nothing is fetched from a CDN, at build time or run time.
 
 **The three.js export list.** `tools/sandbox-three-entry.mjs` re-exports only the names
@@ -747,8 +752,8 @@ be used.
 | `static` | the browser has no WebGL 2. The figure is left exactly as built. |
 | `waiting` | Save-Data is on. A "Load the 3D sandbox" button lets the reader choose. |
 | `loading` | within 300px of the screen, so three.js, the kit and the scene are being fetched. |
-| `ready` | mounted. A toggle swaps the sandbox and the diagram, and full size is offered only for the diagram. |
-| `failed` | a fetch, the mount or the WebGL context failed. The scene is disposed, the diagram returns, and a note says so. |
+| `ready` | mounted. A toggle swaps the sandbox and the diagram, and full size is offered only for the diagram. While the sandbox shows, the heading and caption are the entry's `title` and `description`; while the diagram shows, they are the diagram's own. A figure that is inside the full-size dialog when it becomes ready keeps the diagram there, and the toggle offers the sandbox once the dialog closes, so the live sandbox is never in the dialog. After "Load the 3D sandbox", focus goes to the toggle. |
+| `failed` | a fetch, the mount or the WebGL context failed. The scene is disposed, the diagram returns with its own heading and caption, a note says so, and the console gets a warning naming the figure and the reason. |
 
 **The scene contract.** A scene is `tools/template/sandbox/scenes/<name>.js` and exports
 `mount(host, { kit, THREE, preset, reducedMotion })`, which may be async and returns
@@ -760,10 +765,11 @@ model each frame and moves toward it.
 **The kit.** `createKit(THREE)` in `kit.js`, plus the exported `BLUEPRINT` colours:
 
 - `kit.stage(host, { label, radius })` makes the blueprint stage, with a camera that
-  turns by drag and by arrow keys (Home resets), and returns `{ el, scene, reducedMotion,
-  label(text, className, getPosition), onFrame(fn), invalidate(), dispose() }`. The render
-  loop draws only while something moves or is dragged, and stops when the figure is
-  off-screen or the tab is hidden.
+  turns by a primary-button drag and by arrow keys (Home or a double-click resets it,
+  the short way round), and a hint under the stage that says so. It returns `{ el,
+  scene, reducedMotion, label(text, className, getPosition), onFrame(fn), invalidate(),
+  dispose() }`. The render loop draws only while something moves or is dragged, and
+  stops when the figure is off-screen or the tab is hidden.
 - `kit.solid(color)` and `kit.outline(geometry)` make materials and edge lines the kit
   disposes for you.
 - `kit.controls(host)` makes the panel under the stage: `button`, `stops` (a slider over
@@ -775,16 +781,23 @@ model each frame and moves toward it.
 serves a local page that runs the real loader, figure chrome and themes against a scene,
 on port 8900. Scenes under `tools/sandbox-fixtures/scenes/` load there too.
 
-**Gates.** Two beyond the unit tests, both run after the build:
+**Gates.** Two beyond the unit tests, both in Puppeteer's Chrome. The browser test
+serves `tools/template` through the dev harness and needs no build; the sandbox check
+drives the built site, so it runs after `build-site.mjs`:
 
 - `tools/sandbox-browser.test.mjs` (`node --test`) drives the loader in Puppeteer's
-  Chrome against fixture scenes and the real ring: lazy loading, the toggle, no WebGL,
+  Chrome against fixture scenes and the real ring: lazy loading, the toggle and the
+  heading and caption it swaps, the full-size dialog during a slow load, no WebGL,
   Save-Data, failed fetches, a throwing scene, a lost context, scroll anchoring, motion
-  that stops, reduced motion, themes and a 360px phone.
+  that stops, the view controls, reduced motion, themes, a 360px phone, and that the
+  ring is really drawn on its canvas.
 - `tools/check-sandbox.mjs` opens every built page that carries a sandbox and uses each
   figure as a reader would: add and remove a database, move the slider, use the toggle,
-  and fail on any page error or on a state other than `ready`. `--shots <dir>` also
-  writes light, dark and phone screenshots.
+  and fail on any page error, on a state other than `ready`, on a heading or caption
+  that does not follow the toggle, or on a canvas that is not really drawn. That last
+  check screenshots the canvas with the HTML labels hidden, decodes the PNG with
+  `node:zlib`, and needs the line colour and at least one database colour as drawn.
+  `--shots <dir>` also writes light, dark and phone screenshots.
 
 `tools/sandbox.test.mjs` is the unit gate: the models, the build helpers, the registry,
 the export list and the budgets, which are gzip level 9: the loader 3,072 bytes, the kit,
@@ -802,5 +815,10 @@ scenes, models and stylesheet together 20,480, and the three.js file 204,800.
    both directions.
 4. **Registry entry.** Add the entry to `content/visuals/sandboxes.json`, pointing
    `asset` at the diagram it replaces.
-5. **Gates.** Run the eight commands in §3 and check the screenshots from
+5. **Built-page check.** `tools/check-sandbox.mjs` is written for the ring: its control
+   steps press `[data-remove]` and `[data-action="add"]` and move
+   `[data-control="vnodes"]`, and `RING_DRAWN` lists the colours it expects on the
+   canvas. Add the new scene's control steps and colours there, chosen by the figure's
+   scene, or the gate fails the new figure.
+6. **Gates.** Run the eight commands in §3 and check the screenshots from
    `node tools/check-sandbox.mjs --shots <dir>`.

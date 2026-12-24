@@ -186,6 +186,7 @@ const challengePayloads = [];
 const challengePayloadCounts = new Map();
 const authoredSlugs = new Set();
 const seenTitles = new Map();
+const SANDBOX_ASSET_REF = /\b(?:src|href)\s*=\s*["']?\/assets\/(?:sandbox|vendor)\//i;
 const sandboxFigures = new Map();   // registry id -> pages carrying a figure with it
 let sandboxCount = 0;
 
@@ -324,7 +325,8 @@ for (const file of pages) {
         problems.push(`${rel}: sandbox ${figure.id} is built with the sandbox's description, not the diagram's caption`);
       }
     }
-  } else if (/\/assets\/(?:sandbox|vendor)\//.test(html)) {
+  } else if (SANDBOX_ASSET_REF.test(html)) {
+    // Only a src or href loads anything: a page may mention the path in prose or code.
     problems.push(`${rel}: has no sandbox but references /assets/sandbox/ or /assets/vendor/`);
   }
 }

@@ -80,8 +80,9 @@ jobs:
       - name: Check links, assets and anchors
         run: node tools/check-site.mjs
 
-      # These two drive the built site in Puppeteer's Chrome, so they follow
-      # the build and come before the artifact is uploaded.
+      # Both run in Puppeteer's Chrome before the artifact is uploaded. The
+      # browser test serves tools/template through its own harness; the
+      # sandbox check drives the built site, so it must follow the build.
       - name: Test the sandbox loader in a browser
         run: node --test tools/sandbox-browser.test.mjs
 
