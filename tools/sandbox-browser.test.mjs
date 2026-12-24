@@ -176,3 +176,43 @@ test('on a 360 px phone the page does not scroll sideways and the stage is 4:3',
     const box = await page.$eval('.sandbox-stage', el => { const r = el.getBoundingClientRect(); return r.width / r.height; });
     assert.ok(Math.abs(box - 4 / 3) < 0.02);
   }, { width: 360, height: 740 }));
+
+test('a frame callback that asks for frames still gets one frame per display frame, and none after dispose', () =>
+  harness([probe({ spin: true })], async page => {
+    await showFigure(page); await waitState(page, 'ready'); await waitSettled(page);
+    await page.evaluate(() => {
+      window.__display = 0;
+      const tick = () => { window.__display++; if (!window.__probe.spun) requestAnimationFrame(tick); };
+      requestAnimationFrame(tick);
+    });
+    await page.click('[data-action="spin"]');
+    await page.waitForFunction(() => window.__probe.spun === 1, { timeout: 5000 });
+    const { ticks, display } = await page.evaluate(() => ({ ticks: window.__probe.ticks, display: window.__display }));
+    assert.ok(ticks > 0 && ticks <= display + 1, `${ticks} frame callbacks in ${display} display frames`);
+    await page.click('[data-action="spin"]');
+    await new Promise(r => setTimeout(r, 100));
+    const before = await page.evaluate(() => { document.querySelector('[data-action="dispose"]').click(); return window.__frames; });
+    await new Promise(r => setTimeout(r, 300));
+    assert.equal(await page.evaluate(() => window.__frames), before);
+    assert.equal(await page.$('.sandbox-stage'), null);
+    assert.equal(await state(page), 'ready');
+    assert.equal(await page.$('p.sandbox-note'), null);
+    assert.deepEqual(await page.evaluate(() => window.__probe.canvases.map(c => c.getContext('webgl2').isContextLost())), [true]);
+  }, { before: countFrames }));
+
+const trackVisibility = page => page.evaluateOnNewDocument(() => {
+  const listeners = window.__visibility = new Set();
+  const add = document.addEventListener.bind(document), remove = document.removeEventListener.bind(document);
+  document.addEventListener = (type, fn, ...rest) => { if (type === 'visibilitychange') listeners.add(fn); return add(type, fn, ...rest); };
+  document.removeEventListener = (type, fn, ...rest) => { if (type === 'visibilitychange') listeners.delete(fn); return remove(type, fn, ...rest); };
+});
+
+test('a scene that throws after making its stage leaves nothing running', () =>
+  harness([probe({ throwAfterStage: true })], async page => {
+    const listening = () => page.evaluate(() => window.__visibility.size);
+    const baseline = await listening();
+    await showFigure(page); await assertFailed(page);
+    assert.equal(await page.$('canvas'), null);
+    assert.equal(await listening(), baseline);
+    assert.deepEqual(await page.evaluate(() => window.__probe.canvases.map(c => c.getContext('webgl2').isContextLost())), [true]);
+  }, { before: trackVisibility }));

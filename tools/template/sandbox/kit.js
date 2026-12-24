@@ -22,6 +22,11 @@ function h(tag, className, text) {
 }
 
 export function createKit(THREE) {
+  const stages = new Set();   // live stages, so kit.dispose() can reach a stage a failed scene never returned
+  const owned = new Set();    // geometries and materials made by kit.solid and kit.outline
+  const own = resource => (owned.add(resource), resource);
+  const release = resource => { if (owned.delete(resource)) resource.dispose(); };
+
   function stage(host, { label, radius }) {
     const hintId = uid('sandbox-hint');
     const el = h('div', 'sandbox-stage');
@@ -103,6 +108,7 @@ export function createKit(THREE) {
     }
     function frame(now) {
       raf = 0;
+      if (!alive) return;
       const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
       last = now;
       pending = false;
@@ -111,7 +117,8 @@ export function createKit(THREE) {
       renderer.render(scene, camera);
       placeLabels();
       if (more) pending = true;
-      if (pending && onScreen && !document.hidden) raf = requestAnimationFrame(frame);
+      // A callback may have called invalidate(), which already scheduled the next frame.
+      if (pending && onScreen && !document.hidden && !raf) raf = requestAnimationFrame(frame);
       settle();
     }
     function pause() {
@@ -138,6 +145,7 @@ export function createKit(THREE) {
     const onVisibility = () => { if (document.hidden) pause(); else start(); };
     document.addEventListener('visibilitychange', onVisibility);
     canvas.addEventListener('webglcontextlost', () => {
+      if (!alive) return;   // dispose() loses the context on purpose
       pause();
       host.dispatchEvent(new CustomEvent('sandbox:lost', { bubbles: true }));
     });
@@ -174,7 +182,7 @@ export function createKit(THREE) {
     placeCamera();
     // Compile shaders once the scene has added its objects, before the stage is shown.
     let warm = requestAnimationFrame(() => { warm = 0; renderer.compile(scene, camera); });
-    return {
+    const api = {
       el,
       scene,
       get reducedMotion() { return motion.matches; },
@@ -193,21 +201,38 @@ export function createKit(THREE) {
       },
       invalidate,
       dispose() {
+        if (!alive) return;
         alive = false;
+        stages.delete(api);
         cancelAnimationFrame(warm);
         pause();
         callbacks.clear();
         resizer.disconnect();
         watcher.disconnect();
         document.removeEventListener('visibilitychange', onVisibility);
+        grid.geometry.dispose();
+        grid.material.dispose();
+        scene.traverse(object => {
+          release(object.geometry);
+          for (const material of [object.material].flat()) release(material);
+        });
         renderer.dispose();
+        if (!renderer.getContext().isContextLost()) renderer.forceContextLoss();
         el.remove();
       },
     };
+    stages.add(api);
+    return api;
   }
 
-  const solid = color => new THREE.MeshLambertMaterial({ color });
-  const outline = geometry => new THREE.LineSegments(new THREE.EdgesGeometry(geometry), new THREE.LineBasicMaterial({ color: BLUEPRINT.line }));
+  const solid = color => own(new THREE.MeshLambertMaterial({ color }));
+  const outline = geometry => new THREE.LineSegments(own(new THREE.EdgesGeometry(geometry)), own(new THREE.LineBasicMaterial({ color: BLUEPRINT.line })));
+
+  // Dispose every live stage, then anything made by solid() or outline() that no stage held.
+  function dispose() {
+    for (const live of [...stages]) live.dispose();
+    for (const resource of [...owned]) release(resource);
+  }
 
   function controls(host) {
     const root = h('div', 'sandbox-controls');
@@ -291,5 +316,5 @@ export function createKit(THREE) {
     };
   }
 
-  return { stage, solid, outline, controls };
+  return { stage, solid, outline, controls, dispose };
 }

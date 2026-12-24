@@ -39,9 +39,11 @@ async function load(figure) {
   const viewport = figure.querySelector('.figure-viewport');
   const expand = figure.querySelector('.figure-expand');
   const caption = figure.querySelector('figcaption');
-  let host = null, toggle = null, mounted = null, failed = false;
+  let host = null, toggle = null, mounted = null, kit = null, failed = false;
+  // The kit also reaches a stage that a scene made before it threw.
   const dispose = () => {
     try { mounted?.dispose(); } catch { /* The diagram comes back either way. */ }
+    try { kit?.dispose(); } catch { /* As above. */ }
     mounted = null;
   };
   const fail = () => {
@@ -67,7 +69,7 @@ async function load(figure) {
       import(new URL('./kit.js', import.meta.url).href),
       import(new URL(`./scenes/${entry.scene}.js`, import.meta.url).href),
     ]);
-    const kit = createKit(THREE);
+    kit = createKit(THREE);
     host = document.createElement('div');
     host.className = 'sandbox-host';
     host.hidden = true;

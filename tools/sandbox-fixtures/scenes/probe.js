@@ -1,11 +1,15 @@
 // Test fixture: the smallest scene that exercises the loader and every kind of
 // kit member. It is served only by the dev harness, never shipped.
+// Presets: throw (before making anything), throwAfterStage, spin (adds Spin and
+// Dispose buttons: a frame callback that invalidates on every frame for 300 ms).
 export function mount(host, { kit, THREE, preset }) {
-  const counts = window.__probe ??= { mounts: 0, disposed: 0 };
+  const counts = window.__probe ??= { mounts: 0, disposed: 0, canvases: [], ticks: 0, spun: 0 };
   if (preset.throw === true) throw new Error('probe: told to throw');
-  counts.mounts++;
 
   const stage = kit.stage(host, { label: 'A probe scene with one box.', radius: 3 });
+  counts.canvases.push(stage.el.querySelector('canvas'));
+  if (preset.throwAfterStage === true) throw new Error('probe: told to throw after making a stage');
+  counts.mounts++;
   const geometry = new THREE.BoxGeometry(1, 1, 1);
   const box = new THREE.Mesh(geometry, kit.solid('#79C3F0'));
   box.add(kit.outline(geometry));
@@ -36,6 +40,22 @@ export function mount(host, { kit, THREE, preset }) {
     } else move = { from: box.position.x, to, t: 0 };
     stage.invalidate();
   });
+
+  if (preset.spin === true) {
+    let spin = null;
+    stage.onFrame(dt => {
+      if (!spin) return false;
+      counts.ticks++;
+      spin.t += dt;
+      stage.invalidate();
+      if (spin.t < 0.3) return true;
+      spin = null;
+      counts.spun++;
+      return false;
+    });
+    controls.button('Spin', { action: 'spin' }).addEventListener('click', () => { spin = { t: 0 }; stage.invalidate(); });
+    controls.button('Dispose the stage', { action: 'dispose' }).addEventListener('click', () => stage.dispose());
+  }
 
   return {
     dispose() {
