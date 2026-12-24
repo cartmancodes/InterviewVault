@@ -1,0 +1,178 @@
+import test, { before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { startHarness } from './sandbox-dev.mjs';
+import { launchBrowser, openPage, showFigure, waitState, waitSettled } from './sandbox-browser.mjs';
+
+let browser;
+before(async () => { browser = await launchBrowser(); });
+after(async () => { await browser.close(); });
+
+const probe = (preset = {}) => ({ scene: 'probe', preset });
+async function harness(figures, run, options) {
+  const server = await startHarness({ figures, fixtures: true });
+  const page = await openPage(browser, server.url, options);
+  try { await run(page); if (options?.problems !== false) assert.deepEqual(page.problems, []); }
+  finally { await page.close(); await server.close(); }
+}
+const state = (page, i = 0) => page.$$eval('figure[data-sandbox]', (f, i) => f[i].dataset.sandboxState, i);
+const visible = (page, selector) => page.$eval(selector, el => !el.hidden && el.getClientRects().length > 0);
+const countFrames = page => page.evaluateOnNewDocument(() => {
+  window.__frames = 0;
+  const raf = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = fn => raf(t => { window.__frames++; fn(t); });
+});
+
+test('nothing loads until the figure is near, then the sandbox takes the diagram\'s place', () =>
+  harness([probe()], async page => {
+    const requested = [];
+    page.on('request', r => requested.push(r.url()));
+    await new Promise(r => setTimeout(r, 400));
+    assert.ok(!requested.some(u => u.includes('/assets/vendor/')));
+    assert.ok(await visible(page, '.figure-viewport'));
+    await showFigure(page);
+    await waitState(page, 'ready');
+    assert.ok(!(await visible(page, '.figure-viewport')));
+    assert.ok(await visible(page, '.sandbox-host canvas'));
+    assert.ok(!(await visible(page, '.figure-expand')));
+    assert.equal(await page.$eval('.sandbox-toggle', b => b.textContent), 'Show the diagram');
+    assert.equal(await page.$eval('.sandbox-stage canvas', c => c.getAttribute('aria-hidden')), 'true');
+  }));
+
+test('the toggle swaps diagram and sandbox, and full size is only offered for the diagram', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'ready');
+    await page.click('.sandbox-toggle');
+    assert.ok(await visible(page, '.figure-viewport'));
+    assert.ok(await visible(page, '.figure-expand'));
+    assert.equal(await page.$eval('.sandbox-toggle', b => `${b.textContent}|${b.getAttribute('aria-pressed')}`), 'Show the sandbox|true');
+    await page.click('.figure-expand');
+    assert.ok(!(await visible(page, '.figure-dialog .sandbox-toggle')));
+    await page.click('.figure-dialog [data-close]');
+    await page.click('.sandbox-toggle');
+    assert.ok(await visible(page, '.sandbox-host canvas'));
+  }));
+
+test('without WebGL the figure stays exactly as built', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'static');
+    assert.equal(await page.$('.sandbox-host, .sandbox-note, .sandbox-toggle'), null);
+    assert.ok(await visible(page, '.figure-viewport'));
+  }, { before: page => page.evaluateOnNewDocument(() => { HTMLCanvasElement.prototype.getContext = () => null; }) }));
+
+test('with Save-Data the reader chooses to load', () =>
+  harness([probe()], async page => {
+    const vendor = []; page.on('request', r => { if (r.url().includes('/assets/vendor/')) vendor.push(r.url()); });
+    await showFigure(page); await waitState(page, 'waiting');
+    await new Promise(r => setTimeout(r, 400));
+    assert.deepEqual(vendor, []);
+    await page.click('.sandbox-load');
+    await waitState(page, 'ready');
+    assert.equal(await page.$('.sandbox-load'), null);
+  }, { before: page => page.evaluateOnNewDocument(() => Object.defineProperty(navigator, 'connection', { value: { saveData: true } })) }));
+
+const FAILED = 'The 3D sandbox could not load. The diagram above still shows the idea.';
+const assertFailed = async page => {
+  await waitState(page, 'failed');
+  assert.ok(await visible(page, '.figure-viewport'));
+  assert.ok(await visible(page, '.figure-expand'));
+  assert.equal(await page.$('.sandbox-host, .sandbox-toggle'), null);
+  assert.deepEqual(await page.$$eval('p.sandbox-note', ps => ps.map(p => p.textContent)), [FAILED]);
+};
+
+test('a scene that cannot be fetched leaves the diagram and says so', async () => {
+  const server = await startHarness({ figures: [{ scene: 'missing', preset: {} }], fixtures: true });
+  const page = await openPage(browser, server.url);
+  try { await showFigure(page); await assertFailed(page); } finally { await page.close(); await server.close(); }
+});
+
+test('a scene that throws while mounting leaves the diagram and says so', async () => {
+  const server = await startHarness({ figures: [probe({ throw: true })], fixtures: true });
+  const page = await openPage(browser, server.url);
+  try { await showFigure(page); await assertFailed(page); } finally { await page.close(); await server.close(); }
+});
+
+test('a lost WebGL context falls back to the diagram', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'ready');
+    await page.$eval('.sandbox-stage canvas', c => c.getContext('webgl2').getExtension('WEBGL_lose_context').loseContext());
+    await assertFailed(page);
+    assert.equal(await page.evaluate(() => window.__probe.disposed), 1);
+  }, { problems: false }));
+
+test('mounting above the viewport does not move what the reader is reading', () =>
+  harness([probe()], async page => {
+    const markerTop = () => page.$eval('#after', el => el.getBoundingClientRect().top);
+    await page.evaluate(() => window.scrollTo(0, document.querySelector('#after').offsetTop + 1200));
+    assert.equal(await state(page), undefined);
+    await page.evaluate(() => window.scrollTo(0, document.querySelector('#after').offsetTop + 150));
+    const before = await markerTop();
+    await waitState(page, 'ready');
+    await new Promise(r => setTimeout(r, 200));
+    assert.ok(Math.abs(await markerTop() - before) <= 2);
+  }));
+
+test('nothing moves on its own, and the loop stops when the figure leaves the screen', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'ready'); await waitSettled(page);
+    const idle = await page.evaluate(() => window.__frames);
+    await new Promise(r => setTimeout(r, 1000));
+    assert.equal(await page.evaluate(() => window.__frames), idle);
+    await page.click('[data-action="go"]');
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await new Promise(r => setTimeout(r, 300));
+    const away = await page.evaluate(() => window.__frames);
+    await new Promise(r => setTimeout(r, 600));
+    assert.equal(await page.evaluate(() => window.__frames), away);
+  }, { before: countFrames }));
+
+test('the view turns from the keyboard and Home puts it back', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'ready'); await waitSettled(page);
+    const where = () => page.$eval('.sandbox-labels > *', el => el.getBoundingClientRect().left);
+    const start = await where();
+    await page.focus('.sandbox-stage');
+    await page.keyboard.press('ArrowLeft'); await waitSettled(page);
+    assert.ok(Math.abs(await where() - start) > 3);
+    await page.keyboard.press('Home'); await waitSettled(page);
+    assert.ok(Math.abs(await where() - start) <= 1);
+    assert.ok(await page.$eval('.sandbox-stage', el => document.getElementById(el.getAttribute('aria-describedby')).textContent.includes('arrow keys')));
+  }));
+
+test('reduced motion switched on while open makes the next change jump', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'ready'); await waitSettled(page);
+    await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+    await page.click('[data-action="go"]');
+    await waitSettled(page, 0, 150);
+    assert.equal(await page.$eval('.sandbox-status', el => el.textContent), 'moved 1');
+  }));
+
+test('switching the site theme restyles the controls and leaves the stage blue', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'ready');
+    const look = () => page.evaluate(() => [getComputedStyle(document.querySelector('.sandbox-controls')).backgroundColor,
+      getComputedStyle(document.querySelector('.sandbox-stage')).backgroundColor]);
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+    const light = await look();
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+    const dark = await look();
+    assert.notEqual(dark[0], light[0]);
+    assert.deepEqual([light[1], dark[1]], ['rgb(28, 76, 134)', 'rgb(28, 76, 134)']);
+  }));
+
+test('two sandboxes on one page both mount without sharing ids', () =>
+  harness([probe(), probe()], async page => {
+    await showFigure(page, 0); await waitState(page, 'ready', 0);
+    await showFigure(page, 1); await waitState(page, 'ready', 1);
+    const ids = await page.$$eval('[id]', els => els.map(el => el.id));
+    assert.equal(new Set(ids).size, ids.length);
+    assert.equal(await page.evaluate(() => window.__probe.mounts), 2);
+  }));
+
+test('on a 360 px phone the page does not scroll sideways and the stage is 4:3', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'ready');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    const box = await page.$eval('.sandbox-stage', el => { const r = el.getBoundingClientRect(); return r.width / r.height; });
+    assert.ok(Math.abs(box - 4 / 3) < 0.02);
+  }, { width: 360, height: 740 }));

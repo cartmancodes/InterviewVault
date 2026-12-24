@@ -229,3 +229,32 @@ test('the page tags carry the three.js URL to the loader', () => {
   assert.equal(sandboxHead(urls), '<link rel="stylesheet" href="/assets/sandbox/abc/sandbox.css">');
   assert.equal(sandboxScript(urls), '<script type="module" src="/assets/sandbox/abc/loader.js" data-sandbox-loader data-three="/assets/vendor/three-1.min.js"></script>');
 });
+
+import { BLUEPRINT } from './template/sandbox/kit.js';
+import { SANDBOX_SOURCE } from './sandbox-assets.mjs';
+
+const luminance = hex => { const [r, g, b] = hex.slice(1).match(/../g).map(c => parseInt(c, 16) / 255)
+  .map(v => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+const contrast = (a, b) => { const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
+const sandboxFiles = (dir = SANDBOX_SOURCE) => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e =>
+  e.isDirectory() ? sandboxFiles(path.join(dir, e.name)) : /\.(js|css)$/.test(e.name) ? [path.join(dir, e.name)] : []);
+
+test('labels and database colours are readable on the blue stage', () => {
+  assert.equal(BLUEPRINT.stage, '#1C4C86');
+  assert.ok(contrast(BLUEPRINT.line, BLUEPRINT.stage) >= 4.5);
+  for (const color of COLORS) assert.ok(contrast(color, BLUEPRINT.stage) >= 3, color);
+});
+
+test('sandbox modules reach three.js only through THREE, and only names in the export list', () => {
+  const exported = new Set(fs.readFileSync(new URL('./sandbox-three-entry.mjs', import.meta.url), 'utf8')
+    .match(/export\s*\{([^}]*)\}/)[1].split(',').map(s => s.trim()).filter(Boolean));
+  for (const file of sandboxFiles().filter(f => f.endsWith('.js'))) {
+    const text = fs.readFileSync(file, 'utf8');
+    assert.doesNotMatch(text, /from\s*['"]three['"]|import\(\s*['"]three['"]/, file);
+    for (const [, name] of text.matchAll(/\bTHREE\.([A-Z]\w*)/g)) assert.ok(exported.has(name), `${path.basename(file)} uses THREE.${name}`);
+  }
+});
+
+test('the loader stays within its budget', () => {
+  assert.ok(gz(path.join(SANDBOX_SOURCE, 'loader.js')) <= 3072);
+});
