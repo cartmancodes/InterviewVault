@@ -229,10 +229,10 @@ export function describe(ring) {
       rest: 'Each one walked clockwise to the first virtual node after its position.' };
   }
   if (last.kind === 'vnodes') {
-    const [low, high] = shownRange([...ring.shares().values()]), [before, after] = shownRange(last.previousShares);
+    const [low, high] = shownRange([...ring.shares().values()]), [wasLow, wasHigh] = shownRange(last.previousShares);
     return {
       strong: last.virtualNodes === 1 ? '1 virtual node per database.' : `${last.virtualNodes} virtual nodes per database.`,
-      rest: `Shares now run from ${low}% to ${high}%, a spread of ${points(high - low)}. Before, the spread was ${points(after - before)}.`,
+      rest: `Shares now run from ${low}% to ${high}%, a spread of ${points(high - low)}. Before, the spread was ${points(wasHigh - wasLow)}.`,
     };
   }
   const removing = last.kind === 'remove';
