@@ -133,3 +133,50 @@ test('sentences are built from the report', () => {
 test('the starting key set is typical, not flattering', () => {
   assert.equal(KEY_SEED, chooseSeed());
 });
+
+import { validateSandboxes } from './sandbox-registry.mjs';
+import { renderFigure } from './figure-markup.mjs';
+
+const entry = (over = {}) => ({ id: 'ring-a', scene: 'hash-ring', asset: 'content/visuals/a.svg',
+  title: 'Change the ring', description: 'Add or remove a database.', preset: { servers: 3 }, ...over });
+const checks = (over = {}) => ({ walkthroughAssets: new Set(), sceneExists: () => true, assetExists: () => true, ...over });
+
+test('a valid registry is keyed by asset', () => {
+  const map = validateSandboxes([entry()], checks());
+  assert.equal(map.get('content/visuals/a.svg').scene, 'hash-ring');
+});
+
+test('the registry rejects entries the build could not honour', () => {
+  const bad = [
+    [[entry({ title: '' })], checks(), /ring-a.*title/],
+    [[entry({ id: 'Ring A' })], checks(), /Ring A.*id/],
+    [[entry(), entry({ asset: 'content/visuals/b.svg' })], checks(), /ring-a.*duplicate id/],
+    [[entry(), entry({ id: 'ring-b' })], checks(), /ring-b.*duplicate asset/],
+    [[entry()], checks({ walkthroughAssets: new Set(['content/visuals/a.svg']) }), /ring-a.*walkthrough/],
+    [[entry()], checks({ sceneExists: () => false }), /ring-a.*scene hash-ring/],
+    [[entry()], checks({ assetExists: () => false }), /ring-a.*asset/],
+  ];
+  for (const [entries, options, message] of bad) {
+    assert.throws(() => validateSandboxes(entries, options), err => err.message.startsWith('sandboxes.json: ') && message.test(err.message));
+  }
+});
+
+test('a sandbox figure is the static figure plus a mount point and its entry', () => {
+  const markup = renderFigure({ id: 'f1', title: 'Change the ring', src: '/a.svg', alt: 'A ring', kind: 'Interactive sandbox',
+    labels: ['DB1'], sandbox: entry({ description: 'Add </script> a database' }) });
+  assert.match(markup, /<figure class="content-figure has-sandbox" id="f1" data-sandbox="ring-a"/);
+  assert.match(markup, /<img src="\/a\.svg" alt="A ring"/);
+  assert.match(markup, /<figcaption id="f1-caption">Add &lt;\/script&gt; a database<\/figcaption>/);
+  assert.match(markup, /Read diagram labels/);
+  const json = markup.match(/<script type="application\/json" class="figure-sandbox">([\s\S]*?)<\/script>/)[1];
+  assert.deepEqual(JSON.parse(json), { id: 'ring-a', scene: 'hash-ring', title: 'Change the ring',
+    description: 'Add </script> a database', preset: { servers: 3 } });
+  assert.equal((markup.match(/<\/script>/g) || []).length, 1);
+  assert.throws(() => renderFigure({ id: 'f2', title: 't', src: '/a.svg', sandbox: entry(), walkthrough: { steps: [] } }));
+});
+
+test('figures without a sandbox are unchanged', () => {
+  const markup = renderFigure({ id: 'f3', title: 'Plain', src: '/a.svg', alt: 'A' });
+  assert.match(markup, /<figure class="content-figure" id="f3" aria-labelledby="f3-title">/);
+  assert.ok(!markup.includes('data-sandbox') && !markup.includes('figure-sandbox'));
+});
