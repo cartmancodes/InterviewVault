@@ -66,9 +66,101 @@ export async function waitState(page, state, index = 0, timeout = 60000) {
   if (reached !== state) throw new Error(`figure ${index} is "${reached}", so it will not reach "${state}"`);
 }
 
-export const waitSettled = (page, index = 0, timeout = 4000) => waitFor(page,
+// Waits for the stage to stop drawing. The budget only guards against a stage that
+// never settles: how long settling takes is asserted with settlesWithin and jumps.
+export const waitSettled = (page, index = 0, timeout = 60000) => waitFor(page,
   i => document.querySelectorAll('figure[data-sandbox]')[i]?.querySelector('.sandbox-stage')?.dataset.settled === 'true',
   [index], timeout, `figure ${index} did not settle`);
+
+// ---- how long a change takes to settle, on the animation's own clock ----------
+// Scenes do not ease over a fixed number of frames. Each frame, they ease by the dt
+// that the kit passes them: the time since the last frame, capped at MAX_DT
+// (kit.js, frame()). How far an animation has got is therefore the sum of those dts,
+// whatever the frame rate. That sum is the honest measure of "settles within two
+// seconds". At 60 frames a second it is wall time. On a busy machine with software
+// WebGL, it is the time the animation lived through, while the wall clock runs on.
+// "At once" under reduced motion is a jump, which takes no time, so it is counted in
+// frames.
+//
+// A scene's tests assert settling with these two helpers, never with a waitSettled
+// budget:
+//   await settlesWithin(page, () => page.click('[data-action="add"]'), 2);
+//   await jumps(page, () => page.click('[data-action="add"]'));   // with reduced motion on
+const MAX_DT = 0.1;
+// A jump draws its end state on the first frame. One more frame is allowed, for a
+// scene whose first frame adds a label (which asks for another frame) and then stops.
+export const JUMP_FRAMES = 2;
+
+// In the page: count the frames the kit draws on one stage, and add up the dt it
+// passes, from begin() until end(). A kit frame is a frame callback that writes the
+// stage's data-settled, which frame() does every time. Nothing else that runs in a
+// frame callback writes it. The meter wraps whatever requestAnimationFrame is there,
+// so a test's own frame counter keeps working. The kit looks requestAnimationFrame up
+// on every call, so installing the meter after the page has loaded is enough.
+function installMeter(maxDt) {
+  if (window.__settle) return;
+  const writes = new MutationObserver(() => {});
+  writes.observe(document, { subtree: true, attributes: true, attributeFilter: ['data-settled'] });
+  const meter = window.__settle = {
+    stage: null, last: 0, frames: 0, seconds: 0,
+    begin(index) {
+      writes.takeRecords();
+      Object.assign(meter, { stage: document.querySelectorAll('figure[data-sandbox]')[index]?.querySelector('.sandbox-stage') ?? null, last: performance.now(), frames: 0, seconds: 0 });
+      return !!meter.stage;
+    },
+    end() {
+      const { frames, seconds } = meter;
+      meter.stage = null;
+      return { frames, seconds };
+    },
+  };
+  const raf = window.requestAnimationFrame;
+  window.requestAnimationFrame = callback => raf.call(window, now => {
+    writes.takeRecords();
+    callback(now);
+    if (!meter.stage || !writes.takeRecords().some(record => record.target === meter.stage)) return;
+    meter.frames++;
+    meter.seconds += Math.min(maxDt, Math.max(0, (now - meter.last) / 1000));
+    meter.last = now;
+  });
+}
+
+// Run act (a reader's action) on a stage that has stopped drawing. Wait until the stage
+// settles again, and return { frames, seconds }: the frames drawn and the animation time
+// that passed. The first frame's dt is counted from just before act, so seconds can
+// be at most one capped frame more than the kit's own count.
+export async function settling(page, act, { index = 0, timeout = 60000 } = {}) {
+  await waitSettled(page, index, timeout);
+  await page.evaluate(installMeter, MAX_DT);
+  if (!(await page.evaluate(i => window.__settle.begin(i), index))) throw new Error(`figure ${index} has no stage`);
+  let took;
+  try {
+    await act();
+    await waitSettled(page, index, timeout);
+  } finally {
+    took = await page.evaluate(() => window.__settle.end());
+  }
+  return took;
+}
+
+const said = ({ frames, seconds }) => `${frames} frames and ${seconds.toFixed(2)} s of animation time`;
+
+// The change animates (it draws at least one frame) and settles within `limit`
+// seconds of animation time.
+export async function settlesWithin(page, act, limit, options) {
+  const took = await settling(page, act, options);
+  if (took.frames < 1) throw new Error(`nothing was drawn after the change (${said(took)})`);
+  if (took.seconds > limit) throw new Error(`the change took ${said(took)} to settle, more than ${limit} s`);
+  return took;
+}
+
+// The change is drawn and settles at once: in at most JUMP_FRAMES frames.
+export async function jumps(page, act, options) {
+  const took = await settling(page, act, options);
+  if (took.frames < 1) throw new Error(`nothing was drawn after the change (${said(took)})`);
+  if (took.frames > JUMP_FRAMES) throw new Error(`the change animated instead of jumping: ${said(took)}, more than ${JUMP_FRAMES} frames`);
+  return took;
+}
 
 // ---- what the stage really drew ----------------------------------------------
 

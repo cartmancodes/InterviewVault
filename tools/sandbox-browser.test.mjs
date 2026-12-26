@@ -1,7 +1,7 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startHarness, ALT } from './sandbox-dev.mjs';
-import { launchBrowser, openPage, showFigure, waitState, waitSettled } from './sandbox-browser.mjs';
+import { launchBrowser, openPage, showFigure, waitState, waitSettled, settling, settlesWithin, jumps } from './sandbox-browser.mjs';
 
 let browser;
 before(async () => { browser = await launchBrowser(); });
@@ -222,8 +222,7 @@ test('only a primary-button drag turns the view, and a lost capture ends it', ()
     await page.$eval('.sandbox-stage canvas', c => c.scrollIntoView({ block: 'center', behavior: 'instant' }));
     const box = await (await page.$('.sandbox-stage canvas')).boundingBox();
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.down({ button: 'right' });
-    await waitSettled(page, 0, 1500);
+    assert.equal((await settling(page, () => page.mouse.down({ button: 'right' }))).frames, 0, 'a right-button press drew frames');
     await page.mouse.up({ button: 'right' });
     await page.$eval('.sandbox-stage canvas', canvas => canvas.addEventListener('gotpointercapture', () => { window.__captured = true; }));
     await page.mouse.down();
@@ -231,7 +230,7 @@ test('only a primary-button drag turns the view, and a lost capture ends it', ()
     await page.waitForFunction(() => window.__captured && document.querySelector('.sandbox-stage').dataset.settled === 'false', { timeout: 3000 });
     await page.$eval('.sandbox-stage canvas', canvas => canvas.releasePointerCapture(1));
     await page.mouse.move(box.x + box.width / 2 + 8, box.y + box.height / 2);
-    await waitSettled(page, 0, 1500);
+    await waitSettled(page);   // the drag has ended, or the stage would keep drawing
     await page.mouse.up();
   }));
 
@@ -239,8 +238,7 @@ test('reduced motion switched on while open makes the next change jump', () =>
   harness([probe()], async page => {
     await showFigure(page); await waitState(page, 'ready'); await waitSettled(page);
     await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
-    await page.click('[data-action="go"]');
-    await waitSettled(page, 0, 150);
+    await jumps(page, () => page.click('[data-action="go"]'));
     assert.equal(await page.$eval('.sandbox-status', el => el.textContent), 'moved 1');
   }));
 
@@ -283,7 +281,7 @@ test('a frame callback that asks for frames still gets one frame per display fra
       requestAnimationFrame(tick);
     });
     await page.click('[data-action="spin"]');
-    await page.waitForFunction(() => window.__probe.spun === 1, { timeout: 5000 });
+    await page.waitForFunction(() => window.__probe.spun === 1, { timeout: 60000 });   // a hang guard: the spin is 0.3 s of animation time
     const { ticks, display } = await page.evaluate(() => ({ ticks: window.__probe.ticks, display: window.__display }));
     assert.ok(ticks > 0 && ticks <= display + 1, `${ticks} frame callbacks in ${display} display frames`);
     await page.click('[data-action="spin"]');
@@ -359,33 +357,28 @@ test('controls are disabled at the limits', () => ringPage({ servers: 3, virtual
 }));
 
 test('a change settles within two seconds, and at once under reduced motion', () => ringPage({ servers: 3, virtualNodes: 3 }, async page => {
-  await waitSettled(page);
-  await page.click('[data-remove="DB1"]');
-  await waitSettled(page, 0, 2500);
+  await settlesWithin(page, () => page.click('[data-remove="DB1"]'), 2);
   await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
-  await page.click('[data-action="add"]');
-  await waitSettled(page, 0, 150);
+  await jumps(page, () => page.click('[data-action="add"]'));
 }));
 
-test('fast repeated input ends on the model\'s state and still settles', () => ringPage({ servers: 3, virtualNodes: 3 }, async page => {
+test('fast repeated input ends on the model\'s state and still settles within two seconds', () => ringPage({ servers: 3, virtualNodes: 3 }, async page => {
   const model = createRing({ servers: 3, virtualNodes: 3 });
-  await page.evaluate(count => {
+  await settlesWithin(page, () => page.evaluate(count => {
     const slider = document.querySelector('[data-control="vnodes"]');
     for (let i = 0; i < count; i++) { slider.value = String(i); slider.dispatchEvent(new Event('input', { bubbles: true })); }
     document.querySelector('[data-action="add"]').click();
     document.querySelector('[data-remove="DB1"]').click();
     document.querySelector('[data-action="keys"]').click();
-  }, VNODE_STOPS.length);
+  }, VNODE_STOPS.length), 2);
   for (const stop of VNODE_STOPS) model.setVirtualNodes(stop);
   model.addServer(); model.removeServer('DB1'); model.addKeys();
   assert.deepEqual(await shown(page), expected(model));
-  await waitSettled(page, 0, 4000);
 }));
 
 test('the fullest ring still mounts, hides per-node labels and settles', () => ringPage({ servers: 3, virtualNodes: 3 }, async page => {
   for (let i = 0; i < 3; i++) { await page.click('[data-action="add"]'); await page.click('[data-action="keys"]'); }
-  await setStop(page, 64);
-  await waitSettled(page, 0, 4000);
+  await settlesWithin(page, () => setStop(page, 64), 2);
   assert.ok(await page.$eval('.sandbox-stage', el => el.classList.contains('is-crowded')));
 }));
 
@@ -652,8 +645,7 @@ test('a single strategy hides the choice', () => loadPage('hot', async page => {
 }));
 
 test('fast repeated input ends on the model\'s state and settles within two seconds, at once under reduced motion', () => loadPage('core', async (page, figure, model) => {
-  await waitSettled(page);
-  await page.evaluate(() => {
+  await settlesWithin(page, () => page.evaluate(() => {
     const slide = (name, index) => {
       const input = document.querySelector(`[data-control="${name}"]`);
       input.value = String(index); input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -667,18 +659,16 @@ test('fast repeated input ends on the model\'s state and settles within two seco
     document.querySelector('[data-action="send"]').click();
     pick('hash');
     slide('shards', 2);
-  });
+  }), 2);
   for (const n of LOAD.shardStops) model.setShards(n);
   for (const n of LOAD.hotStops) model.setHotShare(n);
   for (const n of LOAD.splitStops) model.setSplit(n);
   model.send(); model.setStrategy('time'); model.setStrategy('category'); model.send(); model.setStrategy('hash');
   model.setShards(4);
   assert.deepEqual(await shown(page), loadSaid(model));
-  await waitSettled(page, 0, 2500);
   await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
-  await page.click('[data-action="send"]');
+  await jumps(page, () => page.click('[data-action="send"]'));
   model.send();
-  await waitSettled(page, 0, 150);
   assert.deepEqual(await shown(page), loadSaid(model));
 }));
 
@@ -704,7 +694,7 @@ test('shard-load fits a 360 px phone', () => loadPage('core', async (page, figur
   await choose(figure, 'strategy', 'time');
   for (let i = 0; i < 4; i++) await page.click('[data-action="send"]');
   assert.equal(await page.$eval('[data-action="send"]', b => b.disabled), true);
-  await waitSettled(page, 0, 4000);
+  await waitSettled(page);
   const labels = await page.$eval('.sandbox-stage', stage => {
     const edge = stage.getBoundingClientRect();
     return { edge: { left: edge.left, right: edge.right, top: edge.top, bottom: edge.bottom },
