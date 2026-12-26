@@ -61,7 +61,7 @@
     "asset": "LLD/SystemDesign/Patterns/assets/9k8uhxCPdLNu.1g-ybku-ecjw5.svg",
     "title": "Change the shard key yourself",
     "description": "Pick a key, change the number of shards, make one key hot, and split it.",
-    "preset": { "strategy": "category", "hotShare": 0, "strategies": ["category", "hash"], "labels": { "hash": "Hash of userId", "category": "Country" }, "item": "write" }
+    "preset": { "strategy": "category", "hotShare": 0, "strategies": ["category", "hash"], "labels": { "hash": "Hash of userId", "category": "Country" }, "item": "write", "seed": "seed-2" }
   },
   {
     "id": "shard-load-scaling-writes-hot",

@@ -4,16 +4,20 @@
 import { COLORS } from '../kit.js';
 import { hash32, stream, pick } from '../seeded.js';
 
+// `keys` is the id pool: large enough that hashing it puts about a quarter of the ids
+// on each of four shards, so what is left uneven is the sample, as at real scale.
 export const LIMITS = { shardStops: [2, 3, 4, 6, 8], hotStops: [0, 10, 25, 50], splitStops: [1, 2, 4, 8],
-  batch: 100, startRequests: 200, maxRequests: 600, keys: 200 };
+  batch: 100, startRequests: 200, maxRequests: 600, keys: 20000 };
 export const STRATEGIES = ['hash', 'time', 'category', 'none'];
 // How often each of the eight categories turns up, in percent.
 export const CATEGORY_WEIGHTS = [40, 20, 12, 10, 8, 5, 3, 2];
 // Chosen to be typical, not flattering: `node tools/calibrate-sandbox.mjs shard-load`
-// measures the busiest shard's share at the start state for seed-0 to seed-999
-// and picks the lowest seed inside the middle half. Over the 1,000 seeds the
-// share ran from 0.31 to 0.53, with [Q1, median, Q3] = [0.38, 0.405, 0.43];
-// seed-1 gives 0.41 (82 of 200 requests on one of four shards).
+// measures the busiest shard's share at the default start state for seed-0 to
+// seed-999 and picks the lowest seed inside the middle half. Over the 1,000 seeds
+// the share ran from 0.33 to 0.55, with [Q1, median, Q3] = [0.415, 0.435, 0.46];
+// seed-1 gives 0.445 (89 of 200 requests on one of four shards). A registry entry
+// whose own preset this seed is not typical for carries its own `seed`, chosen
+// the same way: `node tools/calibrate-sandbox.mjs shard-load <entry-id>`.
 export const SEED = 'seed-1';
 
 const LABELS = { hash: 'Hashed id', time: 'Time-ordered key', category: 'Category', none: 'No key' };
@@ -163,8 +167,9 @@ export function create(preset = {}) {
   return new Load({ strategy, strategies: [...strategies], shards, hotShare, split, unit, item, labels: { ...LABELS, ...labels } }, seed);
 }
 
-// The busiest shard's share at the default start state: what calibration measures.
-export const headline = seed => create({ seed }).busiest().share;
+// The busiest shard's share at a preset's start state (the default preset if none):
+// what calibration measures.
+export const headline = (seed, preset = {}) => create({ ...preset, seed }).busiest().share;
 
 // ---- reader-facing sentences -------------------------------------------------
 
@@ -212,7 +217,7 @@ const explain = s => ({
     : `Each id is hashed, so ${plural(s.item)} spread over the ${plural(s.unit)}.`,
   time: `Every ${s.item} carries the latest time, so it goes to the newest ${s.unit}${s.hotShare ? ', hot key or not' : ''}.`,
   category: `Each ${s.item} goes to the ${s.unit} for its category.`,
-  none: `With no key, ${plural(s.item)} are dealt out in turn${s.hotShare ? ', even those for the hot key' : ''}.`,
+  none: `With no key, ${plural(s.item)} are spread evenly over the ${plural(s.unit)}${s.hotShare ? ', even those for the hot key' : ''}.`,
 })[s.strategy];
 
 export function describe(s) {

@@ -282,7 +282,7 @@ There are a few strategies to handle hot partitions:
 3. **Use a compound key**: Instead of using just the ad ID, use a combination of ad ID and another attribute, such as geographical region or user ID segments, to form a compound key. This approach helps in distributing traffic more evenly and is particularly useful if you can identify attributes that vary independently of the ad ID.
 4. **Back pressure**: Depending on your requirements, one easy solution is to just slow down the producer. If you're using a managed Kafka service, they may have built-in mechanisms to handle this. If you're running your own Kafka cluster, you can implement back pressure by having the producer check the lag on the partition and slow down if it's too high.
 
-![Records per partition when one ad id takes half the traffic: every record with that key lands on one partition.](../../../content/visuals/sandbox-shard-load-kafka.svg)
+![Records per partition when one ad id takes about half the traffic: every record with that key lands on one partition.](../../../content/visuals/sandbox-shard-load-kafka.svg)
 
 ### 🛡️ Fault Tolerance and Durability
 

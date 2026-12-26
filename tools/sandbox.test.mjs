@@ -422,7 +422,7 @@ test('the shipped registry is valid and names its figures, in order', () => {
     ['hash-ring-real-time-updates', 'hash-ring', { servers: 6, virtualNodes: 1, noun: 'server', keySeed: 'key-13-' }],
     ['shard-load-core-concepts', 'shard-load', CORE_SHARDS],
     ['shard-load-scaling-writes-key', 'shard-load', { strategy: 'category', hotShare: 0, strategies: ['category', 'hash'],
-      labels: { hash: 'Hash of userId', category: 'Country' }, item: 'write' }],
+      labels: { hash: 'Hash of userId', category: 'Country' }, item: 'write', seed: 'seed-2' }],
     ['shard-load-scaling-writes-hot', 'shard-load', { hotShare: 50, strategies: ['hash'], labels: { hash: 'Hash of postId' }, item: 'write' }],
     ['shard-load-deep-notes', 'shard-load', CORE_SHARDS],
     ['shard-load-kafka', 'shard-load', { hotShare: 50, strategies: ['hash', 'none'], labels: { hash: 'Ad id as the key', none: 'No key' },

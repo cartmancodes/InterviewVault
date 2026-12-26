@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { create, describe, tallyRows, headline, LIMITS, STRATEGIES, CATEGORY_WEIGHTS, SEED } from './template/sandbox/scenes/shard-load.model.js';
@@ -14,7 +15,7 @@ const percent = fraction => Math.round(fraction * 100);
 
 test('the limits and the category weights are the pinned ones', () => {
   assert.deepEqual(LIMITS, { shardStops: [2, 3, 4, 6, 8], hotStops: [0, 10, 25, 50], splitStops: [1, 2, 4, 8],
-    batch: 100, startRequests: 200, maxRequests: 600, keys: 200 });
+    batch: 100, startRequests: 200, maxRequests: 600, keys: 20000 });
   assert.deepEqual(STRATEGIES, ['hash', 'time', 'category', 'none']);
   assert.deepEqual(CATEGORY_WEIGHTS, [40, 20, 12, 10, 8, 5, 3, 2]);
 });
@@ -256,7 +257,7 @@ test('each strategy\'s sentences are true of it, with and without a hot key', ()
   };
   for (const hotShare of LIMITS.hotStops) {
     const none = [said('none', hotShare, s => s.setHotShare(hotShare)), said('none', hotShare, s => s.setStrategy('none'))].join(' ');
-    assert.match(none, /With no key, records are dealt out in turn/);
+    assert.match(none, /With no key, records are spread evenly over the partitions/);
     assert.doesNotMatch(none, /ordinary key|ignores/);
     const time = [said('time', hotShare, s => s.setHotShare(hotShare)), said('time', hotShare, s => s.setStrategy('time'))].join(' ');
     assert.match(time, /newest partition/);
@@ -296,10 +297,9 @@ test('with no key, the status says that one key\'s items no longer arrive in ord
         assert.ok(text.includes(hotLine), `${where}: ${text}`);
         assert.ok(!text.includes(keyLine), where);
       } else {
-        assert.ok(spread.any, `no key is spread at ${where}`);
-        assert.ok(text.includes(keyLine), `${where}: ${text}`);
+        assert.equal(text.includes(keyLine), spread.any, `${where}: ${text}`);
       }
-      assert.equal(text.split('no longer arrive in order').length, 2, `said once at ${where}`);
+      assert.equal(text.split('no longer arrive in order').length, spread.any || hotShare ? 2 : 1, `said at most once at ${where}`);
     }
   }
   // The words follow the preset, and no other strategy says it.
@@ -364,8 +364,41 @@ test('every number in describe and tallyRows equals the model\'s own', () => {
   }
 });
 
-test('headline is the busiest share at the default start state', () => {
+test('headline is the busiest share at a preset\'s start state, the default one without a preset', () => {
   assert.equal(headline('seed-3'), create({ seed: 'seed-3' }).busiest().share);
+  const preset = { strategy: 'category', hotShare: 0, strategies: ['category', 'hash'] };
+  assert.equal(headline('seed-1', preset), create({ ...preset, seed: 'seed-1' }).busiest().share);
+  assert.notEqual(headline('seed-1', preset), headline('seed-1'), 'the preset changes the start state');
+});
+
+test('a hashed key with no hot key fills the shards about evenly, and more requests even it out', () => {
+  const s = make({ hotShare: 0 });
+  const spread = () => Math.max(...s.counts()) / s.total - 1 / s.shards;
+  const start = spread();
+  while (s.send());
+  assert.ok(spread() < start, `${spread()} at 600, ${start} at 200`);
+  assert.ok(spread() < 0.03, `the busiest shard is ${spread()} above even at 600`);
+  // the id pool itself is even: every shard gets close to a quarter of the ids
+  const ids = Array(4).fill(0);
+  for (let k = 0; k < LIMITS.keys; k++) ids[hash32(`key-${k}`) % 4]++;
+  assert.ok(ids.every(n => Math.abs(n / LIMITS.keys - 0.25) < 0.01), ids.join(', '));
+});
+
+test('each shard-load entry\'s start state is typical', async () => {
+  const entries = JSON.parse(fs.readFileSync(new URL('../content/visuals/sandboxes.json', import.meta.url), 'utf8')).filter(e => e.scene === 'shard-load');
+  assert.ok(entries.length > 0);
+  for (const { id, preset } of entries) {
+    const { seed, ...rest } = preset;
+    const { low, high } = await calibrate('shard-load', rest);
+    const value = headline(seed ?? SEED, rest);
+    assert.ok(value >= low && value <= high, `${id}: ${value} is outside [${low}, ${high}]`);
+    // an entry carries its own seed only where the scene's is not typical, and then the one the rule picks
+    if (seed !== undefined) {
+      const shared = headline(SEED, rest);
+      assert.ok(shared < low || shared > high, `${id} carries a seed it does not need`);
+      assert.equal(seed, await chooseSeed('shard-load', rest), id);
+    }
+  }
 });
 
 test('calibrate names the middle half and the seed it picked, and refuses an unknown scene', async () => {
@@ -392,13 +425,13 @@ test('the seed is typical', async () => {
 
 test('the start state reads as pinned', () => {
   assert.deepEqual(tallyRows(create()).map(r => r.text), [
-    'Shard 1 holds 30 of 200 requests, 15%',
-    'Shard 2 holds 53 of 200 requests, 27%',
-    'Shard 3 holds 82 of 200 requests, 41%',
-    'Shard 4 holds 35 of 200 requests, 18%',
+    'Shard 1 holds 33 of 200 requests, 17%',
+    'Shard 2 holds 36 of 200 requests, 18%',
+    'Shard 3 holds 89 of 200 requests, 45%',
+    'Shard 4 holds 42 of 200 requests, 21%',
   ]);
   assert.deepEqual(describe(create()), {
     strong: '200 requests on 4 shards.',
-    rest: 'The hot key stays on one shard. Shard 3 is busiest with 82 of 200, 41%. Change the key and watch the stacks.',
+    rest: 'The hot key stays on one shard. Shard 3 is busiest with 89 of 200, 45%. Change the key and watch the stacks.',
   });
 });

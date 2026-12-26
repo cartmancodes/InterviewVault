@@ -6,7 +6,7 @@
 // What a drawn stage holds and what a reader does come from each scene's driver,
 // sandbox-drivers/<scene>.mjs: drawn(preset) -> { line, colours } and steps ->
 // [{ name, act(figure, page) }]. Each step must change the status line, unless its
-// act returns false to say the figure has no such control.
+// act returns false to say the figure has no such control. At least two must run.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -68,10 +68,13 @@ async function useFigure(page, index, label, problems) {
   if (!status) return fail('no status line to read');
 
   // An act that returns false found nothing to do on this figure (a control the
-  // entry leaves out), so there is no change to look for.
+  // entry leaves out), so there is no change to look for. At least two steps must
+  // really run, so a figure cannot pass by skipping its controls.
+  let ran = 0;
   const step = async (name, act) => {
     try {
       if ((await act()) === false) return;
+      ran++;
       await waitSettled(page, index, SETTLE_MS);
     } catch (error) { return fail(`${name}: ${error.message}`); }
     const next = await statusOf(figure);
@@ -80,6 +83,7 @@ async function useFigure(page, index, label, problems) {
   };
 
   for (const { name, act } of driver.steps) await step(name, () => act(figure, page));
+  if (ran < 2) fail(`only ${ran} of ${driver.steps.length} steps ran: a figure needs at least two controls a reader can use`);
 
   const toggle = await figure.$('.sandbox-toggle');
   if (!toggle) fail('no .sandbox-toggle button');
