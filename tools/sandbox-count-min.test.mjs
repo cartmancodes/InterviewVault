@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { create, describe, tallyRows, headline, LIMITS, SEED } from './template/sandbox/scenes/count-min.model.js';
+import { create, describe, tallyRows, headline, LIMITS, SEED, SCALE_STEPS } from './template/sandbox/scenes/count-min.model.js';
 import { hash32, stream, pick } from './template/sandbox/seeded.js';
 import { COLORS, ACCENT } from './template/sandbox/kit.js';
 import { chooseSeed, calibrate } from './calibrate-sandbox.mjs';
@@ -377,4 +377,33 @@ test('each count-min entry\'s start state is typical', async () => {
       assert.equal(seed, await chooseSeed('count-min', rest), id);
     }
   }
+});
+
+test('the drawing scale is the smallest step at or above the largest counter, and only moves in steps', () => {
+  assert.deepEqual(SCALE_STEPS, [50, 100, 200, 400, 800, 1600, 3200]);
+  // No counter can hold more than every event, so the last step covers every state there is.
+  assert.ok(SCALE_STEPS.at(-1) >= LIMITS.maxEvents);
+  let reached = 0;
+  for (const preset of PRESETS) {
+    for (const width of LIMITS.widthStops) for (const depth of LIMITS.depthStops) {
+      const s = create({ ...preset, width, depth });
+      let before = 0;
+      for (;;) {
+        const largest = Math.max(...s.cells().flat()), top = s.scaleTop();
+        reached = Math.max(reached, largest);
+        assert.ok(SCALE_STEPS.includes(top), `${top} is not a step`);
+        assert.ok(top >= largest, `${top} is below the largest counter ${largest}`);
+        assert.ok(largest < 25 ? top === 50 : top <= 2 * largest, `${top} is more than twice the largest counter ${largest}`);
+        assert.ok(top >= before, `counting lowered the scale from ${before} to ${top}`);
+        before = top;
+        if (!s.count()) break;
+      }
+    }
+  }
+  // The largest counter any shipped start can reach: 4 columns, 5 rows, every event counted.
+  assert.equal(reached, 859);
+  assert.equal(create({ width: 4, depth: 5, events: 2000 }).scaleTop(), 1600);
+  // The pinned start states.
+  assert.equal(create().scaleTop(), 100);
+  assert.equal(create(VIDEOS).scaleTop(), 200);
 });

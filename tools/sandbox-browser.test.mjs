@@ -522,6 +522,15 @@ test('a choice can be given new options, keeping its group, its listeners and th
   assert.equal(await page.evaluate(() => window.__controls.mode.value), 'y');
   assert.match(await status(page), /^y \//);
   assert.equal((await page.$$('[data-control="mode"] input')).length, 3, 'the old radios are gone');
+  // Focus on a radio the new options drop: it lands on the new checked radio, and the group still reports and moves.
+  assert.equal((await group()).focused, 'y');
+  await page.evaluate(() => window.__controls.mode.replace([{ value: 'm', label: 'Em' }, { value: 'n', label: 'En' }], 'n'));
+  assert.equal((await group()).focused, 'n');
+  assert.equal(await page.evaluate(() => document.activeElement?.closest('[data-control]')?.dataset.control), 'mode');
+  assert.equal(await page.evaluate(() => window.__controls.mode.value), 'n');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await page.evaluate(() => window.__controls.mode.value), 'm');
+  assert.match(await status(page), /^m \//);
   // An unknown value checks the first option.
   await page.evaluate(() => window.__controls.mode.replace([{ value: 'p', label: 'P' }, { value: 'q', label: 'Q' }], 'nope'));
   assert.deepEqual((await group()).radios, ['p:true:P', 'q:false:Q']);
@@ -848,6 +857,30 @@ async function labelsFit(page, where) {
   }));
 }
 
+// The estimate label belongs to its bar: what the stage drew under the label is not another
+// bar (other bars are the line colour), and the label's own bar is the accent, at or below it.
+async function estimateOnItsBar(page, where) {
+  const box = await page.$eval('.sandbox-stage', stage => {
+    const e = stage.getBoundingClientRect(), r = stage.querySelector('.cm-estimate').getBoundingClientRect();
+    return { left: r.left - e.left, top: r.top - e.top, right: r.right - e.left, bottom: r.bottom - e.top, width: e.width };
+  });
+  const pixels = await stagePixels(page), k = pixels.width / box.width;   // canvas pixels per CSS pixel
+  const [ink, accent] = [BLUEPRINT.line, ACCENT].map(hex => hex.slice(1).match(/../g).map(c => parseInt(c, 16)));
+  const near = (o, [r, g, b]) => Math.abs(pixels.rgba[o] - r) <= 6 && Math.abs(pixels.rgba[o + 1] - g) <= 6 && Math.abs(pixels.rgba[o + 2] - b) <= 6;
+  let under = 0, area = 0, below = 0;
+  for (let y = Math.round(box.top * k); y < Math.round(box.bottom * k); y++) for (let x = Math.round(box.left * k); x < Math.round(box.right * k); x++) {
+    area++; if (near((y * pixels.width + x) * 4, ink)) under++;
+  }
+  // A column under the label's middle, down to the bottom of the stage, meets the accent.
+  const mid = Math.round((box.left + box.right) / 2 * k);
+  for (let y = Math.round(box.bottom * k); y < pixels.height; y++) if (near((y * pixels.width + mid) * 4, accent)) below++;
+  assert.ok(under <= area * 0.1, `${where}: ${under} of ${area} pixels under the estimate label are another bar`);
+  assert.ok(below > 0, `${where}: no accent below the estimate label`);
+}
+// Where each value label sits, keyed by the element, so a label can be followed across a change.
+const markValues = page => page.$$eval('.sandbox-stage .cm-value', els => els.forEach(el => { el.__y = el.getBoundingClientRect().top; }));
+const loweredValues = page => page.$$eval('.sandbox-stage .cm-value', els => els.filter(el => el.__y !== undefined && el.getBoundingClientRect().top > el.__y + 0.5).map(el => el.textContent));
+
 for (const name of Object.keys(SKETCH_ENTRIES)) {
   test(`count-min mounts, is drawn, and stops moving (${SKETCH_ENTRIES[name]})`, () => sketchPage(name, async (page, figure, model) => {
     await waitSettled(page);
@@ -855,6 +888,8 @@ for (const name of Object.keys(SKETCH_ENTRIES)) {
     assert.equal(notDrawn(await stagePixels(page), sketchDrawn(sketchPreset(name))), null);
     assert.deepEqual(await onStage(page, 'row'), Array.from({ length: model.depth }, (_, r) => `hash ${r + 1}`));
     assert.deepEqual(await onStage(page, 'estimate'), [`estimate ${model.estimate(model.probed)}`]);
+    assert.deepEqual(await onStage(page, 'scale'), [`full height: ${model.scaleTop()}`]);
+    await estimateOnItsBar(page, 'at the start');
     assert.deepEqual(sorted(await onStage(page, 'value')), sorted(valuesBut(model)), 'one value label per counter');
     assert.deepEqual(await radios(page), topRadios(model));
     await labelsFit(page, 'at the start');
@@ -862,6 +897,21 @@ for (const name of Object.keys(SKETCH_ENTRIES)) {
     await new Promise(r => setTimeout(r, 600));
     assert.equal(await page.evaluate(() => window.__frames), before, 'frames were drawn with nothing to do');
   }, { before: countFrames }));
+}
+
+// On a phone the scale's name and the estimate share little room at the back left corner.
+// The harness page has no margins, so 330 px gives the stage a site page has at 390.
+for (const name of Object.keys(SKETCH_ENTRIES)) for (const width of [390, 330]) {
+  test(`on a ${width} px phone the count-min labels stay apart and the estimate sits on its bar (${SKETCH_ENTRIES[name]})`, () => sketchPage(name, async (page, figure, model) => {
+    await waitSettled(page);
+    await labelsFit(page, 'on a phone at the start');
+    await estimateOnItsBar(page, 'on a phone at the start');
+    while (model.events < CM.maxEvents) { await page.click('[data-action="count"]'); model.count(); }
+    await waitSettled(page);
+    assert.deepEqual(await onStage(page, 'scale'), [`full height: ${model.scaleTop()}`]);
+    await labelsFit(page, `on a phone at ${model.events}`);
+    await estimateOnItsBar(page, `on a phone at ${model.events}`);
+  }, { width, height: 844 }));
 }
 
 test('counting events to the limit disables the button', () => sketchPage('bigData', async (page, figure, model) => {
@@ -922,12 +972,32 @@ test('the fullest grid (64 by 5, 2,000 events) mounts and settles', () => sketch
   assert.equal((await onStage(page, 'row')).length, 5);
   assert.equal(atEdges(await stagePixels(page), [BLUEPRINT.line, ACCENT]), 0, 'a bar reaches the edge of the stage');
   await labelsFit(page, 'the fullest grid');
+  await estimateOnItsBar(page, 'the fullest grid');
+  assert.deepEqual(await onStage(page, 'scale'), [`full height: ${model.scaleTop()}`]);
   await settlesWithin(page, () => choose(figure, 'probe', String(model.top()[1].id)), 2);
   model.probe(model.top()[1].id);
   await settlesWithin(page, () => stopAt(figure, 'width', 0), 2);
   model.setWidth(4);
   await settlesWithin(page, () => stopAt(figure, 'width', 'max'), 2);
   model.setWidth(64);
+  assert.deepEqual(await shown(page), sketchSaid(model));
+}));
+
+test('counting grows every bar unless the scale steps, and a step shows the new scale', () => sketchPage('bigData', async (page, figure, model) => {
+  await waitSettled(page);
+  const scale = async () => (await onStage(page, 'scale'))[0];
+  assert.equal(await scale(), `full height: ${model.scaleTop()}`);
+  for (let n = 0; n < 4; n++) {
+    const before = model.scaleTop();
+    await markValues(page);
+    await settlesWithin(page, () => page.click('[data-action="count"]'), 2);
+    model.count();
+    assert.equal(await scale(), `full height: ${model.scaleTop()}`, `after count ${n + 1}`);
+    if (model.scaleTop() === before) assert.deepEqual(await loweredValues(page), [], `count ${n + 1} lowered bars without a change of scale`);
+    else assert.equal(model.scaleTop(), before * 2, 'the scale steps by doubling');
+  }
+  // From the start the first count steps the scale (100 to 200) and the next ones do not.
+  assert.deepEqual([model.scaleTop(), createSketch({}).scaleTop()], [400, 100]);
   assert.deepEqual(await shown(page), sketchSaid(model));
 }));
 
@@ -1000,7 +1070,7 @@ test('count-min controls have names and the status is announced', () => sketchPa
   assert.deepEqual(await radios(page), topRadios(model));
   assert.equal(words.width, 'Width (columns)|16 columns|16');
   assert.equal(words.depth, 'Depth (hash rows)|4 hash rows|4');
-  assert.equal(words.stage, '4 rows of 16 counters, each a bar as tall as its count. The controls and totals below describe it.');
+  assert.equal(words.stage, '4 rows of 16 counters. Each bar\'s height is its counter, on a scale where full height is 200. The controls and totals below describe it.');
   assert.equal(words.note, 'A made-up stream of 100 videos, a few of them very popular. The sketch never undercounts. Yellow bars are the counters of the video being estimated.');
   assert.doesNotMatch(words.text, /\bitems?\b/i);
   // The probed row is the yellow one, and says so in words.
@@ -1021,7 +1091,7 @@ test('count-min controls have names and the status is announced', () => sketchPa
   await stopAt(figure, 'depth', 0); model.setDepth(1);
   assert.deepEqual(await shown(page), sketchSaid(model));
   assert.equal(await page.$eval('[data-control="depth"]', i => i.getAttribute('aria-valuetext')), '1 hash row');
-  assert.match(await page.$eval('.sandbox-stage', el => el.getAttribute('aria-label')), /^1 row of 16 counters/);
+  assert.match(await page.$eval('.sandbox-stage', el => el.getAttribute('aria-label')), new RegExp(`^1 row of 16 counters\\. .* full height is ${model.scaleTop()}\\.`));
   await page.click('[data-action="reset"]'); model.reset();
   assert.equal(await page.$eval('[data-control="depth"]', i => i.getAttribute('aria-valuetext')), '4 hash rows');
   assert.deepEqual(await shown(page), sketchSaid(model));

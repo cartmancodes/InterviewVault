@@ -15,6 +15,10 @@ export const LIMITS = { widthStops: [4, 8, 16, 32, 64], depthStops: [1, 2, 3, 4,
 // under this seed, that entry carries its own, chosen the same way:
 // `node tools/calibrate-sandbox.mjs count-min <entry-id>`.
 export const SEED = 'seed-0';
+// Full height for drawing the counters moves only in doublings, so counting never makes a
+// bar shorter unless the whole scale steps. A counter holds at most every event, so the last
+// step covers any state; the largest any shipped start reaches is 859 (4 columns, 5 rows, 2,000 events).
+export const SCALE_STEPS = [50, 100, 200, 400, 800, 1600, 3200];
 
 const PRESET_FIELDS = ['width', 'depth', 'events', 'noun', 'seed'];
 // Item i turns up in proportion to 1 / (i + 1): a few items are common, most are rare.
@@ -106,6 +110,12 @@ class Sketch {
   }
 
   distinct() { return this.built().counts.filter(n => n > 0).length; }
+
+  // The smallest scale step at or above the largest counter.
+  scaleTop() {
+    const most = Math.max(...this.built().cells.flat());
+    return SCALE_STEPS.find(n => n >= most);
+  }
 
   setWidth(w) {
     within(LIMITS.widthStops, w, 'width');
