@@ -729,3 +729,4 @@ test('every generated figure matches its model', async () => {
 
 import './sandbox-shard-load.test.mjs';
 import './sandbox-count-min.test.mjs';
+import './sandbox-hnsw.test.mjs';
