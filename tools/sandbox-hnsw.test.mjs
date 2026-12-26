@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { create, describe, tallyRows, headline, LIMITS, SEED } from './template/sandbox/scenes/hnsw.model.js';
 import { stream } from './template/sandbox/seeded.js';
 import { COLORS } from './template/sandbox/kit.js';
@@ -465,6 +466,23 @@ test('calibration over 1,000 seeds takes seconds and picks a seed in the middle 
 
 test('the seed is typical', async () => {
   assert.equal(SEED, await chooseSeed('hnsw'));
+});
+
+test('each hnsw entry\'s start state is typical', async () => {
+  const entries = JSON.parse(fs.readFileSync(new URL('../content/visuals/sandboxes.json', import.meta.url), 'utf8')).filter(e => e.scene === 'hnsw');
+  assert.ok(entries.length > 0);
+  for (const { id, preset } of entries) {
+    const { seed, ...rest } = preset;
+    const { low, high } = await calibrate('hnsw', rest);
+    const value = headline(seed ?? SEED, rest);
+    assert.ok(value >= low && value <= high, `${id}: ${value} is outside [${low}, ${high}]`);
+    // an entry carries its own seed only where the scene's is not typical, and then the one the rule picks
+    if (seed !== undefined) {
+      const shared = headline(SEED, rest);
+      assert.ok(shared < low || shared > high, `${id} carries a seed it does not need`);
+      assert.equal(seed, await chooseSeed('hnsw', rest), id);
+    }
+  }
 });
 
 test('the start state reads as pinned', () => {

@@ -193,6 +193,24 @@ test('the view turns from the keyboard and Home puts it back', () =>
     assert.ok(await page.$eval('.sandbox-stage', el => document.getElementById(el.getAttribute('aria-describedby')).textContent.includes('arrow keys')));
   }));
 
+test('a stage can start from its own home view, and Home returns there', () =>
+  harness([probe({ home: { yaw: 0, pitch: 0.4 } })], async page => {
+    await showFigure(page); await waitState(page, 'ready'); await waitSettled(page);
+    // Seen from straight ahead, the probe's label at (2, 0, 0) on a stage of radius 3 sits half
+    // way from the middle to the right edge, at mid height, whatever the pitch.
+    const where = () => page.$eval('.sandbox-stage', stage => {
+      const s = stage.getBoundingClientRect(), r = stage.querySelector('.probe-label').getBoundingClientRect();
+      return [(r.left + r.width / 2 - s.left) / s.width, (r.top + r.height / 2 - s.top) / s.height];
+    });
+    const home = ([x, y]) => Math.abs(x - 0.75) < 0.01 && Math.abs(y - 0.5) < 0.01;
+    assert.ok(home(await where()), `the label is at ${await where()}`);
+    await page.focus('.sandbox-stage');
+    await page.keyboard.press('ArrowLeft'); await waitSettled(page);
+    assert.ok(!home(await where()), 'the view did not turn');
+    await page.keyboard.press('Home'); await waitSettled(page);
+    assert.ok(home(await where()), `Home left the label at ${await where()}`);
+  }));
+
 test('after many turns, Home takes the short way back', () =>
   harness([probe()], async page => {
     await showFigure(page); await waitState(page, 'ready'); await waitSettled(page);
@@ -1095,4 +1113,196 @@ test('count-min controls have names and the status is announced', () => sketchPa
   await page.click('[data-action="reset"]'); model.reset();
   assert.equal(await page.$eval('[data-control="depth"]', i => i.getAttribute('aria-valuetext')), '4 hash rows');
   assert.deepEqual(await shown(page), sketchSaid(model));
+}));
+
+// ---- the hnsw scene, mounted with the preset its registry entry ships ----
+
+import { create as createIndex, describe as sayIndex, tallyRows as indexRows, LIMITS as HN } from './template/sandbox/scenes/hnsw.model.js';
+import { drawn as indexDrawn } from './sandbox-drivers/hnsw.mjs';
+import { PLANE } from './template/sandbox/scenes/hnsw.js';
+
+const INDEX_ENTRY = 'hnsw-vector-databases';
+const indexPreset = (preset = figureFor('hnsw', INDEX_ENTRY).preset) => preset;
+async function indexPage(preset, run, options) {
+  const server = await startHarness({ figures: [{ scene: 'hnsw', preset: indexPreset(preset) }] });
+  const page = await openPage(browser, server.url, options);
+  try {
+    await showFigure(page); await waitState(page, 'ready');
+    await run(page, (await page.$$('figure[data-sandbox]'))[0], createIndex(indexPreset(preset)));
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); await server.close(); }
+}
+const indexSaid = model => ({ ...sayIndex(model), tally: indexRows(model).map(r => r.text) });
+const layerNames = model => model.layerSizes().map((_, l) => `Layer ${l}`);
+const tagged = (page, kind) => page.$$eval(`.sandbox-stage .hnsw-${kind}`, els => els.map(el => el.textContent));
+// The middle of a stage label, from the top of the stage, in CSS pixels.
+const labelY = (page, text) => page.$eval('.sandbox-stage', (stage, text) => {
+  const el = [...stage.querySelectorAll('.sandbox-label')].find(e => e.textContent === text);
+  const r = el.getBoundingClientRect();
+  return r.top + r.height / 2 - stage.getBoundingClientRect().top;
+}, text);
+// What the stage drew above layer 0's plane (above the midpoint between the Layer 0 and Layer 1
+// labels): pixels of the accent, of a plane's fill while the search uses it, and while it skips it.
+async function aboveLayer0(page) {
+  const cut = ((await labelY(page, 'Layer 0')) + (await labelY(page, 'Layer 1'))) / 2;
+  const width = await page.$eval('.sandbox-stage', el => el.getBoundingClientRect().width);
+  const pixels = await stagePixels(page), rows = Math.round(cut * pixels.width / width);
+  const top = { width: pixels.width, height: rows, rgba: pixels.rgba.subarray(0, rows * pixels.width * 4) };
+  const [accent, used, skipped] = countColours(top, [ACCENT, blend('#FFFFFF', BLUEPRINT.stage, PLANE.used), blend('#FFFFFF', BLUEPRINT.stage, PLANE.skipped)]);
+  return { accent, used, skipped };
+}
+
+test('hnsw mounts, is drawn, and stops moving', () => indexPage(undefined, async (page, figure, model) => {
+  await waitSettled(page);
+  assert.deepEqual(await shown(page), indexSaid(model));
+  assert.equal(notDrawn(await stagePixels(page), indexDrawn(indexPreset())), null);
+  assert.deepEqual(await tagged(page, 'layer'), layerNames(model));
+  assert.deepEqual(await tagged(page, 'tag'), ['entry', 'query']);
+  await labelsFit(page, 'at the start');
+  // Height is the layer: each plane's name sits above the one below it.
+  const heights = [];
+  for (const name of layerNames(model)) heights.push(await labelY(page, name));
+  assert.ok(heights.every((y, l) => l === 0 || y < heights[l - 1] - 20), `layer labels at ${heights.map(Math.round)}`);
+  const before = await page.evaluate(() => window.__frames);
+  await new Promise(r => setTimeout(r, 600));
+  assert.equal(await page.evaluate(() => window.__frames), before, 'frames were drawn with nothing to do');
+}, { before: countFrames }));
+
+test('adding vectors to the limit disables the button', () => indexPage(undefined, async (page, figure, model) => {
+  const add = () => page.$eval('[data-action="add"]', b => b.disabled);
+  while (model.points().length < HN.maxVectors) {
+    assert.equal(await add(), false, `at ${model.points().length}`);
+    await page.click('[data-action="add"]');
+    model.addVectors();
+    assert.deepEqual(await shown(page), indexSaid(model), `at ${model.points().length}`);
+    assert.deepEqual(await tagged(page, 'layer'), layerNames(model), `at ${model.points().length}`);
+  }
+  assert.equal(await add(), true);
+  // The pressed button went dead, so the keyboard is kept nearby, on Reset.
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.action), 'reset');
+  await page.click('[data-action="reset"]');
+  model.reset();
+  assert.equal(await add(), false);
+  assert.deepEqual(await shown(page), indexSaid(model));
+}));
+
+test('switching the upper layers off dims them and the path starts on layer 0', () => indexPage(undefined, async (page, figure, model) => {
+  await waitSettled(page);
+  const top = `Layer ${model.layerSizes().length - 1}`, below = `Layer ${model.layerSizes().length - 2}`;
+  const on = await aboveLayer0(page);
+  assert.ok(on.accent > 0, 'with the upper layers on, no part of the path is above layer 0');
+  assert.ok(on.used > 1000 && on.skipped < on.used / 10, `upper planes: ${on.used} pixels drawn as used, ${on.skipped} as skipped`);
+  assert.ok(await labelY(page, 'entry') < await labelY(page, below), 'the entry point is not on the top layer');
+  await setSwitch(figure, 'upper', false); model.setUpperLayers(false);
+  await waitSettled(page);
+  assert.deepEqual(await shown(page), indexSaid(model));
+  assert.equal(model.search().path[0].layer, 0);
+  const off = await aboveLayer0(page);
+  assert.equal(off.accent, 0, 'with the upper layers off, part of the path is still above layer 0');
+  assert.ok(off.skipped > 1000 && off.used < off.skipped / 10, `upper planes: ${off.used} pixels drawn as used, ${off.skipped} as skipped (they must dim, not vanish)`);
+  assert.ok(await labelY(page, 'entry') > await labelY(page, 'Layer 1'), 'the entry point is not on layer 0');
+  assert.deepEqual(await tagged(page, 'layer'), layerNames(model), 'every plane is still named');
+  await setSwitch(figure, 'upper', true); model.setUpperLayers(true);
+  await waitSettled(page);
+  assert.deepEqual(await shown(page), indexSaid(model));
+  const again = await aboveLayer0(page);
+  assert.ok(again.accent > 0 && again.used > 1000, 'switching them on again did not bring them back');
+  assert.ok(await labelY(page, 'entry') < await labelY(page, below), `the entry point is not back on ${top}`);
+}));
+
+test('the fullest index (200 vectors) mounts and settles', () => indexPage({ vectors: HN.maxVectors }, async (page, figure, model) => {
+  await waitSettled(page);
+  assert.deepEqual(await shown(page), indexSaid(model));
+  assert.equal(notDrawn(await stagePixels(page), indexDrawn({ vectors: HN.maxVectors })), null);
+  assert.equal(await page.$eval('[data-action="add"]', b => b.disabled), true);
+  assert.deepEqual(await tagged(page, 'layer'), layerNames(model));
+  assert.equal(atEdges(await stagePixels(page), [BLUEPRINT.line, ACCENT]), 0, 'the index reaches the edge of the stage');
+  await labelsFit(page, 'the fullest index');
+  await settlesWithin(page, () => page.click('[data-action="query"]'), 2);
+  model.nextQuery();
+  await settlesWithin(page, () => stopAt(figure, 'breadth', 'max'), 2);
+  model.setBreadth(HN.breadthStops.at(-1));
+  await settlesWithin(page, () => setSwitch(figure, 'upper', false), 2);
+  model.setUpperLayers(false);
+  assert.deepEqual(await shown(page), indexSaid(model));
+  await labelsFit(page, 'the fullest index, upper layers off');
+}));
+
+test('fast repeated input on hnsw ends on the model\'s state and settles within two seconds, at once under reduced motion', () => indexPage(undefined, async (page, figure, model) => {
+  await settlesWithin(page, () => page.evaluate(() => {
+    const slide = index => {
+      const input = document.querySelector('[data-control="breadth"]');
+      input.value = String(index); input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const press = action => document.querySelector(`[data-action="${action}"]`).click();
+    const flip = () => document.querySelector('[data-control="upper"]').click();
+    for (let i = 0; i < 5; i++) slide(i);
+    press('query'); press('add'); flip(); press('query'); slide(0); flip(); press('add'); press('query'); slide(2);
+  }), 2);
+  for (const n of HN.breadthStops) model.setBreadth(n);
+  model.nextQuery(); model.addVectors(); model.setUpperLayers(false); model.nextQuery(); model.setBreadth(1);
+  model.setUpperLayers(true); model.addVectors(); model.nextQuery(); model.setBreadth(4);
+  assert.deepEqual(await shown(page), indexSaid(model));
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  await jumps(page, () => page.click('[data-action="query"]'));
+  model.nextQuery();
+  assert.deepEqual(await shown(page), indexSaid(model));
+  await jumps(page, () => setSwitch(figure, 'upper', false));
+  model.setUpperLayers(false);
+  assert.deepEqual(await shown(page), indexSaid(model));
+  await jumps(page, () => page.click('[data-action="add"]'));
+  model.addVectors();
+  assert.deepEqual(await shown(page), indexSaid(model));
+}));
+
+test('hnsw fits a 360 px phone', () => indexPage(undefined, async page => {
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  const ratio = await page.$eval('.sandbox-stage', el => { const r = el.getBoundingClientRect(); return r.width / r.height; });
+  assert.ok(Math.abs(ratio - 4 / 3) < 0.02);
+  await waitSettled(page);
+  await labelsFit(page, 'at the start');
+  // The fullest index there can be.
+  while (!(await page.$eval('[data-action="add"]', b => b.disabled))) await page.click('[data-action="add"]');
+  await waitSettled(page);
+  assert.equal(atEdges(await stagePixels(page), [BLUEPRINT.line, ACCENT]), 0, 'the index reaches the edge of the stage');
+  await labelsFit(page, 'at 200 vectors');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+}, { width: 360, height: 740 }));
+
+test('hnsw controls have names and the status is announced', () => indexPage(undefined, async (page, figure, model) => {
+  assert.equal(await page.$eval('.sandbox-status', el => `${el.getAttribute('aria-live')}|${el.getAttribute('aria-atomic')}`), 'polite|true');
+  const read = () => page.evaluate(() => {
+    const host = document.querySelector('.sandbox-host');
+    const breadth = host.querySelector('[data-control="breadth"]'), upper = host.querySelector('[data-control="upper"]');
+    return {
+      order: [...host.querySelectorAll('.sandbox-controls > *')].map(el => el.dataset.action ?? el.dataset.control ?? el.querySelector('[data-control]')?.dataset.control ?? el.className),
+      buttons: [...host.querySelectorAll('button[data-action]')].map(b => `${b.dataset.action}:${b.textContent}`),
+      primary: host.querySelector('[data-action="query"]').classList.contains('is-primary'),
+      breadth: `${breadth.labels[0].textContent}|${breadth.getAttribute('aria-valuetext')}|${breadth.parentElement.querySelector('output').textContent}`,
+      upper: `${upper.type}|${upper.labels[0].textContent}|${upper.checked}`,
+      stage: host.querySelector('.sandbox-stage').getAttribute('aria-label'),
+      note: host.querySelector('.sandbox-note').textContent,
+    };
+  });
+  const words = await read();
+  assert.deepEqual(words.order, ['query', 'add', 'reset', 'breadth', 'upper', 'sandbox-tally', 'sandbox-status', 'sandbox-note']);
+  assert.deepEqual(words.buttons, ['query:Try another query', 'add:Add 40 more vectors', 'reset:Reset']);
+  assert.ok(words.primary);
+  assert.equal(words.breadth, 'Search breadth on layer 0|breadth 4|4');
+  assert.equal(words.upper, 'checkbox|Use the upper layers|true');
+  assert.equal(words.stage, '80 vectors on 4 layers, one flat plane per layer with layer 0 at the bottom. The search path runs from the entry point to the nearest vector it found. The controls and totals below describe it.');
+  assert.equal(words.note, 'Drawn in two dimensions so it can be seen. Real vectors have hundreds. The average in the status is over the same 20 queries every time, so one lucky query cannot stand for the index. The yellow path is the search: from the entry point it follows links, dropping a layer where it can get no closer. The 5 vectors it found are drawn larger, and rings mark true nearest neighbours it missed.');
+  // For the one query on screen the upper layers do not always mean less work, so nothing the scene writes says they save any.
+  assert.doesNotMatch(`${words.stage} ${words.note} ${words.buttons}`, /sav(e|es|ing)|fewer|faster|cheap|less work/i);
+  // The status says in words which case the reader is in, and every number in it is the model's.
+  await setSwitch(figure, 'upper', false); model.setUpperLayers(false);
+  assert.deepEqual(await shown(page), indexSaid(model));
+  await stopAt(figure, 'breadth', 0); model.setBreadth(1);
+  assert.deepEqual(await shown(page), indexSaid(model));
+  assert.equal(await page.$eval('[data-control="breadth"]', i => i.getAttribute('aria-valuetext')), 'breadth 1');
+  await page.click('[data-action="add"]'); model.addVectors();
+  assert.match(await page.$eval('.sandbox-stage', el => el.getAttribute('aria-label')), /^120 vectors on \d layers?, /);
+  await page.click('[data-action="reset"]'); model.reset();
+  assert.deepEqual(await shown(page), indexSaid(model));
+  assert.deepEqual(await read(), words, 'reset did not put the controls back');
 }));

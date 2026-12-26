@@ -431,6 +431,7 @@ test('the shipped registry is valid and names its figures, in order', () => {
     ['count-min-big-data', 'count-min', {}],
     ['count-min-top-k-answer', 'count-min', VIDEOS],
     ['count-min-top-k-breakdown', 'count-min', VIDEOS],
+    ['hnsw-vector-databases', 'hnsw', {}],
   ]);
   const words = Object.fromEntries([...map.values()].map(e => [e.id, [e.title, e.description]]));
   // That figure has one key, so it offers no choice of key.
@@ -455,6 +456,10 @@ test('the shipped registry is valid and names its figures, in order', () => {
     'content/visuals/sandbox-count-min-top-k-answer.svg',
     'content/visuals/sandbox-count-min-top-k-breakdown.svg',
   ]);
+  // A swap of the page's own search figure: no generated figure, no markdown line.
+  assert.deepEqual(words['hnsw-vector-databases'], ['Search the layers yourself',
+    'Change how widely the search looks, switch the upper layers off, add vectors, and see how many true neighbours each search finds.']);
+  assert.deepEqual([...map.values()].filter(e => e.scene === 'hnsw').map(e => e.asset), ['LLD/SystemDesign/DeepDives/assets/JqaHLdNkHTqE.43lcocqfv44v7.svg']);
 });
 
 import { version as esbuildVersion } from 'esbuild';

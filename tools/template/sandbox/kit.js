@@ -31,7 +31,8 @@ export function createKit(THREE) {
   const own = resource => (owned.add(resource), resource);
   const release = resource => { if (owned.delete(resource)) resource.dispose(); };
 
-  function stage(host, { label, radius, floor = 'polar' }) {
+  // home is the view the stage opens on and Home returns to: { yaw, pitch }, in radians.
+  function stage(host, { label, radius, floor = 'polar', home = HOME }) {
     const hintId = uid('sandbox-hint');
     const el = h('div', 'sandbox-stage');
     el.tabIndex = 0;
@@ -69,7 +70,7 @@ export function createKit(THREE) {
     const distance = radius * 4;
     const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, distance + radius * 4);
     const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const goal = { ...HOME }, view = { ...HOME };
+    const goal = { ...home }, view = { ...home };
     let aspect = 4 / 3;
     function placeCamera() {
       const { yaw, pitch } = view;
@@ -161,8 +162,8 @@ export function createKit(THREE) {
     // Drag sideways to turn, up or down to tilt. Arrow keys do the same in steps.
     let drag = null;
     const reset = () => {
-      view.yaw -= Math.round((view.yaw - HOME.yaw) / TURN) * TURN;   // drop whole turns, so it eases back the short way
-      Object.assign(goal, HOME);
+      view.yaw -= Math.round((view.yaw - home.yaw) / TURN) * TURN;   // drop whole turns, so it eases back the short way
+      Object.assign(goal, home);
       invalidate();
     };
     canvas.addEventListener('pointerdown', event => {

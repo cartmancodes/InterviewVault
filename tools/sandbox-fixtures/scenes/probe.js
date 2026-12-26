@@ -1,12 +1,13 @@
 // Test fixture: the smallest scene that exercises the loader and every kind of
 // kit member. It is served only by the dev harness, never shipped.
 // Presets: throw (before making anything), throwAfterStage, spin (adds Spin and
-// Dispose buttons: a frame callback that invalidates on every frame for 300 ms).
+// Dispose buttons: a frame callback that invalidates on every frame for 300 ms),
+// home (the stage's own home view).
 export function mount(host, { kit, THREE, preset }) {
   const counts = window.__probe ??= { mounts: 0, disposed: 0, canvases: [], ticks: 0, spun: 0 };
   if (preset.throw === true) throw new Error('probe: told to throw');
 
-  const stage = kit.stage(host, { label: 'A probe scene with one box.', radius: 3 });
+  const stage = kit.stage(host, { label: 'A probe scene with one box.', radius: 3, home: preset.home });
   counts.canvases.push(stage.el.querySelector('canvas'));
   if (preset.throwAfterStage === true) throw new Error('probe: told to throw after making a stage');
   counts.mounts++;

@@ -764,9 +764,9 @@ model each frame and moves toward it.
 
 **The kit.** `createKit(THREE)` in `kit.js`, plus the exported `BLUEPRINT` colours:
 
-- `kit.stage(host, { label, radius })` makes the blueprint stage, with a camera that
-  turns by a primary-button drag and by arrow keys (Home or a double-click resets it,
-  the short way round), and a hint under the stage that says so. It returns `{ el,
+- `kit.stage(host, { label, radius, floor, home })` makes the blueprint stage, with a camera that
+  turns by a primary-button drag and by arrow keys (Home or a double-click resets it to
+  `home`, `{ yaw, pitch }`, the short way round), and a hint under the stage that says so. It returns `{ el,
   scene, reducedMotion, label(text, className, getPosition), onFrame(fn), invalidate(),
   dispose() }`. The render loop draws only while something moves or is dragged, and
   stops when the figure is off-screen or the tab is hidden.

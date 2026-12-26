@@ -88,6 +88,10 @@ html[data-theme="dark"] .sandbox-controls button.is-primary { border-color: var(
 .cm-value.is-hidden { opacity: 0; }
 .cm-estimate { border: 1px solid #FFD808; }
 
+/* HNSW scene: plane names and the entry and query tags stay readable over the links behind them */
+.hnsw-layer, .hnsw-tag { padding: 2px 4px; border-radius: 3px; background: rgb(28 76 134 / .85); }
+.hnsw-tag { border: 1px solid #FFD808; }
+
 /* The full-size dialog shows the diagram only. */
 .figure-dialog :is(.sandbox-toggle, .sandbox-note) { display: none; }
 
