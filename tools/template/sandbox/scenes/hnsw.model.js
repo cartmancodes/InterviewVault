@@ -167,7 +167,8 @@ function make(preset = {}) {
     }
     return sumsCache;
   };
-  const changed = report => { version++; last = report; return report; };
+  // A report is frozen, so nothing outside can change what `describe` reads from it.
+  const changed = report => { version++; return last = Object.freeze(report); };
   const mean = total => Math.round(total * 10 / LIMITS.queries) / 10;
 
   const state = {
@@ -254,8 +255,9 @@ const facts = s => [scanLine(s), hitsLine(s), averageLine(s)];
 function lead(s) {
   const kind = s.last?.kind ?? 'reset', layers = s.layerSizes().length;
   if (kind === 'breadth') {
-    return s.breadth === 1 ? 'Breadth 1: the bottom layer keeps only the nearest candidate it has found.'
-      : `Breadth ${s.breadth}: the bottom layer keeps at most ${s.breadth} candidates, the nearest it has found.`;
+    const answer = `the answer is the ${LIMITS.nearest} nearest of all the vectors it checked.`;
+    return s.breadth === 1 ? `Breadth 1: on the bottom layer the search walks on from its single nearest candidate; ${answer}`
+      : `Breadth ${s.breadth}: on the bottom layer the search walks on from up to ${s.breadth} nearest candidates; ${answer}`;
   }
   if (kind === 'upper') {
     if (!s.upperLayers) return 'Upper layers off: the search starts at the same entry point, on layer 0.';
@@ -273,13 +275,14 @@ export function describe(s) {
 }
 
 // One row per layer, top first: the vectors on it and the vectors this query first checked
-// there. Every bar is that second number over all the vectors in the index, so the bars
+// there ("none new" when every vector it reached there was already checked, "skipped" when
+// the upper layers are off). Every bar is that second number over all the vectors in the index, so the bars
 // together are the search's share of a full scan.
 export function tallyRows(s) {
   const { visitedByLayer } = s.search(), n = s.points().length;
-  return s.layerSizes().map((size, layer) => ({
+  return s.layerSizes().map((size, layer, _, x = visitedByLayer[layer]) => ({
     id: `layer-${layer}`, color: COLORS[0],
-    text: `Layer ${layer}: ${counted(size, 'vector')}, ${layer > 0 && !s.upperLayers ? 'skipped' : `${visitedByLayer[layer]} first checked here`}`,
+    text: `Layer ${layer}: ${counted(size, 'vector')}, ${layer > 0 && !s.upperLayers ? 'skipped' : x ? `${x} first checked here` : 'none new checked here'}`,
     fraction: visitedByLayer[layer] / n,
   })).reverse();
 }

@@ -114,9 +114,9 @@ test('layer 0 holds every vector, and a vector on a layer is on every layer belo
   }
 });
 
-test('no neighbour list exceeds its cap, and every edge joins two vectors on that layer, in both directions', () => {
-  // "In both directions": every link is added both ways when a vector is inserted. A link
-  // runs one way only where the far end's list overflowed and kept its nearest instead.
+test('no neighbour list exceeds its cap, every link joins two vectors on its layer, and a link runs one way only where the far list was full and kept nearer ones', () => {
+  // Every link is added both ways when a vector is inserted. A list over its cap keeps its
+  // nearest and drops only its own link, so the far end may still list the dropped vector.
   let oneWay = 0;
   for (const seed of seeds(40)) for (const vectors of VECTOR_STOPS) {
     const s = create({ vectors, seed }), pts = s.points(), ref = referenceGraph(seed, vectors);
@@ -283,6 +283,17 @@ test('every change raises the version and is the last action', () => {
   assert.deepEqual(kinds, ['breadth', 'upper', 'add', 'query', 'reset']);
 });
 
+test('a returned report cannot change what describe says', () => {
+  for (const act of [s => s.setBreadth(8), s => s.setUpperLayers(false), s => s.addVectors(), s => s.nextQuery(), s => s.reset()]) {
+    const s = create(), report = act(s), words = describe(s), copy = { ...report };
+    assert.ok(Object.isFrozen(report) && report === s.last);
+    for (const field of ['kind', 'added', 'vectors', 'query']) assert.throws(() => { report[field] = 99; }, TypeError);
+    assert.throws(() => { s.last.kind = 'add'; }, TypeError);
+    assert.deepEqual({ ...s.last }, copy);
+    assert.deepEqual(describe(s), words);
+  }
+});
+
 test('the averaged queries stay put when the reader tries another query, which steps through its own list', () => {
   for (const seed of seeds(20)) {
     const s = create({ seed }), average = s.average(), asked = [s.query()];
@@ -315,7 +326,7 @@ const leadOf = s => {
   const top = s.layerSizes().length - 1;
   return {
     reset: [s.points().length, s.layerSizes().length],
-    breadth: s.breadth === 1 ? [1] : [s.breadth, s.breadth],
+    breadth: s.breadth === 1 ? [1, K] : [s.breadth, s.breadth, K],
     upper: s.upperLayers ? [top] : [0],
     add: [LIMITS.batch, s.points().length],
     query: [s.last?.query],
@@ -343,9 +354,30 @@ test('sentences: 1 of 5 and 5 of 5 read correctly; breadth 1 with the upper laye
     tallyRows(small).forEach((row, i, rows) => assert.match(row.text, i === rows.length - 1 ? /^Layer 0: \d+ vectors, \d+ first checked here$/ : /^Layer [1-3]: \d+ vectors?, skipped$/, row.text));
   }
   small.setBreadth(1);
-  assert.equal(describe(small).strong, 'Breadth 1: the bottom layer keeps only the nearest candidate it has found.');
+  assert.equal(describe(small).strong, 'Breadth 1: on the bottom layer the search walks on from its single nearest candidate; the answer is the 5 nearest of all the vectors it checked.');
   small.setBreadth(8);
-  assert.equal(describe(small).strong, 'Breadth 8: the bottom layer keeps at most 8 candidates, the nearest it has found.');
+  assert.equal(describe(small).strong, 'Breadth 8: on the bottom layer the search walks on from up to 8 nearest candidates; the answer is the 5 nearest of all the vectors it checked.');
+  // The answer is drawn from every vector checked, not from the candidates followed, so no
+  // breadth sentence may suggest the search holds fewer than five answers.
+  for (const breadth of LIMITS.breadthStops) {
+    const b = create();
+    b.setBreadth(breadth);
+    const { strong } = describe(b);
+    assert.doesNotMatch(strong, /keeps only|keeps at most/, strong);
+    assert.match(strong, /the answer is the 5 nearest of all the vectors it checked\.$/, strong);
+    assert.match(strong, breadth === 1 ? /its single nearest candidate;/ : new RegExp(`up to ${breadth} nearest candidates;`), strong);
+  }
+  // A layer the search ran on but where everything it reached was already checked says so in words.
+  let none = null;
+  for (const seed of seeds(300)) {
+    const s = create({ seed });
+    for (let i = 0; i < 10 && !none; i++, s.nextQuery()) none = tallyRows(s).find(r => r.text.endsWith('none new checked here')) ?? null;
+    if (none) break;
+  }
+  assert.ok(none, 'no upper-layer row with nothing new checked');
+  assert.match(none.text, /^Layer [0-3]: \d+ vectors?, none new checked here$/);
+  assert.equal(none.fraction, 0);
+  assert.ok(tallyRows(create()).concat(...seeds(50).map(seed => tallyRows(create({ seed })))).every(r => !/\b0 first checked/.test(r.text)));
   small.setUpperLayers(false);
   assert.equal(describe(small).strong, 'Upper layers off: the search starts at the same entry point, on layer 0.');
   const average = /Averaged over 20 fixed queries: \d+\.\d vectors checked, \d\.\d of the 5 true nearest found\./;
@@ -374,6 +406,22 @@ test('the sentence follows the last action, even when no number changes', () => 
 });
 
 test('every number in describe and tallyRows equals the model\'s own', () => {
+  let noneRows = 0;
+  const checkRows = s => {
+    const rows = tallyRows(s), sizes = s.layerSizes(), { visitedByLayer } = s.search(), n = s.points().length;
+    assert.deepEqual(rows.map(r => r.id), sizes.map((_, l) => `layer-${l}`).reverse(), 'one row per layer, top first');
+    rows.forEach(row => {
+      const l = Number(row.id.slice(6)), skipped = l > 0 && !s.upperLayers, none = !skipped && visitedByLayer[l] === 0;
+      // a row with no number for the checked count still accounts for it, in words
+      assert.deepEqual(numbers(row.text), skipped || none ? [l, sizes[l]] : [l, sizes[l], visitedByLayer[l]], row.text);
+      assert.equal(/skipped$/.test(row.text), skipped, row.text);
+      assert.equal(/none new checked here$/.test(row.text), none, row.text);
+      if (none) noneRows++;
+      assert.equal(row.color, COLORS[0]);
+      assert.equal(row.fraction, visitedByLayer[l] / n, 'every bar is the vectors first checked on that layer over all the vectors');
+    });
+    assert.ok(sum(rows.map(r => r.fraction)) <= 1 + 1e-12);
+  };
   const acts = { reset: s => s.reset(), breadth: s => s.setBreadth(s.breadth), upper: s => s.setUpperLayers(s.upperLayers), query: s => s.nextQuery(), start: s => s };
   for (const seed of seeds(8)) for (const p of settings()) {
     const states = Object.values(acts).map(act => { const s = create({ ...p, seed }); act(s); return s; });
@@ -384,18 +432,15 @@ test('every number in describe and tallyRows equals the model\'s own', () => {
       assert.deepEqual(numbers(strong), leadOf(s), where);
       assert.deepEqual(numbers(rest), factsOf(s), where);
       if (s.last?.kind === 'query') assert.equal(s.last.query, s === twice ? 4 : 2);
-      const rows = tallyRows(s), sizes = s.layerSizes(), { visitedByLayer } = s.search(), n = s.points().length;
-      assert.deepEqual(rows.map(r => r.id), sizes.map((_, l) => `layer-${l}`).reverse(), 'one row per layer, top first');
-      rows.forEach(row => {
-        const l = Number(row.id.slice(6)), skipped = l > 0 && !s.upperLayers;
-        assert.deepEqual(numbers(row.text), skipped ? [l, sizes[l]] : [l, sizes[l], visitedByLayer[l]], row.text);
-        assert.equal(/skipped$/.test(row.text), skipped, row.text);
-        assert.equal(row.color, COLORS[0]);
-        assert.equal(row.fraction, visitedByLayer[l] / n, 'every bar is the vectors first checked on that layer over all the vectors');
-      });
-      assert.ok(sum(rows.map(r => r.fraction)) <= 1 + 1e-12);
+      checkRows(s);
     }
   }
+  // more queries at the start settings, so the sweep meets rows where nothing new was checked
+  for (const seed of seeds(300)) {
+    const s = create({ seed });
+    for (let i = 0; i < 10; i++, s.nextQuery()) checkRows(s);
+  }
+  assert.ok(noneRows > 0, 'the sweep met a row where nothing new was checked');
 });
 
 test('headline is the mean recall over the 20 averaged queries at a preset\'s start state', () => {
