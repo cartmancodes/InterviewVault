@@ -88,7 +88,7 @@ The first design's six anti-goals apply unchanged. Two more for a rollout:
   20,480 bytes gzip. Today that sum is 15,225 with one scene, so a second scene breaks
   the test as written.
 - Measured today, gzip: `kit.js` 4,622; `sandbox.css` 1,636; `loader.js` 2,137;
-  `hash-ring.js` 5,133; `hash-ring.model.js` 3,834; three.js 136,211.
+  `hash-ring.js` 5,133; `hash-ring.model.js` 3,834; three.js about 136,200.
 - `tools/sandbox-three-entry.mjs` exports only the three.js names in use, and a test
   holds the list to exactly the names the modules use.
 - Editing a document under `LLD/**` means reading `.claude/skills/onboard-doc/SKILL.md`
@@ -135,9 +135,9 @@ Two cases, decided per page in the scene tables below:
   shard, a counter grid, a layered graph). A registry entry names that image. No
   markdown changes. This is how the ring works today.
 - **New figure.** Otherwise a static figure is added and one image line is inserted in
-  the markdown, directly after the section's last existing figure, or after the
-  paragraph that states the lesson when the section has none. The existing figures are
-  left alone. An image is never swapped when it shows something else (for example the
+  the markdown at the place the scene's table names: after the last figure of the
+  passage that teaches the mechanism, or after the paragraph that states the lesson when
+  that passage has no figure. The existing figures are left alone. An image is never swapped when it shows something else (for example the
   Token Bucket drawing is not replaced by a three-algorithm comparison).
 
 **Static figures.** One SVG per registry entry that needs one, at
@@ -172,10 +172,14 @@ Everything else it checks stays: page errors, the `ready` state, the toggle, the
 and caption swap, a drawn canvas after returning from the diagram. The ring's present
 checks move into `tools/sandbox-drivers/hash-ring.mjs` unchanged in substance.
 
-A unit test fails if any `scenes/<name>.js` lacks a `<name>.model.js`, a driver, or a
-registry entry that uses it.
+`tools/template/sandbox/scenes/` holds only scenes and their models. A unit test fails
+if any `scenes/<name>.js` that is not a `.model.js` lacks a `<name>.model.js`, a driver,
+or a registry entry that uses it. The registry's scene check is tightened the same way,
+so a model or helper file cannot be named as a scene.
 
-**Budgets**, gzip, replacing the single 20,480 test:
+**Budgets**, gzip. The loader and three.js budgets are already tested and do not
+change. The single "kit, scene, model and stylesheet together" test of 20,480 is
+replaced by the two middle rows:
 
 | Item | Budget | Today |
 |---|---|---|
@@ -183,7 +187,7 @@ registry entry that uses it.
 | `loader.js` | 3,072 | 2,137 |
 | `kit.js` + `sandbox.css` | 10,240 | 6,258 |
 | Each scene with its model | 12,288 | 8,967 (ring) |
-| three.js as built | 204,800 | 136,211 |
+| three.js as built | 204,800 | about 136,200 |
 
 A page loads the kit, the stylesheet and only the scenes its figures name, each when
 that figure nears the screen. One page in this project carries two different scenes
@@ -201,18 +205,31 @@ else a scene needs to draw (bars, lanes, a grid) it builds from `kit.solid`,
 `kit.outline` and `THREE.*`. A helper moves into the kit only when a second scene would
 otherwise copy it.
 
-**Colours.** Scenes use `BLUEPRINT` and the six series colours the ring established
-(`COLORS` moves from `hash-ring.model.js` to `kit.js` and is re-exported, so one list is
-shared). One series colour, `#FFD808`, is the "watch this one" accent in every scene: the
-hot key, the probed item, the search path, the query. Nothing relies on colour alone, as
-before.
+**Colours.** `COLORS` moves from `hash-ring.model.js` to `kit.js` and is re-exported, so
+one list is shared. The ring is unchanged: it has no accent, and its fourth database
+stays yellow. In the seven new scenes:
+
+- `#FFD808` is reserved as the "watch this one" accent (`kit.ACCENT`): the hot key, the
+  probed item, the search path, the query, the files a read checked. It is never used
+  for a series.
+- Ordinary items (other coins, other cells, other vectors, other files) are the
+  blueprint line colour.
+- Only `cache-eviction` and `rate-limit` colour a series, and they use the first three
+  series colours for their three lanes. Shards, cells, layers and files are told apart
+  by position and label, not colour.
+
+A driver's `drawn()` names the line colour plus the colours its start state is certain
+to draw (the accent, and the lane colours where there are lanes). Nothing relies on
+colour alone, as before.
 
 **Model contract.** As the ring: `<scene>.model.js` has no DOM and no three.js, exports
 `LIMITS`, a `create…(preset)` that throws `RangeError` on a preset outside the limits,
-`describe(state)` for the status sentence and `tallyRows(state)` for the tally. The same
+`describe(state)` for the status sentence and `tallyRows(state)` for the tally. Every
+preset field has a default, so `create…({})` returns a valid start state: the dev
+harness mounts a scene that way, and a registry entry states only what differs. The same
 seeded generator (`hash32` from the ring model, moved to a small shared
-`scenes/seeded.js` with a `mulberry32`-style stream built on it) drives every scene, so
-runs are repeatable and tests can pin exact numbers.
+`tools/template/sandbox/seeded.js` with a `mulberry32`-style stream built on it) drives
+every scene, so runs are repeatable and tests can pin exact numbers.
 
 **Start states are typical.** The first design's rule, generalised: a scene's seed is
 never tuned to flatter the lesson. For each scene the builder measures the headline
@@ -220,6 +237,12 @@ number over at least 1,000 seeds and picks a seed whose result falls in the midd
 with the measurement recorded in a comment by the seed (the ring's
 `tools/calibrate-hash-ring.mjs` is the pattern, generalised to
 `tools/calibrate-sandbox.mjs <scene>`).
+
+The rule covers the four new ring figures too. The ring's `KEY_SEED` was calibrated only
+for its two shipped presets and does not change, so those figures and their pinned tests
+stay as they are. For each new ring preset the builder runs the same measurement; where
+the shipped seed falls outside the middle half, that registry entry carries its own
+`keySeed` (which `createRing` already accepts), chosen and recorded the same way.
 
 **Docs.** `ARCHITECTURE.md` §11 gains the driver contract, the new budgets, the two kit
 controls, the static figure script and a short "adding a scene" list. The gate commands
@@ -234,19 +257,23 @@ Registry entries only; all four are swaps of an image that is already a ring.
 
 | Page | Section | Asset | Preset |
 |---|---|---|---|
-| `LLD/SystemDesign/DeepDives/Cassandra.md` | "Partitioning" | `LLD/SystemDesign/DeepDives/assets/966P2zaW4ldT.2yom9v91yc_d5.svg` | 4 servers, 8 virtual nodes |
-| `LLD/SystemDesign/ProblemBreakdowns/DistributedCache.md` | consistent hashing section | `LLD/SystemDesign/ProblemBreakdowns/assets/O2JPawRuBW2q.2eft6pgi1k-f7.svg` | 4 servers, 1 virtual node |
-| `LLD/SystemDesign/InaHurry/CoreConcepts.md` | "Consistent Hashing" | `LLD/SystemDesign/InaHurry/assets/eN_rt81ikr1T.3to257-6wyo2m.svg` | 4 servers, 1 virtual node |
-| `LLD/SystemDesign/Patterns/Real-TimeUpdates.md` | "Pushing via Consistent Hashes" | `LLD/SystemDesign/Patterns/assets/2jOtJNVfE2KJ.0hepasbhg3q8l.svg` | 4 servers, 1 virtual node |
+| `LLD/SystemDesign/DeepDives/Cassandra.md` | "Partitioning" | `LLD/SystemDesign/DeepDives/assets/966P2zaW4ldT.2yom9v91yc_d5.svg` (8 token positions mapped to physical nodes) | 4 servers, 2 virtual nodes, noun "node" |
+| `LLD/SystemDesign/ProblemBreakdowns/DistributedCache.md` | consistent hashing section | `LLD/SystemDesign/ProblemBreakdowns/assets/O2JPawRuBW2q.2eft6pgi1k-f7.svg` (8 nodes, no virtual nodes) | 6 servers, 1 virtual node, noun "node" |
+| `LLD/SystemDesign/InaHurry/CoreConcepts.md` | "Consistent Hashing" | `LLD/SystemDesign/InaHurry/assets/eN_rt81ikr1T.3to257-6wyo2m.svg` (DB1 to DB4) | 4 servers, 1 virtual node |
+| `LLD/SystemDesign/Patterns/Real-TimeUpdates.md` | "Pushing via Consistent Hashes" | `LLD/SystemDesign/Patterns/assets/2jOtJNVfE2KJ.0hepasbhg3q8l.svg` (8 nodes, no virtual nodes) | 6 servers, 1 virtual node, noun "server" |
 
-A preset of one virtual node is used where the page draws a plain ring with no virtual
-nodes; the slider still lets the reader add them. The builder opens each image and sets
-the server count to what it draws, within the ring's limits. The ring says "database" in
-its labels; the builder adds an optional `noun` to the ring preset ("node", "cache
-server", "server") so the words match each page, defaulting to "database".
+Two of the images draw eight plain nodes. The ring's limit stays at six databases and
+six colours (raising it would change the shipped figures, the palette and every
+contrast check for no new lesson), so those two start at six. The ring already tells
+the reader that its positions come from a real hash and differ from the hand-placed
+diagram. A preset of one virtual node is used where the page draws a plain ring; the
+slider still lets the reader add them. The ring says "database" in its labels today:
+the builder adds an optional `noun` to the ring preset, defaulting to "database", so the
+words match each page.
 
-The Whatsapp pages, the Online Chess breakdown, the Google Docs breakdown and the Deep
-Notes summary page mention the ring in a bullet or a short option and are left alone.
+The Whatsapp pages and the Deep Notes summary page mention the ring in a bullet or a
+short option and are left alone. So do the Online Chess and Google Docs breakdowns,
+which the appendix lists under their main verdict.
 
 ### The scenes
 
@@ -318,7 +345,7 @@ estimate is ever below the true count. Limits: at most 2,000 events.
 |---|---|---|---|
 | `LLD/SystemDesign/DeepDives/DataStructuresForBigData.md` | Count-Min Sketch, "How It Works" | swap `assets/09H8zT1Jwoa9.1yt31jt7-1knp.svg` | `w` 8, `d` 2, 200 events |
 | `LLD/questions/Design YouTube Top K.md` | "1. Count-Min Sketch (CMS)" | new figure at the end of the section | `w` 16, `d` 4, 400 events, items called videos |
-| `LLD/SystemDesign/ProblemBreakdowns/YoutubeTopK.md` | "5) Can we make use of approximations to improve performance?" | new figure after the mermaid block | `w` 16, `d` 4, 400 events, items called videos |
+| `LLD/SystemDesign/ProblemBreakdowns/YoutubeTopK.md` | "5) Can we make use of approximations to improve performance?" | new figure after the sketch pipeline mermaid block, before the passage on windows and the Redis image | `w` 16, `d` 4, 400 events, items called videos |
 
 The sliding-window generations and Space-Saving on the Top K answer page are not
 modelled.
@@ -478,6 +505,15 @@ Each round ends with all eight gates green, screenshots of every new figure (lig
 and 390 px wide) in the pull request, and the measured sizes against the budgets. The
 next round starts after the owner has looked at the round before it. A correction the
 owner makes to one round's look applies to the later rounds.
+
+**Plans.** Only round 1 is planned in detail now. Rounds 2 and 3 each get their own
+implementation plan when they start, written from this design plus whatever the owner
+changed after the round before.
+
+**Screenshots.** `node tools/check-sandbox.mjs --shots <dir>` writes them. They are not
+committed to the feature branch. As was done for PR #8 at the owner's request, they are
+pushed to a separate `pr-assets/<pr number>-…` branch that is outside the pull request's
+diff, and linked from the pull request description.
 
 Round 1's pull request is opened against `feature/3d-sandbox-figures` if PR #8 is still
 open, or against `master` once it has merged.
