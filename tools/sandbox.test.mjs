@@ -371,7 +371,115 @@ test('the export list holds no three.js name the sandbox does not use', () => {
   assert.deepEqual(exported.filter(name => !used.has(name)), []);
 });
 
-test('kit, scene, model and stylesheet together stay within budget', () => {
-  const total = sandboxFiles().filter(f => path.basename(f) !== 'loader.js').reduce((sum, f) => sum + gz(f), 0);
-  assert.ok(total <= 20480, `${total} bytes gzip`);
+test('kit, stylesheet and seeded stay within budget', () => {
+  const shared = sandboxFiles().filter(f => path.dirname(f) === SANDBOX_SOURCE && path.basename(f) !== 'loader.js');
+  assert.deepEqual(shared.map(f => path.basename(f)).sort(), ['kit.js', 'sandbox.css', 'seeded.js']);
+  const total = shared.reduce((sum, f) => sum + gz(f), 0);
+  assert.ok(total <= 10240, `${total} bytes gzip`);
+});
+
+const SCENES = path.join(SANDBOX_SOURCE, 'scenes');
+const sceneNames = () => fs.readdirSync(SCENES).filter(f => f.endsWith('.js') && !f.endsWith('.model.js')).map(f => f.slice(0, -3)).sort();
+
+test('each scene with its model stays within budget', () => {
+  for (const scene of sceneNames()) {
+    const total = gz(path.join(SCENES, `${scene}.js`)) + gz(path.join(SCENES, `${scene}.model.js`));
+    assert.ok(total <= 12288, `${scene} is ${total} bytes gzip`);
+  }
+});
+
+import { hash32 as sharedHash32, stream, pick } from './template/sandbox/seeded.js';
+import { COLORS as KIT_COLORS, ACCENT } from './template/sandbox/kit.js';
+
+test('seeded: the same seed gives the same sequence, different seeds differ, and values stay in [0, 1)', () => {
+  const draw = (seed, n = 1000) => { const next = stream(seed); return Array.from({ length: n }, next); };
+  assert.deepEqual(draw('a'), draw('a'));
+  assert.notDeepEqual(draw('a', 10), draw('b', 10));
+  assert.ok(draw('a', 5000).every(v => v >= 0 && v < 1));
+  assert.ok(new Set(draw('a')).size > 990, 'the values repeat too often');
+});
+
+test('seeded: pick follows the weights', () => {
+  const next = stream('weights');
+  let zeroth = 0;
+  for (let i = 0; i < 10000; i++) if (pick(next, [3, 1]) === 0) zeroth++;
+  assert.ok(zeroth >= 7300 && zeroth <= 7700, `index 0 was drawn ${zeroth} times`);
+  const never = stream('zero');
+  assert.ok(Array.from({ length: 500 }, () => pick(never, [0, 1, 0])).every(i => i === 1));
+});
+
+test('the ring model still exports hash32 and COLORS, and they are the shared ones', () => {
+  assert.equal(hash32, sharedHash32);
+  assert.equal(COLORS, KIT_COLORS);
+  assert.equal(ACCENT, '#FFD808');
+  assert.equal(COLORS.length, 6);
+});
+
+test('every scene has a model, a driver and a registry entry', () => {
+  const registered = new Set([...loadSandboxes(fileURLToPath(new URL('..', import.meta.url))).values()].map(e => e.scene));
+  const names = sceneNames();
+  assert.ok(names.length > 0);
+  assert.deepEqual(fs.readdirSync(SCENES).filter(f => !/\.js$/.test(f)), [], 'scenes/ holds only scripts');
+  for (const scene of names) {
+    assert.ok(fs.existsSync(path.join(SCENES, `${scene}.model.js`)), `${scene} has no model`);
+    assert.ok(fs.existsSync(fileURLToPath(new URL(`./sandbox-drivers/${scene}.mjs`, import.meta.url))), `${scene} has no driver`);
+    assert.ok(registered.has(scene), `${scene} has no registry entry`);
+  }
+  for (const file of fs.readdirSync(SCENES).filter(f => f.endsWith('.model.js'))) {
+    assert.ok(names.includes(file.slice(0, -'.model.js'.length)), `${file} has no scene`);
+  }
+});
+
+test('a model or helper file cannot be named as a scene', () => {
+  for (const scene of ['hash-ring.model', '../seeded']) {
+    assert.throws(() => validateSandboxes([entry({ scene })], checks()),
+      says => says.message === 'sandboxes.json: entry 1 (ring-a): scene must use lowercase letters, digits and hyphens', scene);
+  }
+  const root = tmp();
+  fs.mkdirSync(path.join(root, 'content/visuals'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'tools/template/sandbox/scenes'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'content/visuals/walkthroughs.json'), '[]');
+  fs.writeFileSync(path.join(root, 'content/visuals/a.svg'), '<svg/>');
+  fs.writeFileSync(path.join(root, 'tools/template/sandbox/scenes/hash-ring.model.js'), '');
+  fs.writeFileSync(path.join(root, 'content/visuals/sandboxes.json'), JSON.stringify([entry({ scene: 'kit', asset: 'content/visuals/a.svg' })]));
+  assert.throws(() => loadSandboxes(root), /scene kit does not exist/);
+});
+
+// A shipped entry's preset must build its model, and a failure names the entry.
+const accepts = async e => {
+  const model = await import(`./template/sandbox/scenes/${e.scene}.model.js`);
+  try { model.create(e.preset); } catch (error) { throw new Error(`${e.id}: ${error.message}`); }
+};
+
+test('every shipped preset is accepted by its model', async () => {
+  const entries = [...loadSandboxes(fileURLToPath(new URL('..', import.meta.url))).values()];
+  assert.ok(entries.length > 0);
+  for (const e of entries) {
+    await accepts(e);
+    await assert.rejects(accepts({ ...e, preset: { ...e.preset, servers: 99 } }), error => error.message.startsWith(`${e.id}: `));
+  }
+});
+
+test('every driver names what a drawn stage holds and at least three steps', async () => {
+  const hex = /^#[0-9A-Fa-f]{6}$/;
+  const registry = [...loadSandboxes(fileURLToPath(new URL('..', import.meta.url))).values()];
+  for (const scene of sceneNames()) {
+    const driver = await import(`./sandbox-drivers/${scene}.mjs`);
+    const preset = registry.find(e => e.scene === scene).preset;
+    const { line, colours } = driver.drawn(preset);
+    assert.match(line, hex, scene);
+    assert.ok(colours.length > 0 && colours.every(c => hex.test(c)), `${scene} colours`);
+    assert.ok(driver.steps.length >= 3, `${scene} has ${driver.steps.length} steps`);
+    for (const step of driver.steps) assert.ok(step.name && typeof step.act === 'function', `${scene} step ${step.name}`);
+  }
+});
+
+import { press, setStop, choose, setSwitch } from './sandbox-browser.mjs';
+
+test('the driver helpers throw "no <selector>" when the control is missing', async () => {
+  const missing = { $: async () => null };
+  await assert.rejects(press(missing, '[data-remove]'), { message: 'no [data-remove]' });
+  await assert.rejects(setStop(missing, 'vnodes', 'max'), { message: 'no [data-control="vnodes"]' });
+  await assert.rejects(choose(missing, 'mode', 'x'), { message: 'no [data-control="mode"]' });
+  await assert.rejects(setSwitch(missing, 'show', true), { message: 'no [data-control="show"]' });
 });

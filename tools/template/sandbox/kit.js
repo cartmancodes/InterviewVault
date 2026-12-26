@@ -3,6 +3,9 @@
 // three.js arrives as the THREE argument. Nothing here runs at import time.
 
 export const BLUEPRINT = { stage: '#1C4C86', line: '#EAF3FF', grid: '#4C7FBE', gridMinor: '#3767A6' };
+// The ring's six database colours, and the one colour that marks the thing to watch.
+export const COLORS = ['#79C3F0', '#F29BB0', '#6FCFA9', '#FFD808', '#B79CF0', '#F5A65B'];
+export const ACCENT = '#FFD808';
 
 const HINT = 'Drag to turn the view. Double-click or double-tap to reset it. With the keyboard, focus the view and use the arrow keys. Home resets it.';
 const HOME = { yaw: -0.55, pitch: 0.62 };

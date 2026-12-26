@@ -1,7 +1,7 @@
 // Browser helpers shared by the sandbox tests and the built-site sandbox check:
 // a headless Chrome with software WebGL, pages that record their own errors,
-// waits on the loader's figure states, a check of the pixels a stage drew, and a
-// small static file server.
+// waits on the loader's figure states, a check of the pixels a stage drew, the
+// controls a scene's driver uses, and a small static file server.
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -135,6 +135,41 @@ export function notDrawn(pixels, { line, colours, least = 200 }) {
   const best = Math.max(0, ...each);
   return lines >= least && best >= least ? null
     : `the stage is not drawn: ${lines} pixels of ${line} and ${best} of the most-drawn database colour, need ${least} of each`;
+}
+
+// ---- the controls a scene driver uses ----------------------------------------
+// Each takes the figure's element handle and throws Error('no <selector>') when
+// the control is not there, so a check names what a scene lost.
+
+async function control(figure, selector) {
+  return (await figure.$(selector)) ?? Promise.reject(new Error(`no ${selector}`));
+}
+const named = name => `[data-control="${name}"]`;
+
+export async function press(figure, selector) {
+  await (await control(figure, selector)).click();
+}
+
+// Move a range control to stop number `index` (or its last stop, for 'max').
+export async function setStop(figure, name, index) {
+  await (await control(figure, named(name))).evaluate((input, at) => {
+    input.value = at === 'max' ? input.max : String(at);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }, index);
+}
+
+// Pick an option of a select control.
+export async function choose(figure, name, value) {
+  await (await control(figure, named(name))).evaluate((select, picked) => {
+    select.value = picked;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  }, value);
+}
+
+// Tick or untick a checkbox control, by clicking it only when it must change.
+export async function setSwitch(figure, name, checked) {
+  const box = await control(figure, named(name));
+  if ((await box.evaluate(input => input.checked)) !== checked) await box.click();
 }
 
 const MIME = {

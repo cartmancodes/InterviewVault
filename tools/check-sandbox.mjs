@@ -3,14 +3,14 @@
 // build-site.mjs:
 //   node check-sandbox.mjs                  check every sandbox figure
 //   node check-sandbox.mjs --shots <dir>    also write <id>-light/-dark/-phone.png
+// What a drawn stage holds and what a reader does come from each scene's driver,
+// sandbox-drivers/<scene>.mjs: drawn(preset) -> { line, colours } and steps ->
+// [{ name, act(figure, page) }].
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadSandboxes } from './sandbox-registry.mjs';
-import { launchBrowser, openPage, showFigure, waitState, waitSettled, serveDir, stagePixels, notDrawn, blend } from './sandbox-browser.mjs';
-import { BLUEPRINT } from './template/sandbox/kit.js';
-import { BAND_OPACITY } from './template/sandbox/scenes/hash-ring.js';
-import { COLORS } from './template/sandbox/scenes/hash-ring.model.js';
+import { launchBrowser, openPage, showFigure, waitState, waitSettled, serveDir, stagePixels, notDrawn } from './sandbox-browser.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SITE = path.join(REPO, 'site');
@@ -28,9 +28,16 @@ function pagesWithSandboxes(dir, found = []) {
   return found.sort().map(route => (route === '/' ? route : route + '/'));
 }
 
-// What a drawn ring has on its canvas: the line colour, and the arc bands in the
-// database colours as they land on the stage.
-const RING_DRAWN = { line: BLUEPRINT.line, colours: COLORS.map(color => blend(color, BLUEPRINT.stage, BAND_OPACITY)) };
+const drivers = new Map();
+async function driverFor(scene) {
+  if (!drivers.has(scene)) {
+    drivers.set(scene, await import(`./sandbox-drivers/${scene}.mjs`).catch(error => {
+      if (error?.code === 'ERR_MODULE_NOT_FOUND' && error.message.includes(`sandbox-drivers/${scene}.mjs`)) return null;
+      throw error;
+    }));
+  }
+  return drivers.get(scene);
+}
 
 const statusOf = figure => figure.$eval('.sandbox-status', node => node.textContent.trim()).catch(() => null);
 
@@ -44,9 +51,12 @@ async function useFigure(page, index, label, problems) {
     return fail(error.message);
   }
   const figure = (await page.$$(FIGURES))[index];
+  const entry = await figure.$eval('.figure-sandbox', node => JSON.parse(node.textContent));
+  const driver = await driverFor(entry.scene);
+  if (!driver) return fail(`no driver for scene ${entry.scene}: add tools/sandbox-drivers/${entry.scene}.mjs`);
   const drawn = async when => {
     try {
-      const problem = notDrawn(await stagePixels(page, index), RING_DRAWN);
+      const problem = notDrawn(await stagePixels(page, index), driver.drawn(entry.preset));
       if (problem) fail(`${when}, ${problem}`);
     } catch (error) { fail(`${when}, could not read the stage: ${error.message}`); }
   };
@@ -61,22 +71,7 @@ async function useFigure(page, index, label, problems) {
     status = next;
   };
 
-  const remove = await figure.$('[data-remove]');
-  if (!remove) fail('no [data-remove] button');
-  else await step('removing a database', () => remove.click());
-
-  const add = await figure.$('[data-action="add"]');
-  if (!add) fail('no [data-action="add"] button');
-  else await step('adding a database', () => add.click());
-
-  const slider = await figure.$('[data-control="vnodes"]');
-  if (!slider) fail('no [data-control="vnodes"] control');
-  else {
-    await step('moving the virtual nodes control', () => slider.evaluate(input => {
-      input.value = input.max;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    }));
-  }
+  for (const { name, act } of driver.steps) await step(name, () => act(figure, page));
 
   const toggle = await figure.$('.sandbox-toggle');
   if (!toggle) fail('no .sandbox-toggle button');

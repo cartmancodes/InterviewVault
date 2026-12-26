@@ -1,10 +1,13 @@
 // Rules of the consistent-hashing ring. No DOM and no three.js: the scene reads
 // this state and draws it, and the tests and the calibration script import it
 // directly.
+import { COLORS } from '../kit.js';
+import { hash32 } from '../seeded.js';
+
+export { COLORS, hash32 };
 
 export const LIMITS = { minServers: 1, maxServers: 6, startKeys: 30, keyBatch: 10, maxKeys: 60 };
 export const VNODE_STOPS = [1, 2, 3, 4, 8, 16, 32, 64];
-export const COLORS = ['#79C3F0', '#F29BB0', '#6FCFA9', '#FFD808', '#B79CF0', '#F5A65B'];
 // Chosen to be typical, not flattering: `node tools/calibrate-hash-ring.mjs`
 // tries key-0- to key-999- and picks the lowest whose seven removal counts all
 // sit inside the inter-quartile range across seeds. Its counts were 9, 14, 7
@@ -12,17 +15,6 @@ export const COLORS = ['#79C3F0', '#F29BB0', '#6FCFA9', '#FFD808', '#B79CF0', '#
 // triples were [9, 10, 12], [11, 13, 15], [5, 6, 8] and, for four databases,
 // [7, 9, 10], [7, 8, 10], [5, 6, 8], [5, 6, 8].
 export const KEY_SEED = 'key-4-';
-
-// FNV-1a over UTF-16 code units, then the murmur3 finaliser so that names which
-// differ by one character still land far apart.
-export function hash32(text) {
-  let h = 2166136261;
-  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
-  h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b);
-  h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35);
-  h ^= h >>> 16;
-  return h >>> 0;
-}
 
 // A place on the ring: 0 to 99.99 in steps of 0.01.
 export const positionOf = name => Math.floor(hash32(name) / 4294967296 * 10000) / 100;
@@ -193,6 +185,8 @@ export function createRing({ servers = 3, virtualNodes = 3, keySeed = KEY_SEED }
   const keys = Array.from({ length: LIMITS.startKeys }, (_, i) => makeKey(keySeed, i));
   return new Ring({ servers: list, keys, virtualNodes }, keySeed);
 }
+
+export { createRing as create };
 
 // ---- reader-facing sentences -------------------------------------------------
 
