@@ -451,7 +451,7 @@ test('the shipped registry is valid and names its figures, in order', () => {
     assert.deepEqual(words[id], ['Size the sketch yourself', 'Change the width and depth, count more events, and compare each estimate with the true count.'], id);
   }
   assert.deepEqual([...map.values()].filter(e => e.scene === 'count-min').map(e => e.asset), [
-    'LLD/SystemDesign/DeepDives/assets/09H8zT1Jwoa9.1yt31jt7-1knp.svg',
+    'content/visuals/sandbox-count-min-big-data.svg',
     'content/visuals/sandbox-count-min-top-k-answer.svg',
     'content/visuals/sandbox-count-min-top-k-breakdown.svg',
   ]);
@@ -698,7 +698,7 @@ test('every generated figure matches its model', async () => {
   const root = fileURLToPath(new URL('..', import.meta.url));
   const entries = JSON.parse(fs.readFileSync(path.join(root, 'content/visuals/sandboxes.json'), 'utf8'));
   const generated = entries.filter(e => e.asset === `content/visuals/sandbox-${e.id}.svg`);
-  assert.deepEqual(generated.map(e => e.id), ['shard-load-deep-notes', 'shard-load-kafka', 'count-min-top-k-answer', 'count-min-top-k-breakdown']);
+  assert.deepEqual(generated.map(e => e.id), ['shard-load-deep-notes', 'shard-load-kafka', 'count-min-big-data', 'count-min-top-k-answer', 'count-min-top-k-breakdown']);
   assert.deepEqual(fs.readdirSync(path.join(root, 'content/visuals')).filter(f => f.startsWith('sandbox-')).sort(),
     generated.map(e => `sandbox-${e.id}.svg`).sort(), 'every sandbox-*.svg belongs to an entry');
   for (const e of generated) {

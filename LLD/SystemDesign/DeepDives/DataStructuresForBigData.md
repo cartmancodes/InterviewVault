@@ -279,6 +279,8 @@ The error in the count-min sketch has mathematically-defined bounds which are a 
 
 The key tradeoff is that we get approximate counts using bounded space, versus exact counts that would require space proportional to the number of unique items.
 
+![A count-min sketch of a stream of items: each estimate is the lowest of the item's counters, and with few columns every estimate comes out above the true count.](../../../content/visuals/sandbox-count-min-big-data.svg)
+
 ### Use-Cases and Pitfalls
 
 Count-min sketch can work great when you have a huge volume of data and not enough storage to count every item. It's a great way to get a quick and dirty count of your data. Three properties need to be in place for it to be a good fit:

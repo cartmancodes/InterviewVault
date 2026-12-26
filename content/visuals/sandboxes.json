@@ -90,7 +90,7 @@
   {
     "id": "count-min-big-data",
     "scene": "count-min",
-    "asset": "LLD/SystemDesign/DeepDives/assets/09H8zT1Jwoa9.1yt31jt7-1knp.svg",
+    "asset": "content/visuals/sandbox-count-min-big-data.svg",
     "title": "Size the sketch yourself",
     "description": "Change the width and depth, count more events, and compare each estimate with the true count.",
     "preset": {}
