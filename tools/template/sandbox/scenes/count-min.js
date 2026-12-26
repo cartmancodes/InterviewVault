@@ -1,7 +1,8 @@
 // The count-min sandbox. A grid of counters on a square floor: one row per hash and
 // one bar per counter, as tall as its count. The probed item's counter in each row is
-// the accent colour, and the lowest of them, its estimate, is labelled. Controls change
-// only the model. Every frame the picture reads the model and moves toward it.
+// the accent colour with a dark outline, and the lowest of them, its estimate, is
+// labelled. Controls change only the model. Every frame the picture reads the model and
+// moves toward it.
 import { BLUEPRINT, ACCENT } from '../kit.js';
 import { create, describe, tallyRows, LIMITS } from './count-min.model.js';
 
@@ -55,6 +56,22 @@ export function mount(host, { kit, THREE, preset }) {
   bars.onBeforeRender = (renderer, scene, camera) => eye.copy(camera.position).normalize();   // toward the reader, for declutter()
   stage.scene.add(bars);
   const slots = Array.from({ length: WIDE * ROWS }, (_, k) => ({ r: Math.floor(k / WIDE), c: k % WIDE, x: 0, z: 0, across: 0, deep: 0, h: 0, label: null }));
+  let live = [];   // the slots standing on the stage, as the last frame left them
+  // The probed item's counters also carry a heavy outline in the stage blue, so they are told
+  // apart from the rest by more than colour: twelve thin boxes along each one's edges, a few
+  // pixels thick whatever the screen (a drawn line is one device pixel), thinner on a thin bar.
+  const rims = own(new THREE.InstancedMesh(own(new THREE.BoxGeometry(1, 1, 1)), own(new THREE.MeshBasicMaterial({ color: BLUEPRINT.stage })), 12 * ROWS));
+  rims.frustumCulled = false;
+  stage.scene.add(rims);
+  const EDGES = [-1, 1].flatMap(i => [-1, 1].flatMap(j => [[0, i, j], [i, 0, j], [i, j, 0]]));   // along x, y or z: the 0 is the edge's length
+  function outline(r, s) {
+    const t = s ? Math.min(2.5 / perUnit(), s.across * 0.18) : 0, size = s && [s.across, s.h, s.deep];
+    EDGES.forEach((at, e) => {
+      if (!s) return rims.setMatrixAt(r * 12 + e, m.makeScale(0, 0, 0));
+      const [x, y, z] = at.map((k, a) => k ? size[a] / 2 * k : 0);
+      rims.setMatrixAt(r * 12 + e, m.makeScale(...at.map((k, a) => k ? t : size[a] + t)).setPosition(s.x + x, s.h / 2 + y, s.z + z));
+    });
+  }
   const line = (points, color, onTop) => {
     const shape = own(new THREE.BufferGeometry());
     shape.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
@@ -105,15 +122,16 @@ export function mount(host, { kit, THREE, preset }) {
   }
 
   // Does the line from p toward the reader pass through bar b? (The slab test for a box.)
+  let near = 0, far = Infinity;
+  const slab = (from, step, lo, hi) => {
+    if (Math.abs(step) < 1e-9) return from >= lo && from <= hi;
+    const t1 = (lo - from) / step, t2 = (hi - from) / step;
+    near = Math.max(near, Math.min(t1, t2));
+    far = Math.min(far, Math.max(t1, t2));
+    return near <= far;
+  };
   function blocks(b, p, from = 0) {
-    let near = from, far = Infinity;
-    const slab = (from, step, lo, hi) => {
-      if (Math.abs(step) < 1e-9) return from >= lo && from <= hi;
-      const t1 = (lo - from) / step, t2 = (hi - from) / step;
-      near = Math.max(near, Math.min(t1, t2));
-      far = Math.min(far, Math.max(t1, t2));
-      return near <= far;
-    };
+    near = from; far = Infinity;
     return slab(p.x, eye.x, b.x - b.across / 2, b.x + b.across / 2) && slab(p.y, eye.y, 0, b.h) && slab(p.z, eye.z, b.z - b.deep / 2, b.z + b.deep / 2);
   }
   // A counter's value is hidden where a nearer bar stands in front of it, or where it would
@@ -124,7 +142,7 @@ export function mount(host, { kit, THREE, preset }) {
     const values = slots.filter(s => s.label).sort((a, b) => (probed[b.r] === b.c) - (probed[a.r] === a.c) || b.r - a.r);
     for (const s of values) {
       const box = s.label.el.getBoundingClientRect(), p = above(s);
-      const covered = slots.some(b => b !== s && b.h > p.y && b.across > 0.01 && blocks(b, p))
+      const covered = live.some(b => b !== s && b.h > p.y && blocks(b, p))
         || kept.some(k => box.left < k.right && k.left < box.right && box.top < k.bottom && k.top < box.bottom);
       s.label.el.classList.toggle('is-hidden', covered);
       if (!covered) kept.push(box);
@@ -145,7 +163,7 @@ export function mount(host, { kit, THREE, preset }) {
     const most = Math.max(start, TALL + 0.6 - s.h, over / Math.max(up.y, 0.3));
     const clear = () => [-1, -0.5, 0, 0.5, 1].every(i => [-1, 1].every(j => {
       v.set(s.x, s.h + raise, s.z).addScaledVector(right, i * across).addScaledVector(up, j * tall);
-      return !slots.some(b => b !== s && b.across > 0.01 && blocks(b, v, -Infinity));
+      return !live.some(b => b !== s && blocks(b, v, -Infinity));
     }));
     const apart = () => {
       v.set(s.x, s.h + raise, s.z).sub(named);
@@ -212,6 +230,12 @@ export function mount(host, { kit, THREE, preset }) {
       bars.setMatrixAt(k, m.makeScale(Math.max(s.across, 1e-4), Math.max(s.h, 1e-4), Math.max(s.deep, 1e-4)).setPosition(s.x, 0, s.z));
       bars.setColorAt(k, on && probed[s.r] === s.c ? accent : ink);
     }
+    live = slots.filter(s => s.across > 0.01);
+    for (let r = 0; r < ROWS; r++) {
+      const s = r < load.depth ? slots[r * WIDE + probed[r]] : null;
+      outline(r, s && s.across > 0.01 ? s : null);
+    }
+    rims.instanceMatrix.needsUpdate = true;
     bars.instanceMatrix.needsUpdate = true;
     bars.instanceColor.needsUpdate = true;
     placeEstimate();
@@ -233,7 +257,7 @@ export function mount(host, { kit, THREE, preset }) {
   let offered = options().map(o => o.value).join();
   const tally = controls.tally();
   const status = controls.status();
-  controls.note(`A made-up stream of ${counted(LIMITS.items, load.noun)}, a few of them very popular. The sketch never undercounts. Yellow bars are the counters of the ${load.noun} being estimated.`);
+  controls.note(`A made-up stream of ${counted(LIMITS.items, load.noun)}, a few of them very popular. The sketch never undercounts. Yellow bars with a dark outline are the counters of the ${load.noun} being estimated.`);
 
   // The choice always offers the true top five, with the item being estimated checked.
   function offer() {

@@ -245,6 +245,8 @@ test('each new ring start state is typical', () => {
     const counts = removalCounts(seed, rest);
     counts.forEach((n, i) => assert.ok(n >= stats[i][0] && n <= stats[i][2],
       `${id}: removing server ${i + 1} moves ${n} keys with ${seed}, outside the middle half [${stats[i][0]}, ${stats[i][2]}]`));
+    // An entry's own key seed is the one the rule picks for the rest of its preset, never a hand-picked one that happens to be typical.
+    if (keySeed !== undefined) assert.equal(keySeed, chooseSeed(rest), `${id} carries a key seed the rule does not pick`);
   }
 });
 
@@ -494,6 +496,34 @@ test('kit, stylesheet and seeded stay within budget', () => {
 const SCENES = path.join(SANDBOX_SOURCE, 'scenes');
 const sceneNames = () => fs.readdirSync(SCENES).filter(f => f.endsWith('.js') && !f.endsWith('.model.js')).map(f => f.slice(0, -3)).sort();
 
+test('a :has() selector has a rule of its own, so a browser without :has() keeps the rest', () => {
+  const css = fs.readFileSync(new URL('./template/sandbox/sandbox.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const lists = [...css.matchAll(/([^{}]+)\{/g)].map(m => m[1].trim()).filter(list => list.includes(':has('));
+  assert.ok(lists.length > 0, 'the stylesheet has no :has() rule to check');
+  // Split on the commas between selectors, not those inside :is() or :has().
+  const selectors = list => { const out = []; let depth = 0, at = 0; [...list].forEach((c, i) => { depth += c === '(' ? 1 : c === ')' ? -1 : 0; if (c === ',' && !depth) { out.push(list.slice(at, i)); at = i + 1; } }); return [...out, list.slice(at)]; };
+  for (const list of lists) {
+    const without = selectors(list).filter(one => !one.includes(':has('));
+    assert.deepEqual(without, [], `"${list}" puts selectors without :has() in a rule a browser without :has() drops whole`);
+  }
+});
+
+test('the browser helpers measure frames with the kit\'s own frame cap', async () => {
+  const kit = await import('./template/sandbox/kit.js');
+  assert.equal(kit.MAX_DT, 0.1);
+  const helpers = fs.readFileSync(new URL('./sandbox-browser.mjs', import.meta.url), 'utf8');
+  assert.match(helpers, /import \{[^}]*\bMAX_DT\b[^}]*\} from '\.\/template\/sandbox\/kit\.js'/);
+  assert.doesNotMatch(helpers, /const MAX_DT\s*=/, 'the helpers keep a copy of the cap that can drift');
+  assert.match(fs.readFileSync(new URL('./template/sandbox/kit.js', import.meta.url), 'utf8'), /Math\.min\(MAX_DT,/, 'the kit does not cap dt with MAX_DT');
+});
+
+test('a stage that is not drawn is reported in words that fit every scene', () => {
+  const blank = { width: 10, height: 10, rgba: new Uint8ClampedArray(400) };
+  const said = notDrawn(blank, { line: '#EAF3FF', colours: ['#FFD808'] });
+  assert.match(said, /^the stage is not drawn: 0 pixels of #EAF3FF and 0 of the most-drawn of #FFD808, need 200 of each$/);
+  assert.doesNotMatch(said, /database/);
+});
+
 test('each scene with its model stays within budget', () => {
   for (const scene of sceneNames()) {
     const total = gz(path.join(SCENES, `${scene}.js`)) + gz(path.join(SCENES, `${scene}.model.js`));
@@ -501,7 +531,7 @@ test('each scene with its model stays within budget', () => {
   }
 });
 
-import { hash32 as sharedHash32, stream, pick } from './template/sandbox/seeded.js';
+import { hash32 as sharedHash32, stream, pick, percentages as sharedPercentages } from './template/sandbox/seeded.js';
 import { COLORS as KIT_COLORS, ACCENT } from './template/sandbox/kit.js';
 
 test('seeded: the same seed gives the same sequence, different seeds differ, and values stay in [0, 1)', () => {
@@ -523,6 +553,7 @@ test('seeded: pick follows the weights', () => {
 
 test('the ring model still exports hash32 and COLORS, and they are the shared ones', () => {
   assert.equal(hash32, sharedHash32);
+  assert.equal(percentages, sharedPercentages, 'the ring shows the shared percentages, not a copy');
   assert.equal(COLORS, KIT_COLORS);
   assert.equal(ACCENT, '#FFD808');
   assert.equal(COLORS.length, 6);
@@ -575,16 +606,20 @@ test('every driver names what a drawn stage holds and at least three steps', asy
   const registry = [...loadSandboxes(fileURLToPath(new URL('..', import.meta.url))).values()];
   for (const scene of sceneNames()) {
     const driver = await import(`./sandbox-drivers/${scene}.mjs`);
-    const preset = registry.find(e => e.scene === scene).preset;
-    const { line, colours } = driver.drawn(preset);
-    assert.match(line, hex, scene);
-    assert.ok(colours.length > 0 && colours.every(c => hex.test(c)), `${scene} colours`);
+    const entries = registry.filter(e => e.scene === scene);
+    assert.ok(entries.length > 0, `${scene} has no registry entry`);
+    // What a drawn stage holds can depend on the preset, so every entry's preset is asked.
+    for (const { id, preset } of entries) {
+      const { line, colours } = driver.drawn(preset);
+      assert.match(line, hex, id);
+      assert.ok(colours.length > 0 && colours.every(c => hex.test(c)), `${id} colours`);
+    }
     assert.ok(driver.steps.length >= 3, `${scene} has ${driver.steps.length} steps`);
     for (const step of driver.steps) assert.ok(step.name && typeof step.act === 'function', `${scene} step ${step.name}`);
   }
 });
 
-import { press, setStop, choose, setSwitch } from './sandbox-browser.mjs';
+import { press, setStop, choose, setSwitch, notDrawn } from './sandbox-browser.mjs';
 
 test('the shard-load driver skips the key choice only when the preset offers one key', async () => {
   const { steps } = await import('./sandbox-drivers/shard-load.mjs');
@@ -596,6 +631,25 @@ test('the shard-load driver skips the key choice only when the preset offers one
   // Two keys on offer and no choice to make is a broken control, not a skip.
   await assert.rejects(act(figure, null, { strategies: ['hash', 'none'] }), /strategy/);
   await assert.rejects(act(figure, null, {}), /strategy/);
+});
+
+test('the count-min driver estimates an item that is not already being estimated, wherever it sits in the list', async () => {
+  const { steps } = await import('./sandbox-drivers/count-min.mjs');
+  const { act } = steps.find(step => /estimating/.test(step.name));
+  // A probe choice after counting: the item being estimated is no longer first.
+  const fake = checked => {
+    const clicked = [];
+    const inputs = ['3', '0', '1', '2', '8'].map(value => ({ value, checked: value === checked, disabled: false, evaluate: async fn => fn({ value }), click: async () => clicked.push(value) }));
+    const group = { $$: async () => inputs };
+    return { clicked, figure: { $: async () => group, $$eval: async (selector, fn) => fn(inputs) } };
+  };
+  for (const checked of ['3', '0', '8']) {
+    const { clicked, figure } = fake(checked);
+    await act(figure);
+    assert.equal(clicked.length, 1);
+    assert.notEqual(clicked[0], checked, `with ${checked} checked it estimated ${clicked[0]} again`);
+  }
+  await assert.rejects(act({ $: async () => null, $$eval: async () => [] }), /probe/);
 });
 
 test('the driver helpers throw "no <selector>" when the control is missing', async () => {
@@ -720,6 +774,8 @@ test('every generated figure matches its model', async () => {
     for (const row of rows) assert.ok(desc[0].includes(row), `${e.id}: the description lacks "${row}"`);
     assert.ok(FIGURE_CHECKS[e.scene], `${e.id}: no position check for scene ${e.scene}`);
     const placed = FIGURE_CHECKS[e.scene](e, svg, start, rows, desc[0], model).map(t => t.words);
+    // The status, under the bars or the grid, is packed into lines that fit the 720-wide figure.
+    for (const line of textsAt(svg, 18).filter(t => t.x === 36)) assert.ok(line.words.length <= 66, `${e.id}: "${line.words}" is too long for a line`);
     const known = new Set(digits([said.strong, said.rest, ...rows].join(' ')));
     const rest = [...texts];
     for (const words of placed) rest.splice(rest.indexOf(words), 1);
@@ -729,6 +785,14 @@ test('every generated figure matches its model', async () => {
   }
   assert.equal(posterFor({ ...generated[0], asset: 'LLD/SystemDesign/CoreConcepts/assets/yGa07BWkF-vk.1vvt68f120_0m.svg' }), null);
   assert.deepEqual(Object.keys(POSTERS), ['shard-load', 'count-min']);
+  // A figure cannot be used, so it never carries the prompt that asks the reader to use the
+  // controls, whatever that prompt says for the entry's preset (swapped entries included).
+  for (const e of entries.filter(x => POSTERS[x.scene])) {
+    const svg = POSTERS[e.scene](e), model = await import(`./template/sandbox/scenes/${e.scene}.model.js`);
+    const prompt = model.describe(model.create(e.preset)).rest.split(/(?<=\.) /).at(-1);
+    assert.match(prompt, /watch the/, `${e.id}: the start state ends with no prompt`);
+    assert.ok(!decode(svg).includes(prompt) && !/watch the/.test(svg), `${e.id}: the figure keeps the prompt "${prompt}"`);
+  }
   assert.throws(() => posterFor({ id: 'x', scene: 'no-such-scene', asset: 'content/visuals/sandbox-x.svg', preset: {} }), /no-such-scene/);
 });
 

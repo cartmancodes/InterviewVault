@@ -7,6 +7,7 @@ import http from 'node:http';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import puppeteer from 'puppeteer';
+import { MAX_DT } from './template/sandbox/kit.js';
 
 const WEBGL_ARGS = ['--no-sandbox', '--disable-dev-shm-usage', '--use-angle=swiftshader',
   '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
@@ -74,9 +75,9 @@ export const waitSettled = (page, index = 0, timeout = 60000) => waitFor(page,
 
 // ---- how long a change takes to settle, on the animation's own clock ----------
 // Scenes do not ease over a fixed number of frames. Each frame, they ease by the dt
-// that the kit passes them: the time since the last frame, capped at MAX_DT
-// (kit.js, frame()). How far an animation has got is therefore the sum of those dts,
-// whatever the frame rate. That sum is the honest measure of "settles within two
+// that the kit passes them: the time since the last frame, capped at MAX_DT (exported
+// by kit.js and imported here, so the two cannot drift). How far an animation has got is
+// therefore the sum of those dts, whatever the frame rate. That sum is the honest measure of "settles within two
 // seconds". At 60 frames a second it is wall time. On a busy machine with software
 // WebGL, it is the time the animation lived through, while the wall clock runs on.
 // "At once" under reduced motion is a jump, which takes no time, so it is counted in
@@ -86,7 +87,6 @@ export const waitSettled = (page, index = 0, timeout = 60000) => waitFor(page,
 // budget:
 //   await settlesWithin(page, () => page.click('[data-action="add"]'), 2);
 //   await jumps(page, () => page.click('[data-action="add"]'));   // with reduced motion on
-const MAX_DT = 0.1;
 // A jump draws its end state on the first frame. One more frame is allowed, for a
 // scene whose first frame adds a label (which asks for another frame) and then stops.
 export const JUMP_FRAMES = 2;
@@ -147,6 +147,17 @@ const said = ({ frames, seconds }) => `${frames} frames and ${seconds.toFixed(2)
 
 // The change animates (it draws at least one frame) and settles within `limit`
 // seconds of animation time.
+//
+// How settlesWithin and jumps measure, and what they cannot see:
+// - `act` is one reader action (a click, a key, a slider move). Call them once per action;
+//   several actions in one `act` are measured as one change.
+// - Both throw when nothing is drawn after `act`: a change that should show must draw.
+// - `options.index` picks the figure on the page (the nth figure[data-sandbox], 0 first);
+//   `options.timeout` is how long to wait for it to settle, in wall-clock milliseconds.
+// - jumps tests reduced motion, so emulate prefers-reduced-motion: reduce before calling it.
+// - They see frames only through the stage's data-settled, which the kit's loop writes. Motion
+//   outside that loop (CSS transitions, a scene's own timer) is not measured, and neither is a
+//   stall between frames: the dt of a frame is capped at MAX_DT, as the kit caps it.
 export async function settlesWithin(page, act, limit, options) {
   const took = await settling(page, act, options);
   if (took.frames < 1) throw new Error(`nothing was drawn after the change (${said(took)})`);
@@ -154,7 +165,8 @@ export async function settlesWithin(page, act, limit, options) {
   return took;
 }
 
-// The change is drawn and settles at once: in at most JUMP_FRAMES frames.
+// The change is drawn and settles at once: in at most JUMP_FRAMES frames. Needs reduced motion
+// emulated first; see settlesWithin for what both measure.
 export async function jumps(page, act, options) {
   const took = await settling(page, act, options);
   if (took.frames < 1) throw new Error(`nothing was drawn after the change (${said(took)})`);
@@ -243,7 +255,7 @@ export function notDrawn(pixels, { line, colours, least = 200 }) {
   const [lines, ...each] = countColours(pixels, [line, ...colours]);
   const best = Math.max(0, ...each);
   return lines >= least && best >= least ? null
-    : `the stage is not drawn: ${lines} pixels of ${line} and ${best} of the most-drawn database colour, need ${least} of each`;
+    : `the stage is not drawn: ${lines} pixels of ${line} and ${best} of the most-drawn of ${colours.join(', ')}, need ${least} of each`;
 }
 
 // ---- the controls a scene driver uses ----------------------------------------

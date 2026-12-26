@@ -6,6 +6,9 @@ export const BLUEPRINT = { stage: '#1C4C86', line: '#EAF3FF', grid: '#4C7FBE', g
 // The ring's six database colours, and the one colour that marks the thing to watch.
 export const COLORS = ['#79C3F0', '#F29BB0', '#6FCFA9', '#FFD808', '#B79CF0', '#F5A65B'];
 export const ACCENT = '#FFD808';
+// The longest step, in seconds, a frame callback is ever given, so easing never leaps
+// after a stall. The browser gates measure animation time with the same cap.
+export const MAX_DT = 0.1;
 
 const HINT = 'Drag to turn the view. Double-click or double-tap to reset it. With the keyboard, focus the view and use the arrow keys. Home resets it.';
 const HOME = { yaw: -0.55, pitch: 0.62 };
@@ -118,7 +121,7 @@ export function createKit(THREE) {
     function frame(now) {
       raf = 0;
       if (!alive) return;
-      const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
+      const dt = Math.min(MAX_DT, Math.max(0, (now - last) / 1000));
       last = now;
       pending = false;
       let more = stepCamera(dt) || dragging;

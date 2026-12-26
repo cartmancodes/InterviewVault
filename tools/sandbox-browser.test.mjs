@@ -799,7 +799,7 @@ test('shard-load controls have names and the status is announced', () => loadPag
   assert.equal(words.hot, 'Share of traffic on one key|50% of traffic on one key|50%');
   assert.equal(words.split, 'Split that key into|1 sub-key|1');
   assert.match(words.stage, /^4 partitions side by side, each a stack with one coin per record\. /);
-  assert.equal(words.note, 'A made-up sample of records. Sub-keys are placed by a real hash, so two can land on the same partition. Yellow coins are records for the hot key.');
+  assert.equal(words.note, 'A made-up sample of records. Only a hot key under “Ad id as the key” can be split, into sub-keys placed by a real hash, so two can land on the same partition. Yellow coins are records for the hot key.');
   assert.doesNotMatch(words.text, /shard|request/i);
   // The hot key's own row is last, and its swatch is the yellow of the hot coins.
   const rgb = hex => `rgb(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
@@ -930,6 +930,35 @@ for (const name of Object.keys(SKETCH_ENTRIES)) for (const width of [390, 330]) 
     await labelsFit(page, `on a phone at ${model.events}`);
     await estimateOnItsBar(page, `on a phone at ${model.events}`);
   }, { width, height: 844 }));
+}
+
+// The probed item's counters carry a second sign besides the accent: a heavy outline in the
+// stage blue, so bands of it cross the yellow bars. Counts the stage-blue pixels with a yellow
+// bar's pixels (its top or its shaded sides) close on both sides, across or up and down.
+function linesOnYellow({ width, height, rgba }, reach = 3) {
+  const hex = h => h.slice(1).match(/../g).map(c => parseInt(c, 16));
+  const is = (x, y, [r, g, b], t) => { const o = (y * width + x) * 4; return Math.abs(rgba[o] - r) <= t && Math.abs(rgba[o + 1] - g) <= t && Math.abs(rgba[o + 2] - b) <= t; };
+  const yellow = (x, y) => { const o = (y * width + x) * 4; return x >= 0 && y >= 0 && x < width && y < height && rgba[o] - rgba[o + 2] > 120 && rgba[o + 1] - rgba[o + 2] > 100; };
+  const blue = hex(BLUEPRINT.stage);
+  let found = 0;
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    if (!is(x, y, blue, 40)) continue;
+    const near = (dx, dy) => Array.from({ length: reach }, (_, k) => yellow(x + dx * (k + 1), y + dy * (k + 1))).some(Boolean);
+    if ((near(-1, 0) && near(1, 0)) || (near(0, -1) && near(0, 1))) found++;
+  }
+  return found;
+}
+for (const [name, at] of [['bigData', null], ['videos', null], ['videos', { width: 64, depth: 5 }]]) {
+  test(`the estimated item's counters are outlined as well as yellow (${SKETCH_ENTRIES[name]}${at ? ', 64 by 5' : ''})`, () => sketchPage(name, async (page, figure, model) => {
+    if (at) {
+      await stopAt(figure, 'width', 'max'); model.setWidth(at.width);
+      await stopAt(figure, 'depth', 'max'); model.setDepth(at.depth);
+    }
+    await waitSettled(page);
+    const lines = linesOnYellow(await stagePixels(page));
+    assert.ok(lines >= 12 * model.depth, `${lines} stage-blue pixels on the ${model.depth} yellow counters`);
+    await labelsFit(page, 'with the outlines');
+  }));
 }
 
 test('counting events to the limit disables the button', () => sketchPage('bigData', async (page, figure, model) => {
@@ -1089,7 +1118,7 @@ test('count-min controls have names and the status is announced', () => sketchPa
   assert.equal(words.width, 'Width (columns)|16 columns|16');
   assert.equal(words.depth, 'Depth (hash rows)|4 hash rows|4');
   assert.equal(words.stage, '4 rows of 16 counters. Each bar\'s height is its counter, on a scale where full height is 200. The controls and totals below describe it.');
-  assert.equal(words.note, 'A made-up stream of 100 videos, a few of them very popular. The sketch never undercounts. Yellow bars are the counters of the video being estimated.');
+  assert.equal(words.note, 'A made-up stream of 100 videos, a few of them very popular. The sketch never undercounts. Yellow bars with a dark outline are the counters of the video being estimated.');
   assert.doesNotMatch(words.text, /\bitems?\b/i);
   // The probed row is the yellow one, and says so in words.
   const rgb = hex => `rgb(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
@@ -1119,7 +1148,7 @@ test('count-min controls have names and the status is announced', () => sketchPa
 
 import { create as createIndex, describe as sayIndex, tallyRows as indexRows, LIMITS as HN } from './template/sandbox/scenes/hnsw.model.js';
 import { drawn as indexDrawn } from './sandbox-drivers/hnsw.mjs';
-import { PLANE } from './template/sandbox/scenes/hnsw.js';
+import { PLANE, DIM } from './template/sandbox/scenes/hnsw.js';
 
 const INDEX_ENTRY = 'hnsw-vector-databases';
 const indexPreset = (preset = figureFor('hnsw', INDEX_ENTRY).preset) => preset;
@@ -1141,15 +1170,22 @@ const labelY = (page, text) => page.$eval('.sandbox-stage', (stage, text) => {
   const r = el.getBoundingClientRect();
   return r.top + r.height / 2 - stage.getBoundingClientRect().top;
 }, text);
+// The query pins on a skipped plane: the accent, dimmed toward the stage as the scene does it,
+// in linear light, then written out as sRGB.
+const toLinear = c => (c /= 255) <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+const toSrgb = c => Math.round(255 * (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055));
+const dimmed = (hex, share) => '#' + [1, 3, 5].map(i => toSrgb(toLinear(parseInt(hex.slice(i, i + 2), 16)) * share
+  + toLinear(parseInt(BLUEPRINT.stage.slice(i, i + 2), 16)) * (1 - share)).toString(16).padStart(2, '0')).join('');
 // What the stage drew above layer 0's plane (above the midpoint between the Layer 0 and Layer 1
-// labels): pixels of the accent, of a plane's fill while the search uses it, and while it skips it.
+// labels): pixels of the accent, of the dimmed accent the query pins take on a skipped plane,
+// and of a plane's fill while the search uses it and while it skips it.
 async function aboveLayer0(page) {
   const cut = ((await labelY(page, 'Layer 0')) + (await labelY(page, 'Layer 1'))) / 2;
   const width = await page.$eval('.sandbox-stage', el => el.getBoundingClientRect().width);
   const pixels = await stagePixels(page), rows = Math.round(cut * pixels.width / width);
   const top = { width: pixels.width, height: rows, rgba: pixels.rgba.subarray(0, rows * pixels.width * 4) };
-  const [accent, used, skipped] = countColours(top, [ACCENT, blend('#FFFFFF', BLUEPRINT.stage, PLANE.used), blend('#FFFFFF', BLUEPRINT.stage, PLANE.skipped)]);
-  return { accent, used, skipped };
+  const [accent, dimPins, used, skipped] = countColours(top, [ACCENT, dimmed(ACCENT, DIM), blend('#FFFFFF', BLUEPRINT.stage, PLANE.used), blend('#FFFFFF', BLUEPRINT.stage, PLANE.skipped)]);
+  return { accent, dimPins, used, skipped };
 }
 
 test('hnsw mounts, is drawn, and stops moving', () => indexPage(undefined, async (page, figure, model) => {
@@ -1190,7 +1226,6 @@ test('switching the upper layers off dims them and the path starts on layer 0', 
   await waitSettled(page);
   const top = `Layer ${model.layerSizes().length - 1}`, below = `Layer ${model.layerSizes().length - 2}`;
   const on = await aboveLayer0(page);
-  assert.ok(on.accent > 0, 'with the upper layers on, no part of the path is above layer 0');
   assert.ok(on.used > 1000 && on.skipped < on.used / 10, `upper planes: ${on.used} pixels drawn as used, ${on.skipped} as skipped`);
   assert.ok(await labelY(page, 'entry') < await labelY(page, below), 'the entry point is not on the top layer');
   await setSwitch(figure, 'upper', false); model.setUpperLayers(false);
@@ -1199,6 +1234,12 @@ test('switching the upper layers off dims them and the path starts on layer 0', 
   assert.equal(model.search().path[0].layer, 0);
   const off = await aboveLayer0(page);
   assert.equal(off.accent, 0, 'with the upper layers off, part of the path is still above layer 0');
+  // With the layers off, the query pins above layer 0 are all that is left there in a yellow, so
+  // their dimmed pixels measure what the pins alone cover. With the layers on, the path's hops,
+  // drops and the vectors it reached must add clearly more accent than that.
+  const pinsAlone = off.dimPins;
+  assert.ok(pinsAlone > 100, `the query pins above layer 0 drew ${pinsAlone} pixels with the layers off`);
+  assert.ok(on.accent > pinsAlone * 1.5, `with the upper layers on, ${on.accent} accent pixels above layer 0 against the query pins' ${pinsAlone}: no path is drawn on the upper planes`);
   assert.ok(off.skipped > 1000 && off.used < off.skipped / 10, `upper planes: ${off.used} pixels drawn as used, ${off.skipped} as skipped (they must dim, not vanish)`);
   assert.ok(await labelY(page, 'entry') > await labelY(page, 'Layer 1'), 'the entry point is not on layer 0');
   assert.deepEqual(await tagged(page, 'layer'), layerNames(model), 'every plane is still named');
@@ -1206,7 +1247,7 @@ test('switching the upper layers off dims them and the path starts on layer 0', 
   await waitSettled(page);
   assert.deepEqual(await shown(page), indexSaid(model));
   const again = await aboveLayer0(page);
-  assert.ok(again.accent > 0 && again.used > 1000, 'switching them on again did not bring them back');
+  assert.ok(again.accent > pinsAlone * 1.5 && again.used > 1000, `switching them on again did not bring them back: ${again.accent} accent pixels against the pins' ${pinsAlone}`);
   assert.ok(await labelY(page, 'entry') < await labelY(page, below), `the entry point is not back on ${top}`);
 }));
 
@@ -1291,7 +1332,7 @@ test('hnsw controls have names and the status is announced', () => indexPage(und
   assert.equal(words.breadth, 'Search breadth on layer 0|breadth 4|4');
   assert.equal(words.upper, 'checkbox|Use the upper layers|true');
   assert.equal(words.stage, '80 vectors on 4 layers, one flat plane per layer with layer 0 at the bottom. The search path runs from the entry point to the nearest vector it found. The controls and totals below describe it.');
-  assert.equal(words.note, 'Drawn in two dimensions so it can be seen. Real vectors have hundreds. The average in the status is over the same 20 queries every time, so one lucky query cannot stand for the index. The yellow path is the search: from the entry point it follows links, dropping a layer where it can get no closer. The 5 vectors it found are drawn larger, and rings mark true nearest neighbours it missed.');
+  assert.equal(words.note, 'Drawn in two dimensions so it can be seen. Real vectors have hundreds. The average in the status is over the same 20 queries every time, so one lucky query cannot stand for the index. The heavy yellow path is the search: from the entry point it follows links, dropping a layer where it can get no closer. The 5 vectors it found are drawn larger, and rings mark true nearest neighbours it missed.');
   // For the one query on screen the upper layers do not always mean less work, so nothing the scene writes says they save any.
   assert.doesNotMatch(`${words.stage} ${words.note} ${words.buttons}`, /sav(e|es|ing)|fewer|faster|cheap|less work/i);
   // The status says in words which case the reader is in, and every number in it is the model's.

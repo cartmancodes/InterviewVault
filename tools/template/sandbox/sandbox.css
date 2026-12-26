@@ -33,7 +33,9 @@
 }
 .sandbox-controls button.is-primary { background: var(--acc, #FFD808); color: var(--accent-ink, #0E1A2B); border-color: #0E1A2B; }
 .sandbox-controls button:disabled { opacity: .5; cursor: default; }
-.sandbox-controls button:not(:disabled):hover, .sandbox-load:hover, .sandbox-toggle:hover, .sandbox-controls label:has(input:enabled):hover { background: var(--acc-wash, #FFF6C9); }
+.sandbox-controls button:not(:disabled):hover, .sandbox-load:hover, .sandbox-toggle:hover { background: var(--acc-wash, #FFF6C9); }
+/* On its own, so a browser without :has() drops only this rule. */
+.sandbox-controls label:has(input:enabled):hover { background: var(--acc-wash, #FFF6C9); }
 .sandbox-controls button.is-primary:not(:disabled):hover { background: var(--acc, #FFD808); filter: brightness(.96); }
 :is(.sandbox-controls button, .sandbox-controls input, .sandbox-load, .sandbox-toggle):focus-visible {
   outline: 3px solid var(--blue, #245B85); outline-offset: 3px;

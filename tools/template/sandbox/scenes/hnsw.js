@@ -16,7 +16,7 @@ const TOP = LIMITS.topLayer + 1, MAX = LIMITS.maxVectors, K = LIMITS.nearest;
 const LOW = 0.1, OUT = (RISE * (TOP - 1) / 2 * Math.cos(HOME.pitch) + LOW) / Math.sin(HOME.pitch);
 const AT = { x: OUT * Math.sin(HOME.yaw), z: OUT * Math.cos(HOME.yaw) };
 export const PLANE = { used: 0.1, skipped: 0.03 };   // a plane's fill opacity while the search uses it, and while it skips it
-const DIM = 0.35;           // the share of its colour a skipped plane keeps
+export const DIM = 0.35;    // the share of its colour a skipped plane keeps
 const DRAW = 0.8;           // seconds a new path takes to draw itself
 // Marker sizes: [CSS pixels, world units], whichever is larger, so a phone still shows them.
 const DOT = [2, 0.016], FOUND = [4.5, 0.04], ROD = [1.6, 0.009], RING = [7.5, 0.06], PIN = [11, 0.08];
@@ -186,7 +186,7 @@ export function mount(host, { kit, THREE, preset }) {
   const upper = controls.toggle({ name: 'upper', label: 'Use the upper layers', checked: load.upperLayers });
   const tally = controls.tally();
   const status = controls.status();
-  controls.note(`Drawn in two dimensions so it can be seen. Real vectors have hundreds. The average in the status is over the same ${LIMITS.queries} queries every time, so one lucky query cannot stand for the index. The yellow path is the search: from the entry point it follows links, dropping a layer where it can get no closer. The ${K} vectors it found are drawn larger, and rings mark true nearest neighbours it missed.`);
+  controls.note(`Drawn in two dimensions so it can be seen. Real vectors have hundreds. The average in the status is over the same ${LIMITS.queries} queries every time, so one lucky query cannot stand for the index. The heavy yellow path is the search: from the entry point it follows links, dropping a layer where it can get no closer. The ${K} vectors it found are drawn larger, and rings mark true nearest neighbours it missed.`);
 
   function change(act) {
     act();

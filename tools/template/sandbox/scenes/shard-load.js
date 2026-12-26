@@ -4,7 +4,7 @@
 // accent colour. Controls change only the model. Every frame the picture reads
 // the model and moves toward it.
 import { BLUEPRINT, ACCENT } from '../kit.js';
-import { create, describe, tallyRows, counted, plural, capital, LIMITS } from './shard-load.model.js';
+import { create, describe, tallyRows, note, showsSplit, counted, plural, capital, LIMITS } from './shard-load.model.js';
 
 const ROW = 7.2;            // the lanes share this width...
 const GAP = 1.5;            // ...and are never further apart than this
@@ -136,11 +136,11 @@ export function mount(host, { kit, THREE, preset }) {
     value: load.shards, valueText: n => counted(n, load.unit) });
   const hot = controls.stops({ name: 'hot', label: 'Share of traffic on one key', stops: LIMITS.hotStops,
     value: load.hotShare, valueText: n => `${n}% of traffic on one key`, format: n => `${n}%` });
-  const split = controls.stops({ name: 'split', label: 'Split that key into', stops: LIMITS.splitStops,
-    value: load.split, valueText: n => counted(n, 'sub-key') });
+  const split = showsSplit(load) ? controls.stops({ name: 'split', label: 'Split that key into', stops: LIMITS.splitStops,
+    value: load.split, valueText: n => counted(n, 'sub-key') }) : null;
   const tally = controls.tally();
   const status = controls.status();
-  controls.note(`A made-up sample of ${plural(load.item)}. Sub-keys are placed by a real hash, so two can land on the same ${load.unit}. Yellow coins are ${plural(load.item)} for the hot key.`);
+  controls.note(note(load));
 
   function change(act) {
     act();
@@ -149,20 +149,20 @@ export function mount(host, { kit, THREE, preset }) {
     const full = load.total >= LIMITS.maxRequests;
     if (full && document.activeElement === send) reset.focus();   // the pressed button goes dead, so keep the keyboard nearby
     send.disabled = full;
-    split.disable(!(load.strategy === 'hash' && load.hotShare > 0));
-    split.set(load.split);   // the slider follows the model, whatever changed it
+    split?.disable(!(load.strategy === 'hash' && load.hotShare > 0));
+    split?.set(load.split);   // the slider follows the model, whatever changed it
     stage.el.setAttribute('aria-label', named(load));
     stage.invalidate();
   }
   send.addEventListener('click', () => change(() => load.send()));
   reset.addEventListener('click', () => change(() => {
     load.reset();
-    key?.set(load.strategy); shards.set(load.shards); hot.set(load.hotShare); split.set(load.split);
+    key?.set(load.strategy); shards.set(load.shards); hot.set(load.hotShare); split?.set(load.split);
   }));
   key?.onChange(value => change(() => load.setStrategy(value)));
   shards.onChange(n => change(() => load.setShards(n)));
   hot.onChange(n => change(() => load.setHotShare(n)));
-  split.onChange(n => change(() => load.setSplit(n)));
+  split?.onChange(n => change(() => load.setSplit(n)));
   change(() => {});
 
   return {
