@@ -535,6 +535,8 @@ graph LR
     style Q fill:#DDF3EC
 ```
 
+![A count-min sketch of video views: each estimate is the lowest of the video's counters, and a narrow sketch pushes every estimate up.](../../../content/visuals/sandbox-count-min-top-k-breakdown.svg)
+
 In order to solve our tumbling window top-K problem, we just need to keep sketches and sorted lists for each window that we want to query. There's two practical ways for us to do this in our design:
 
 Redis natively supports CMS and sorted sets. We can revert back to our `View Event Consumer` and have each view event trigger a `CMS.INCRBY` and then a `CMS.QUERY`. With the result, we can then `ZADD` the items to our sorted set. We'll keep our sorted set trimmed to 1000 entries, and, as an optimization, avoiding `ZADD` any item which is already below the top 1000 by keeping a lower bound in our view consumer.

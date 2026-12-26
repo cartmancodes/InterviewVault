@@ -296,22 +296,32 @@ export function createKit(THREE) {
         const fieldset = add(h('fieldset', 'sandbox-choice'));
         fieldset.dataset.control = name;
         fieldset.append(h('legend', '', label));
-        const inputs = options.map(option => {
-          const text = h('label');
-          const input = h('input');
-          Object.assign(input, { type: 'radio', name: group, value: option.value });
-          text.append(input, h('span', '', option.label));
-          fieldset.append(text);
-          return input;
-        });
         const listeners = [];
+        let inputs = [];
         const find = v => inputs.find(input => input.value === v);
-        (find(value) ?? inputs[0]).checked = true;
-        for (const input of inputs) input.addEventListener('change', () => { for (const fn of listeners) fn(input.value); });
+        // New radios in the same group. A reader whose focus was on the old ones keeps it, on the checked one.
+        const fill = (list, v) => {
+          const focused = fieldset.contains(document.activeElement);
+          for (const input of inputs) input.parentNode.remove();
+          inputs = list.map(option => {
+            const text = h('label');
+            const input = h('input');
+            Object.assign(input, { type: 'radio', name: group, value: option.value });
+            text.append(input, h('span', '', option.label));
+            fieldset.append(text);
+            input.addEventListener('change', () => { for (const fn of listeners) fn(input.value); });
+            return input;
+          });
+          const checked = find(v) ?? inputs[0];
+          checked.checked = true;
+          if (focused) checked.focus();
+        };
+        fill(options, value);
         return {
-          inputs,
+          get inputs() { return inputs; },
           get value() { return inputs.find(input => input.checked).value; },
           set(v) { const input = find(v); if (input) input.checked = true; },
+          replace: fill,
           onChange(fn) { listeners.push(fn); },
           disable(values) { for (const input of inputs) input.disabled = values.includes(input.value); },
         };

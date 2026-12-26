@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BLUEPRINT, ACCENT } from './template/sandbox/kit.js';
 import * as shardLoad from './template/sandbox/scenes/shard-load.model.js';
+import * as countMin from './template/sandbox/scenes/count-min.model.js';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FONT = 'IBM Plex Sans, Arial, sans-serif';
@@ -20,7 +21,7 @@ const text = (x, y, size, words, { weight = 400, anchor = 'start', fill = BLUEPR
 const rect = (x, y, w, h, fill, extra = '') => `<rect x="${at(x)}" y="${at(y)}" width="${at(w)}" height="${at(h)}" fill="${fill}"${extra}/>`;
 
 // The model's start sentences, less the last, which asks the reader to use the controls.
-const withoutPrompt = rest => rest.replace(/ ?Change the key and watch the stacks\.$/, '');
+const withoutPrompt = rest => rest.replace(/ ?Change the (key and watch the stacks|width or depth and watch the estimate)\.$/, '');
 
 // Sentences packed into lines of at most `width` characters, a sentence never split.
 function lines(sentences, width) {
@@ -73,7 +74,50 @@ function shardLoadPoster(entry) {
     + `<g font-family="${FONT}">${parts.join('')}</g></svg>\n`;
 }
 
-export const POSTERS = { 'shard-load': shardLoadPoster };
+// The grid of counters as a table, row by row: every counter's value in its cell, the
+// probed item's cell in each row yellow with a heavy border, and the lowest of them, its
+// estimate, labelled above. Then the true top five as the tally says them, and the status.
+function countMinPoster(entry) {
+  const s = countMin.create(entry.preset), said = countMin.describe(s), rows = countMin.tallyRows(s).map(row => row.text);
+  const cells = s.cells(), probed = s.cellsOf(s.probed), estimate = s.estimate(s.probed);
+  const low = probed.findIndex((c, r) => cells[r][c] === estimate);
+  const name = s.top().find(t => t.id === s.probed).name, Name = name[0].toUpperCase() + name.slice(1);
+  const summary = lines(withoutPrompt(said.rest).split(/(?<=\.) /), 66);
+  const W = 720, left = 104, pitch = (W - 36 - left) / s.width, top = 140, step = 68, cell = 42;
+  const gridEnd = top + step * (s.depth - 1) + cell;
+  const legend = gridEnd + 42, heading = legend + 54, tally = heading + 34, after = tally + 28 * rows.length + 18;
+  const H = after + 28 * (summary.length - 1) + 30;
+  const id = `poster-${entry.id}`;
+  const parts = [
+    `<rect x="1" y="1" width="${W - 2}" height="${H - 2}" rx="16" fill="${BLUEPRINT.stage}" stroke="${BLUEPRINT.line}" stroke-opacity="0.35" stroke-width="2"/>`,
+    text(36, 50, 28, `Count-min sketch: ${s.depth} rows × ${s.width} columns`, { weight: 600 }),
+    text(36, 84, 20, `${said.strong} Each ${s.noun} adds one to a counter in every row.`),
+  ];
+  cells.forEach((row, r) => {
+    const y = top + step * r;
+    parts.push(text(36, y + 27, 18, `hash ${r + 1}`, { weight: 600 }));
+    row.forEach((value, c) => {
+      const mine = probed[r] === c, x = left + pitch * c;
+      parts.push(mine ? rect(x + 2, y, pitch - 4, cell, ACCENT, ` stroke="${BLUEPRINT.line}" stroke-width="3"`)
+        : rect(x + 2, y, pitch - 4, cell, BLUEPRINT.line, ' fill-opacity="0.1" stroke="#EAF3FF" stroke-opacity="0.45"'),
+      text(x + pitch / 2, y + 27, 16, String(value), { weight: 600, anchor: 'middle', fill: mine ? BLUEPRINT.stage : BLUEPRINT.line }));
+    });
+  });
+  const cx = left + pitch * (probed[low] + 0.5), cy = top + step * low;   // a pointer from the label down to the estimate's cell
+  parts.push(text(cx, cy - 13, 15, 'estimate', { weight: 600, anchor: 'middle' }),
+    `<path d="M${at(cx - 6)} ${cy - 10}H${at(cx + 6)}L${at(cx)} ${cy - 3}Z" fill="${BLUEPRINT.line}"/>`,
+    rect(36, legend - 17, 22, 22, ACCENT, ` stroke="${BLUEPRINT.line}" stroke-width="3"`),
+    text(70, legend, 19, `${Name}'s counters, one in each row. The lowest is its estimate.`),
+    text(36, heading, 22, `The true top ${countMin.LIMITS.top}`, { weight: 600 }));
+  rows.forEach((row, i) => parts.push(text(36, tally + 28 * i, 17, row)));
+  summary.forEach((line, i) => parts.push(text(36, after + 28 * i, 18, line)));
+  const desc = `${rows.join('. ')}. ${withoutPrompt(said.rest)} The yellow cells are ${name}'s counters, one in each row, and its estimate is the lowest of them.`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-labelledby="${id}-title ${id}-desc">`
+    + `<title id="${id}-title">${escape(`A count-min sketch after ${s.events} events, ${s.depth} rows of ${s.width} counters`)}</title><desc id="${id}-desc">${escape(desc)}</desc>`
+    + `<g font-family="${FONT}">${parts.join('')}</g></svg>\n`;
+}
+
+export const POSTERS = { 'shard-load': shardLoadPoster, 'count-min': countMinPoster };
 
 // The SVG for an entry that needs a generated figure, else null.
 export function posterFor(entry) {

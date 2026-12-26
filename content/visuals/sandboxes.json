@@ -86,5 +86,29 @@
     "title": "Change the partition key yourself",
     "description": "Pick a key, change the number of partitions, make one key hot, and split it.",
     "preset": { "hotShare": 50, "strategies": ["hash", "none"], "labels": { "hash": "Ad id as the key", "none": "No key" }, "unit": "partition", "item": "record" }
+  },
+  {
+    "id": "count-min-big-data",
+    "scene": "count-min",
+    "asset": "LLD/SystemDesign/DeepDives/assets/09H8zT1Jwoa9.1yt31jt7-1knp.svg",
+    "title": "Size the sketch yourself",
+    "description": "Change the width and depth, count more events, and compare each estimate with the true count.",
+    "preset": {}
+  },
+  {
+    "id": "count-min-top-k-answer",
+    "scene": "count-min",
+    "asset": "content/visuals/sandbox-count-min-top-k-answer.svg",
+    "title": "Size the sketch yourself",
+    "description": "Change the width and depth, count more events, and compare each estimate with the true count.",
+    "preset": { "width": 16, "depth": 4, "events": 400, "noun": "video" }
+  },
+  {
+    "id": "count-min-top-k-breakdown",
+    "scene": "count-min",
+    "asset": "content/visuals/sandbox-count-min-top-k-breakdown.svg",
+    "title": "Size the sketch yourself",
+    "description": "Change the width and depth, count more events, and compare each estimate with the true count.",
+    "preset": { "width": 16, "depth": 4, "events": 400, "noun": "video" }
   }
 ]

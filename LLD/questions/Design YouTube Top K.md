@@ -207,6 +207,8 @@ Trade-off: CMS gives you approximate counts for any key, but it does not by itse
 
 In the generational approach, you maintain G sketch generations of equal time span; on each event you increment the current generation's sketch, and the estimated count for any key is the sum across all non-expired generations. When the oldest generation falls outside the window, its sketch is discarded and a fresh generation starts.
 
+![A count-min sketch of video views: each estimate is the lowest of the video's counters, and a narrow sketch pushes every estimate up.](../../content/visuals/sandbox-count-min-top-k-answer.svg)
+
 ### 2. Heavy Hitters and Space-Saving
 
 Space-Saving (Metwally) and Misra-Gries are the canonical streaming top-K algorithms. You keep a fixed number of slots (say 10K for a top-1K query). On each event, increment the slot if the key is present; otherwise replace the minimum-count slot with the new key, inheriting its count (Space-Saving) or decrement all slots (Misra-Gries).

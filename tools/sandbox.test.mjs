@@ -409,6 +409,7 @@ test('the loader stays within its budget', () => {
 import { fileURLToPath } from 'node:url';
 import { loadSandboxes } from './sandbox-registry.mjs';
 
+const VIDEOS = { width: 16, depth: 4, events: 400, noun: 'video' };
 const CORE_SHARDS = { labels: { hash: 'Hash of user_id', time: 'Range on created_at', category: 'Country' } };
 
 test('the shipped registry is valid and names its figures, in order', () => {
@@ -427,6 +428,9 @@ test('the shipped registry is valid and names its figures, in order', () => {
     ['shard-load-deep-notes', 'shard-load', CORE_SHARDS],
     ['shard-load-kafka', 'shard-load', { hotShare: 50, strategies: ['hash', 'none'], labels: { hash: 'Ad id as the key', none: 'No key' },
       unit: 'partition', item: 'record' }],
+    ['count-min-big-data', 'count-min', {}],
+    ['count-min-top-k-answer', 'count-min', VIDEOS],
+    ['count-min-top-k-breakdown', 'count-min', VIDEOS],
   ]);
   const words = Object.fromEntries([...map.values()].map(e => [e.id, [e.title, e.description]]));
   // That figure has one key, so it offers no choice of key.
@@ -441,6 +445,15 @@ test('the shipped registry is valid and names its figures, in order', () => {
     'LLD/SystemDesign/Patterns/assets/x7p_1dnLgbCm.1kfgq_fxwq8u4.svg',
     'content/visuals/sandbox-shard-load-deep-notes.svg',
     'content/visuals/sandbox-shard-load-kafka.svg',
+  ]);
+  // Every count-min entry offers every control, so one title and description fit all three.
+  for (const id of ['count-min-big-data', 'count-min-top-k-answer', 'count-min-top-k-breakdown']) {
+    assert.deepEqual(words[id], ['Size the sketch yourself', 'Change the width and depth, count more events, and compare each estimate with the true count.'], id);
+  }
+  assert.deepEqual([...map.values()].filter(e => e.scene === 'count-min').map(e => e.asset), [
+    'LLD/SystemDesign/DeepDives/assets/09H8zT1Jwoa9.1yt31jt7-1knp.svg',
+    'content/visuals/sandbox-count-min-top-k-answer.svg',
+    'content/visuals/sandbox-count-min-top-k-breakdown.svg',
   ]);
 });
 
@@ -604,48 +617,30 @@ test('the dev harness takes its preset from a named entry, and says which id it 
 
 import { posterFor, POSTERS } from './sandbox-posters.mjs';
 
-// A figure that stands in for a sandbox where the page had no image: written by
-// tools/sandbox-posters.mjs from the model, so it cannot drift from the start state.
-test('every generated figure matches its model', async () => {
-  const root = fileURLToPath(new URL('..', import.meta.url));
-  const entries = JSON.parse(fs.readFileSync(path.join(root, 'content/visuals/sandboxes.json'), 'utf8'));
-  const generated = entries.filter(e => e.asset === `content/visuals/sandbox-${e.id}.svg`);
-  assert.deepEqual(generated.map(e => e.id), ['shard-load-deep-notes', 'shard-load-kafka']);
-  assert.deepEqual(fs.readdirSync(path.join(root, 'content/visuals')).filter(f => f.startsWith('sandbox-')).sort(),
-    generated.map(e => `sandbox-${e.id}.svg`).sort(), 'every sandbox-*.svg belongs to an entry');
-  const decode = text => text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
-  const digits = text => (text.match(/\d+/g) ?? []).map(Number);
-  for (const e of generated) {
-    const svg = fs.readFileSync(path.join(root, e.asset), 'utf8');
-    assert.equal(svg, posterFor(e), `${e.asset} is stale: run node tools/sandbox-posters.mjs`);
-    assert.equal(posterFor(e), posterFor(structuredClone(e)), 'the same entry gives the same bytes');
-    const words = tag => [...svg.matchAll(new RegExp(`<${tag}\\b[^>]*>([^<]*)</${tag}>`, 'g'))].map(m => decode(m[1]));
-    const [title, desc, texts] = [words('title'), words('desc'), words('text')];
-    assert.equal(title.length, 1, `${e.id} title`);
-    assert.equal(desc.length, 1, `${e.id} desc`);
-    assert.ok(texts.length > 0, `${e.id} has no <text>`);
-    const { create, describe, tallyRows, capital } = await import(`./template/sandbox/scenes/${e.scene}.model.js`);
-    const start = create(e.preset), said = describe(start), rows = tallyRows(start).map(r => r.text);
-    const known = new Set(digits([said.strong, said.rest, ...rows].join(' ')));
-    for (const text of [...title, ...desc, ...texts]) {
-      for (const n of digits(text)) assert.ok(known.has(n), `${e.id}: ${n} in "${text}" is not in the model's start state`);
-    }
-    for (const row of rows) assert.ok(desc[0].includes(row), `${e.id}: the description lacks "${row}"`);
-    // Each bar, left to right, says what its tally row says, and stands in proportion.
-    const tagged = (tag, size) => [...svg.matchAll(new RegExp(`<${tag} x="([\\d.]+)" y="([\\d.]+)" font-size="${size}"[^>]*>([^<]*)</${tag}>`, 'g'))]
-      .map(m => ({ x: Number(m[1]), y: Number(m[2]), words: decode(m[3]) }));
+const decode = text => text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+const digits = text => (text.match(/\d+/g) ?? []).map(Number);
+// Text elements of one font size, in document order, with where they sit.
+const textsAt = (svg, size) => [...svg.matchAll(new RegExp(`<text x="([\\d.]+)" y="([\\d.]+)" font-size="${size}"[^>]*>([^<]*)</text>`, 'g'))]
+  .map(m => ({ x: Number(m[1]), y: Number(m[2]), words: decode(m[3]) }));
+const rectsOf = svg => [...svg.matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)" fill="([^"]+)"([^>]*)\/>/g)]
+  .map(m => ({ x: Number(m[1]), y: Number(m[2]), w: Number(m[3]), h: Number(m[4]), fill: m[5], extra: m[6] }));
+
+// What each scene's figure must show, position by position, checked against the
+// model's start state. Each returns the texts it has placed, so that the general
+// rule (every other number appears in the model's sentences) covers the rest.
+const FIGURE_CHECKS = {
+  'shard-load'(e, svg, start, rows, desc, { capital }) {
     // The shard rows, then the hot key's own row, whose sentence the description carries.
     assert.equal(rows.length, start.shards + (start.hotShare ? 1 : 0), `${e.id}: tally rows`);
-    if (start.hotShare) assert.ok(desc[0].includes(`${rows.at(-1)}.`), `${e.id}: the description lacks the hot key's row`);
+    if (start.hotShare) assert.ok(desc.includes(`${rows.at(-1)}.`), `${e.id}: the description lacks the hot key's row`);
     const said_ = rows.slice(0, start.shards).map((row, i) => { const [shard, count, , share] = digits(row); return { shard, count, share, hot: start.hotCounts()[i] }; });
-    const [counts, shares, names] = [tagged('text', 26), tagged('text', 18).filter(t => /^\d+%$/.test(t.words)), tagged('text', 19)];
+    const [counts, shares, names] = [textsAt(svg, 26), textsAt(svg, 18).filter(t => /^\d+%$/.test(t.words)), textsAt(svg, 19)];
+    // Each bar, left to right, says what its tally row says, and stands in proportion.
     assert.deepEqual(counts.map(t => t.words), said_.map(r => String(r.count)), `${e.id}: bar counts`);
     assert.deepEqual(shares.map(t => t.words), said_.map(r => `${r.share}%`), `${e.id}: bar shares`);
     assert.deepEqual(names.map(t => t.words), said_.map(r => `${capital(start.unit)} ${r.shard}`), `${e.id}: bar names`);
     for (const list of [counts, shares, names]) assert.deepEqual(list.map(t => t.x), [...list.map(t => t.x)].sort((a, b) => a - b), `${e.id}: bars out of order`);
-    const bars = [...svg.matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)" fill="([^"]+)"/g)]
-      .map(m => ({ x: Number(m[1]), y: Number(m[2]), h: Number(m[4]), fill: m[5] }))
-      .filter(r => r.fill === BLUEPRINT.line || r.fill === ACCENT);
+    const bars = rectsOf(svg).filter(r => r.fill === BLUEPRINT.line || r.fill === ACCENT);
     const xs = [...new Set(bars.map(b => b.x))].sort((a, b) => a - b);
     assert.equal(xs.length, said_.length, `${e.id}: one bar per row`);
     const columns = xs.map(x => {
@@ -657,9 +652,78 @@ test('every generated figure matches its model', async () => {
       assert.ok(Math.abs(columns[i].all - r.count * scale) <= 0.2, `${e.id}: bar ${i + 1} is ${columns[i].all} tall for ${r.count}`);
       assert.ok(Math.abs(columns[i].hot - r.hot * scale) <= 0.2, `${e.id}: bar ${i + 1}'s hot part is ${columns[i].hot} tall for ${r.hot}`);
     });
+    return [...counts, ...shares, ...names];
+  },
+  'count-min'(e, svg, start, rows) {
+    const cells = start.cells(), probed = start.cellsOf(start.probed), estimate = start.estimate(start.probed);
+    // Every counter, row by row and left to right, in a cell of its own.
+    const values = textsAt(svg, 16);
+    assert.equal(values.length, start.depth * start.width, `${e.id}: one number per counter`);
+    const ys = [...new Set(values.map(t => t.y))].sort((a, b) => a - b);
+    assert.equal(ys.length, start.depth, `${e.id}: rows of counters`);
+    const grid = ys.map(y => values.filter(t => t.y === y));
+    grid.forEach((row, r) => {
+      assert.deepEqual(row.map(t => t.x), [...row.map(t => t.x)].sort((a, b) => a - b), `${e.id}: row ${r + 1} out of order`);
+      assert.deepEqual(row.map(t => Number(t.words)), cells[r], `${e.id}: row ${r + 1} counters`);
+    });
+    const xs = grid[0].map(t => t.x);
+    grid.forEach((row, r) => assert.deepEqual(row.map(t => t.x), xs, `${e.id}: row ${r + 1} columns`));
+    // The probed item's counters, and only they, are yellow: one in each row, in its hashed column.
+    const yellow = rectsOf(svg).filter(c => c.fill === ACCENT && c.h > 30);
+    assert.deepEqual(yellow.map(c => {
+      const r = ys.findIndex(y => y > c.y && y < c.y + c.h), col = xs.findIndex(x => x > c.x && x < c.x + c.w);
+      return [r, col];
+    }), probed.map((col, r) => [r, col]), `${e.id}: yellow cells`);
+    assert.ok(yellow.every(c => /stroke-width="3"/.test(c.extra)), `${e.id}: the probed cells are marked by a heavy border as well as yellow`);
+    // The lowest of them, the estimate, is labelled just above its cell.
+    const low = probed.findIndex((col, r) => cells[r][col] === estimate);
+    const labels = textsAt(svg, 15).filter(t => t.words === 'estimate');
+    assert.equal(labels.length, 1, `${e.id}: one estimate label`);
+    assert.equal(labels[0].x, xs[probed[low]], `${e.id}: the estimate label's column`);
+    assert.ok(labels[0].y < ys[low] && labels[0].y > (ys[low - 1] ?? 0), `${e.id}: the estimate label sits above row ${low + 1}`);
+    // Rows are named hash 1 to hash d, beside their counters.
+    const names = textsAt(svg, 18).filter(t => /^hash \d+$/.test(t.words));
+    assert.deepEqual(names.map(t => t.words), ys.map((_, r) => `hash ${r + 1}`), `${e.id}: row names`);
+    names.forEach((t, r) => assert.ok(Math.abs(t.y - ys[r]) <= 1, `${e.id}: hash ${r + 1} is beside its row`));
+    // The true top five with each one's true count and estimate, as the tally says them.
+    const top = textsAt(svg, 17);
+    assert.deepEqual(top.map(t => t.words), rows, `${e.id}: the top five`);
+    return [...values, ...labels, ...names, ...top];
+  },
+};
+
+// A figure that stands in for a sandbox where the page had no image: written by
+// tools/sandbox-posters.mjs from the model, so it cannot drift from the start state.
+test('every generated figure matches its model', async () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const entries = JSON.parse(fs.readFileSync(path.join(root, 'content/visuals/sandboxes.json'), 'utf8'));
+  const generated = entries.filter(e => e.asset === `content/visuals/sandbox-${e.id}.svg`);
+  assert.deepEqual(generated.map(e => e.id), ['shard-load-deep-notes', 'shard-load-kafka', 'count-min-top-k-answer', 'count-min-top-k-breakdown']);
+  assert.deepEqual(fs.readdirSync(path.join(root, 'content/visuals')).filter(f => f.startsWith('sandbox-')).sort(),
+    generated.map(e => `sandbox-${e.id}.svg`).sort(), 'every sandbox-*.svg belongs to an entry');
+  for (const e of generated) {
+    const svg = fs.readFileSync(path.join(root, e.asset), 'utf8');
+    assert.equal(svg, posterFor(e), `${e.asset} is stale: run node tools/sandbox-posters.mjs`);
+    assert.equal(posterFor(e), posterFor(structuredClone(e)), 'the same entry gives the same bytes');
+    const words = tag => [...svg.matchAll(new RegExp(`<${tag}\\b[^>]*>([^<]*)</${tag}>`, 'g'))].map(m => decode(m[1]));
+    const [title, desc, texts] = [words('title'), words('desc'), words('text')];
+    assert.equal(title.length, 1, `${e.id} title`);
+    assert.equal(desc.length, 1, `${e.id} desc`);
+    assert.ok(texts.length > 0, `${e.id} has no <text>`);
+    const model = await import(`./template/sandbox/scenes/${e.scene}.model.js`);
+    const start = model.create(e.preset), said = model.describe(start), rows = model.tallyRows(start).map(r => r.text);
+    for (const row of rows) assert.ok(desc[0].includes(row), `${e.id}: the description lacks "${row}"`);
+    assert.ok(FIGURE_CHECKS[e.scene], `${e.id}: no position check for scene ${e.scene}`);
+    const placed = FIGURE_CHECKS[e.scene](e, svg, start, rows, desc[0], model).map(t => t.words);
+    const known = new Set(digits([said.strong, said.rest, ...rows].join(' ')));
+    const rest = [...texts];
+    for (const words of placed) rest.splice(rest.indexOf(words), 1);
+    for (const text of [...title, ...desc, ...rest]) {
+      for (const n of digits(text)) assert.ok(known.has(n), `${e.id}: ${n} in "${text}" is not in the model's start state`);
+    }
   }
   assert.equal(posterFor({ ...generated[0], asset: 'LLD/SystemDesign/CoreConcepts/assets/yGa07BWkF-vk.1vvt68f120_0m.svg' }), null);
-  assert.deepEqual(Object.keys(POSTERS), ['shard-load']);
+  assert.deepEqual(Object.keys(POSTERS), ['shard-load', 'count-min']);
   assert.throws(() => posterFor({ id: 'x', scene: 'no-such-scene', asset: 'content/visuals/sandbox-x.svg', preset: {} }), /no-such-scene/);
 });
 

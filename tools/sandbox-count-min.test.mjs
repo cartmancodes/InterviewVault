@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { create, describe, tallyRows, headline, LIMITS, SEED } from './template/sandbox/scenes/count-min.model.js';
 import { hash32, stream, pick } from './template/sandbox/seeded.js';
 import { COLORS, ACCENT } from './template/sandbox/kit.js';
@@ -359,4 +360,21 @@ test('the start state reads as pinned', () => {
     rest: 'Item 1 was seen 32 times and the sketch estimates 59, 27 too many. The estimated top 5 holds 1 of the true top 5. 2 × 8 = 16 counters for 57 different items. Change the width or depth and watch the estimate.',
   });
   assert.equal(headline(SEED), 27);
+});
+
+test('each count-min entry\'s start state is typical', async () => {
+  const entries = JSON.parse(fs.readFileSync(new URL('../content/visuals/sandboxes.json', import.meta.url), 'utf8')).filter(e => e.scene === 'count-min');
+  assert.ok(entries.length > 0);
+  for (const { id, preset } of entries) {
+    const { seed, ...rest } = preset;
+    const { low, high } = await calibrate('count-min', rest);
+    const value = headline(seed ?? SEED, rest);
+    assert.ok(value >= low && value <= high, `${id}: ${value} is outside [${low}, ${high}]`);
+    // an entry carries its own seed only where the scene's is not typical, and then the one the rule picks
+    if (seed !== undefined) {
+      const shared = headline(SEED, rest);
+      assert.ok(shared < low || shared > high, `${id} carries a seed it does not need`);
+      assert.equal(seed, await chooseSeed('count-min', rest), id);
+    }
+  }
 });

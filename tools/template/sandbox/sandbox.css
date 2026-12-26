@@ -82,6 +82,12 @@ html[data-theme="dark"] .sandbox-controls button.is-primary { border-color: var(
 /* Shard load scene: a lane's name stays readable over the pads and grid behind it */
 .shard-lane { padding: 2px 4px; border-radius: 3px; background: rgb(28 76 134 / .85); }
 
+/* Count-min scene: row names and counter values stay readable over the bars behind them */
+.cm-row, .cm-value, .cm-estimate { padding: 2px 4px; border-radius: 3px; background: rgb(28 76 134 / .85); }
+.cm-value { font-weight: 500; }
+.cm-value.is-hidden { opacity: 0; }
+.cm-estimate { border: 1px solid #FFD808; }
+
 /* The full-size dialog shows the diagram only. */
 .figure-dialog :is(.sandbox-toggle, .sandbox-note) { display: none; }
 
