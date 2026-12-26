@@ -168,9 +168,9 @@ export const headline = seed => create({ seed }).busiest().share;
 
 // ---- reader-facing sentences -------------------------------------------------
 
-const counted = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-const plural = word => `${word}s`;
-const capital = word => word[0].toUpperCase() + word.slice(1);
+export const counted = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+export const plural = word => `${word}s`;
+export const capital = word => word[0].toUpperCase() + word.slice(1);
 const percent = fraction => Math.round(fraction * 100);
 const name = (s, i) => `${capital(s.unit)} ${i + 1}`;
 
@@ -182,8 +182,23 @@ const busyLine = s => {
 // The requests in the sample that are for the one hot key.
 const hotTotal = s => s.hotCounts().reduce((a, b) => a + b, 0);
 
-// What happens to the hot key, said only when there is one and the strategy sees it.
+// With no key, a key's requests go wherever the turn falls, so they lose their
+// order. Said only when the sample really puts one key on more than one shard.
+const orderNote = s => {
+  const where = new Map();
+  for (const p of s.placements()) {
+    const key = p.hot ? 'hot' : s.requests[p.id].key;
+    where.set(key, (where.get(key) ?? new Set()).add(p.shard));
+  }
+  const items = capital(plural(s.item));
+  if (s.hotShare) return where.get('hot')?.size > 1 ? `${items} for the hot key land on more than one ${s.unit}, so they no longer arrive in order.` : null;
+  return [...where.values()].some(set => set.size > 1) ? `${items} that share a key land on different ${plural(s.unit)}, so they no longer arrive in order.` : null;
+};
+
+// What happens to the hot key, said only when there is one and the strategy sees it,
+// and under no key, what happens to the order of one key's requests.
 const hotNote = s => {
+  if (s.strategy === 'none') return orderNote(s);
   if (!s.hotShare) return null;
   if (s.strategy === 'category') return `The hot category stays on one ${s.unit}.`;
   if (s.strategy !== 'hash') return null;
@@ -212,9 +227,10 @@ export function describe(s) {
   if (kind === 'shards') return sentence(`${counted(s.shards, s.unit)}.`, hotNote(s), busyLine(s));
   if (kind === 'hot') {
     if (!s.hotShare) {
-      return sentence(s.strategy === 'none' || s.strategy === 'time' ? explain(s) : `Every ${s.item} has an ordinary key.`, busyLine(s));
+      return sentence(s.strategy === 'none' || s.strategy === 'time' ? explain(s) : `Every ${s.item} has an ordinary key.`, hotNote(s), busyLine(s));
     }
-    return sentence(`${hotTotal(s)} of ${counted(s.total, s.item)} are for one key.`, hotNote(s) ?? explain(s), busyLine(s));
+    const how = s.strategy === 'none' ? [explain(s), hotNote(s)] : [hotNote(s) ?? explain(s)];
+    return sentence(`${hotTotal(s)} of ${counted(s.total, s.item)} are for one key.`, ...how, busyLine(s));
   }
   if (kind === 'split') {
     if (!s.hotShare) return sentence('Nothing to split yet.', `No ${s.item} is for one key.`, busyLine(s));

@@ -409,7 +409,9 @@ test('the loader stays within its budget', () => {
 import { fileURLToPath } from 'node:url';
 import { loadSandboxes } from './sandbox-registry.mjs';
 
-test('the shipped registry is valid and names six consistent hashing figures, in order', () => {
+const CORE_SHARDS = { labels: { hash: 'Hash of user_id', time: 'Range on created_at', category: 'Country' } };
+
+test('the shipped registry is valid and names its figures, in order', () => {
   const map = loadSandboxes(fileURLToPath(new URL('..', import.meta.url)));
   assert.deepEqual([...map.values()].map(e => [e.id, e.scene, e.preset]), [
     ['hash-ring-deep-notes', 'hash-ring', { servers: 3, virtualNodes: 3 }],
@@ -418,6 +420,25 @@ test('the shipped registry is valid and names six consistent hashing figures, in
     ['hash-ring-distributed-cache', 'hash-ring', { servers: 6, virtualNodes: 1, noun: 'node' }],
     ['hash-ring-in-a-hurry', 'hash-ring', { servers: 4, virtualNodes: 1 }],
     ['hash-ring-real-time-updates', 'hash-ring', { servers: 6, virtualNodes: 1, noun: 'server', keySeed: 'key-13-' }],
+    ['shard-load-core-concepts', 'shard-load', CORE_SHARDS],
+    ['shard-load-scaling-writes-key', 'shard-load', { strategy: 'category', hotShare: 0, strategies: ['category', 'hash'],
+      labels: { hash: 'Hash of userId', category: 'Country' }, item: 'write' }],
+    ['shard-load-scaling-writes-hot', 'shard-load', { hotShare: 50, strategies: ['hash'], labels: { hash: 'Hash of postId' }, item: 'write' }],
+    ['shard-load-deep-notes', 'shard-load', CORE_SHARDS],
+    ['shard-load-kafka', 'shard-load', { hotShare: 50, strategies: ['hash', 'none'], labels: { hash: 'Ad id as the key', none: 'No key' },
+      unit: 'partition', item: 'record' }],
+  ]);
+  const words = Object.fromEntries([...map.values()].map(e => [e.id, [e.title, e.description]]));
+  for (const id of ['shard-load-core-concepts', 'shard-load-scaling-writes-key', 'shard-load-scaling-writes-hot', 'shard-load-deep-notes']) {
+    assert.deepEqual(words[id], ['Change the shard key yourself', 'Pick a key, change the number of shards, make one key hot, and split it.'], id);
+  }
+  assert.deepEqual(words['shard-load-kafka'], ['Change the partition key yourself', 'Pick a key, change the number of partitions, make one key hot, and split it.']);
+  assert.deepEqual([...map.values()].filter(e => e.scene === 'shard-load').map(e => e.asset), [
+    'LLD/SystemDesign/CoreConcepts/assets/yGa07BWkF-vk.1vvt68f120_0m.svg',
+    'LLD/SystemDesign/Patterns/assets/9k8uhxCPdLNu.1g-ybku-ecjw5.svg',
+    'LLD/SystemDesign/Patterns/assets/x7p_1dnLgbCm.1kfgq_fxwq8u4.svg',
+    'content/visuals/sandbox-shard-load-deep-notes.svg',
+    'content/visuals/sandbox-shard-load-kafka.svg',
   ]);
 });
 
@@ -565,6 +586,41 @@ test('the dev harness takes its preset from a named entry, and says which id it 
   const run = spawnSync(process.execPath, [fileURLToPath(new URL('./sandbox-dev.mjs', import.meta.url)), 'hash-ring', 'no-such-entry'], { encoding: 'utf8' });
   assert.equal(run.status, 1);
   assert.match(run.stderr, /no sandbox entry "no-such-entry"/);
+});
+
+import { posterFor, POSTERS } from './sandbox-posters.mjs';
+
+// A figure that stands in for a sandbox where the page had no image: written by
+// tools/sandbox-posters.mjs from the model, so it cannot drift from the start state.
+test('every generated figure matches its model', async () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const entries = JSON.parse(fs.readFileSync(path.join(root, 'content/visuals/sandboxes.json'), 'utf8'));
+  const generated = entries.filter(e => e.asset === `content/visuals/sandbox-${e.id}.svg`);
+  assert.deepEqual(generated.map(e => e.id), ['shard-load-deep-notes', 'shard-load-kafka']);
+  assert.deepEqual(fs.readdirSync(path.join(root, 'content/visuals')).filter(f => f.startsWith('sandbox-')).sort(),
+    generated.map(e => `sandbox-${e.id}.svg`).sort(), 'every sandbox-*.svg belongs to an entry');
+  const decode = text => text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+  const digits = text => (text.match(/\d+/g) ?? []).map(Number);
+  for (const e of generated) {
+    const svg = fs.readFileSync(path.join(root, e.asset), 'utf8');
+    assert.equal(svg, posterFor(e), `${e.asset} is stale: run node tools/sandbox-posters.mjs`);
+    assert.equal(posterFor(e), posterFor(structuredClone(e)), 'the same entry gives the same bytes');
+    const words = tag => [...svg.matchAll(new RegExp(`<${tag}\\b[^>]*>([^<]*)</${tag}>`, 'g'))].map(m => decode(m[1]));
+    const [title, desc, texts] = [words('title'), words('desc'), words('text')];
+    assert.equal(title.length, 1, `${e.id} title`);
+    assert.equal(desc.length, 1, `${e.id} desc`);
+    assert.ok(texts.length > 0, `${e.id} has no <text>`);
+    const { create, describe, tallyRows } = await import(`./template/sandbox/scenes/${e.scene}.model.js`);
+    const start = create(e.preset), said = describe(start), rows = tallyRows(start).map(r => r.text);
+    const known = new Set(digits([said.strong, said.rest, ...rows].join(' ')));
+    for (const text of [...title, ...desc, ...texts]) {
+      for (const n of digits(text)) assert.ok(known.has(n), `${e.id}: ${n} in "${text}" is not in the model's start state`);
+    }
+    for (const row of rows) assert.ok(desc[0].includes(row), `${e.id}: the description lacks "${row}"`);
+  }
+  assert.equal(posterFor({ ...generated[0], asset: 'LLD/SystemDesign/CoreConcepts/assets/yGa07BWkF-vk.1vvt68f120_0m.svg' }), null);
+  assert.deepEqual(Object.keys(POSTERS), ['shard-load']);
+  assert.throws(() => posterFor({ id: 'x', scene: 'no-such-scene', asset: 'content/visuals/sandbox-x.svg', preset: {} }), /no-such-scene/);
 });
 
 import './sandbox-shard-load.test.mjs';

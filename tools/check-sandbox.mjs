@@ -5,7 +5,8 @@
 //   node check-sandbox.mjs --shots <dir>    also write <id>-light/-dark/-phone.png
 // What a drawn stage holds and what a reader does come from each scene's driver,
 // sandbox-drivers/<scene>.mjs: drawn(preset) -> { line, colours } and steps ->
-// [{ name, act(figure, page) }].
+// [{ name, act(figure, page) }]. Each step must change the status line, unless its
+// act returns false to say the figure has no such control.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,8 +67,13 @@ async function useFigure(page, index, label, problems) {
   let status = await statusOf(figure);
   if (!status) return fail('no status line to read');
 
+  // An act that returns false found nothing to do on this figure (a control the
+  // entry leaves out), so there is no change to look for.
   const step = async (name, act) => {
-    try { await act(); await waitSettled(page, index, SETTLE_MS); } catch (error) { return fail(`${name}: ${error.message}`); }
+    try {
+      if ((await act()) === false) return;
+      await waitSettled(page, index, SETTLE_MS);
+    } catch (error) { return fail(`${name}: ${error.message}`); }
     const next = await statusOf(figure);
     if (next === status) fail(`status did not change after ${name} (still "${status}")`);
     status = next;

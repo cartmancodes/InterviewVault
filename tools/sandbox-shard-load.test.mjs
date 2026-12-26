@@ -269,6 +269,52 @@ test('each strategy\'s sentences are true of it, with and without a hot key', ()
   assert.match(said('time', 25, s => s.setHotShare(25)), /hot key or not/);
 });
 
+test('with no key, the status says that one key\'s items no longer arrive in order, and only when they are spread', () => {
+  // Which shards each key's requests reached, from the request list as the brief pins it.
+  const spreadKeys = s => {
+    const next = stream(s.seed ?? SEED);
+    pick(next, CATEGORY_WEIGHTS);
+    const keys = Array.from({ length: LIMITS.maxRequests }, () => { const key = Math.floor(next() * LIMITS.keys); pick(next, CATEGORY_WEIGHTS); next(); return key; });
+    const where = new Map();
+    for (const p of s.placements()) {
+      const key = p.hot ? 'hot' : keys[p.id];
+      where.set(key, (where.get(key) ?? new Set()).add(p.shard));
+    }
+    return { hot: where.get('hot')?.size ?? 0, any: [...where.values()].some(set => set.size > 1) };
+  };
+  const hotLine = 'Records for the hot key land on more than one partition, so they no longer arrive in order.';
+  const keyLine = 'Records that share a key land on different partitions, so they no longer arrive in order.';
+  const acts = [s => s.reset(), s => s.setStrategy('none'), s => s.setShards(s.shards), s => s.setHotShare(s.hotShare), s => s.send()];
+  for (const shards of LIMITS.shardStops) for (const hotShare of LIMITS.hotStops) {
+    const s = make({ strategy: 'none', shards, hotShare, unit: 'partition', item: 'record' });
+    for (const act of acts) {
+      act(s);
+      const text = `${describe(s).strong} ${describe(s).rest}`, where = `${shards} ${hotShare} ${s.last?.kind}`;
+      const spread = spreadKeys(s);
+      if (hotShare) {
+        assert.ok(spread.hot > 1, `the hot key is on one partition at ${where}`);
+        assert.ok(text.includes(hotLine), `${where}: ${text}`);
+        assert.ok(!text.includes(keyLine), where);
+      } else {
+        assert.ok(spread.any, `no key is spread at ${where}`);
+        assert.ok(text.includes(keyLine), `${where}: ${text}`);
+      }
+      assert.equal(text.split('no longer arrive in order').length, 2, `said once at ${where}`);
+    }
+  }
+  // The words follow the preset, and no other strategy says it.
+  const plain = make({ strategy: 'none' });
+  plain.setStrategy('none');
+  assert.match(describe(plain).rest, /Requests for the hot key land on more than one shard, so they no longer arrive in order\./);
+  for (const strategy of ['hash', 'time', 'category']) for (const hotShare of LIMITS.hotStops) {
+    const s = make({ strategy, hotShare });
+    for (const act of [s => s.reset(), s => s.setStrategy(strategy), s => s.setHotShare(hotShare), s => s.send()]) {
+      act(s);
+      assert.doesNotMatch(`${describe(s).strong} ${describe(s).rest}`, /arrive in order/, `${strategy} ${hotShare}`);
+    }
+  }
+});
+
 test('the sentence follows the last action, even when the counts do not change', () => {
   const s = make({ strategy: 'time' });
   const seen = new Set();

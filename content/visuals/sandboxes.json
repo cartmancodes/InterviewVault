@@ -46,5 +46,45 @@
     "title": "Change the ring yourself",
     "description": "Add or remove a server, add keys, and change how many virtual nodes each server gets.",
     "preset": { "servers": 6, "virtualNodes": 1, "noun": "server", "keySeed": "key-13-" }
+  },
+  {
+    "id": "shard-load-core-concepts",
+    "scene": "shard-load",
+    "asset": "LLD/SystemDesign/CoreConcepts/assets/yGa07BWkF-vk.1vvt68f120_0m.svg",
+    "title": "Change the shard key yourself",
+    "description": "Pick a key, change the number of shards, make one key hot, and split it.",
+    "preset": { "labels": { "hash": "Hash of user_id", "time": "Range on created_at", "category": "Country" } }
+  },
+  {
+    "id": "shard-load-scaling-writes-key",
+    "scene": "shard-load",
+    "asset": "LLD/SystemDesign/Patterns/assets/9k8uhxCPdLNu.1g-ybku-ecjw5.svg",
+    "title": "Change the shard key yourself",
+    "description": "Pick a key, change the number of shards, make one key hot, and split it.",
+    "preset": { "strategy": "category", "hotShare": 0, "strategies": ["category", "hash"], "labels": { "hash": "Hash of userId", "category": "Country" }, "item": "write" }
+  },
+  {
+    "id": "shard-load-scaling-writes-hot",
+    "scene": "shard-load",
+    "asset": "LLD/SystemDesign/Patterns/assets/x7p_1dnLgbCm.1kfgq_fxwq8u4.svg",
+    "title": "Change the shard key yourself",
+    "description": "Pick a key, change the number of shards, make one key hot, and split it.",
+    "preset": { "hotShare": 50, "strategies": ["hash"], "labels": { "hash": "Hash of postId" }, "item": "write" }
+  },
+  {
+    "id": "shard-load-deep-notes",
+    "scene": "shard-load",
+    "asset": "content/visuals/sandbox-shard-load-deep-notes.svg",
+    "title": "Change the shard key yourself",
+    "description": "Pick a key, change the number of shards, make one key hot, and split it.",
+    "preset": { "labels": { "hash": "Hash of user_id", "time": "Range on created_at", "category": "Country" } }
+  },
+  {
+    "id": "shard-load-kafka",
+    "scene": "shard-load",
+    "asset": "content/visuals/sandbox-shard-load-kafka.svg",
+    "title": "Change the partition key yourself",
+    "description": "Pick a key, change the number of partitions, make one key hot, and split it.",
+    "preset": { "hotShare": 50, "strategies": ["hash", "none"], "labels": { "hash": "Ad id as the key", "none": "No key" }, "unit": "partition", "item": "record" }
   }
 ]

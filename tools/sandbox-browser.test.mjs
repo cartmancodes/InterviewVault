@@ -567,3 +567,191 @@ test('the square floor is drawn', () => controlsPage(async page => {
   const [grid, minor] = countColours(await stagePixels(page), [BLUEPRINT.grid, BLUEPRINT.gridMinor]);
   assert.ok(grid >= 50 && minor >= 1000, `${grid} pixels of ${BLUEPRINT.grid} and ${minor} of ${BLUEPRINT.gridMinor}`);
 }));
+
+// ---- the shard-load scene, mounted with the presets its registry entries ship ----
+
+import { figureFor } from './sandbox-dev.mjs';
+import { create as createLoad, describe as sayLoad, tallyRows as loadRows, LIMITS as LOAD } from './template/sandbox/scenes/shard-load.model.js';
+import { drawn as shardDrawn } from './sandbox-drivers/shard-load.mjs';
+import { ACCENT } from './template/sandbox/kit.js';
+
+const SHARD_ENTRIES = { core: 'shard-load-core-concepts', key: 'shard-load-scaling-writes-key', hot: 'shard-load-scaling-writes-hot', kafka: 'shard-load-kafka' };
+const loadPreset = name => figureFor('shard-load', SHARD_ENTRIES[name]).preset;
+async function loadPage(name, run, options) {
+  const server = await startHarness({ figures: [{ scene: 'shard-load', preset: loadPreset(name) }] });
+  const page = await openPage(browser, server.url, options);
+  try {
+    await showFigure(page); await waitState(page, 'ready');
+    await run(page, (await page.$$('figure[data-sandbox]'))[0], createLoad(loadPreset(name)));
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); await server.close(); }
+}
+const loadSaid = model => ({ ...sayLoad(model), tally: loadRows(model).map(r => r.text) });
+const laneLabels = page => page.$$eval('.sandbox-stage .shard-lane', els => els.map(el => el.textContent));
+const stopIndex = (stops, value) => stops.indexOf(value);
+
+for (const name of Object.keys(SHARD_ENTRIES)) {
+  test(`shard-load mounts, is drawn, and stops moving (${SHARD_ENTRIES[name]})`, () => loadPage(name, async (page, figure, model) => {
+    await waitSettled(page);
+    assert.deepEqual(await shown(page), loadSaid(model));
+    assert.equal(notDrawn(await stagePixels(page), shardDrawn(loadPreset(name))), null);
+    const word = model.unit[0].toUpperCase() + model.unit.slice(1);
+    assert.deepEqual(await laneLabels(page), Array.from({ length: model.shards }, (_, i) => `${word} ${i + 1}`));
+    const before = await page.evaluate(() => window.__frames);
+    await new Promise(r => setTimeout(r, 600));
+    assert.equal(await page.evaluate(() => window.__frames), before, 'frames were drawn with nothing to do');
+  }, { before: countFrames }));
+}
+
+test('sending requests to the limit disables the button', () => loadPage('core', async (page, figure, model) => {
+  const send = () => page.$eval('[data-action="send"]', b => b.disabled);
+  for (let total = LOAD.startRequests; total < LOAD.maxRequests; total += LOAD.batch) {
+    assert.equal(await send(), false, `at ${total}`);
+    await page.click('[data-action="send"]');
+    model.send();
+    assert.deepEqual(await shown(page), loadSaid(model));
+  }
+  assert.equal(model.total, LOAD.maxRequests);
+  assert.equal(await send(), true);
+  // The pressed button went dead, so the keyboard is kept nearby, on Reset.
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.action), 'reset');
+  await page.click('[data-action="reset"]');
+  model.reset();
+  assert.equal(await send(), false);
+  assert.deepEqual(await shown(page), loadSaid(model));
+}));
+
+test('split is disabled until a hashed key has a hot key', () => loadPage('key', async (page, figure, model) => {
+  const split = () => page.$eval('[data-control="split"]', i => i.disabled);
+  const check = async (disabled, where) => {
+    assert.equal(await split(), disabled, where);
+    assert.deepEqual(await shown(page), loadSaid(model), where);
+  };
+  assert.equal(await split(), true, 'category key at the start');
+  await choose(figure, 'strategy', 'hash'); model.setStrategy('hash');
+  await check(true, 'hashed key with no hot key');
+  await stopAt(figure, 'hot', stopIndex(LOAD.hotStops, 25)); model.setHotShare(25);
+  await check(false, 'hashed key with a hot key');
+  await stopAt(figure, 'split', stopIndex(LOAD.splitStops, 4)); model.setSplit(4);
+  await check(false, 'split into four');
+  await choose(figure, 'strategy', 'category'); model.setStrategy('category');
+  await check(true, 'back to the category key');
+  assert.equal(await page.$eval('[data-control="split"]', i => i.getAttribute('aria-valuetext')), '4 sub-keys', 'the split is kept');
+  assert.equal(model.split, 4);
+  await choose(figure, 'strategy', 'hash'); model.setStrategy('hash');
+  await check(false, 'hashed again, still split');
+  await stopAt(figure, 'hot', 0); model.setHotShare(0);
+  await check(true, 'no hot key again');
+}));
+
+test('a single strategy hides the choice', () => loadPage('hot', async page => {
+  assert.equal(await page.$('[data-control="strategy"]'), null);
+  assert.equal(await page.$('.sandbox-host fieldset'), null);
+  assert.deepEqual(await page.$$eval('.sandbox-controls > *', els => els.map(el => el.dataset.action ?? el.querySelector('[data-control]')?.dataset.control ?? el.className)),
+    ['send', 'reset', 'shards', 'hot', 'split', 'sandbox-tally', 'sandbox-status', 'sandbox-note']);
+}));
+
+test('fast repeated input ends on the model\'s state and settles within two seconds, at once under reduced motion', () => loadPage('core', async (page, figure, model) => {
+  await waitSettled(page);
+  await page.evaluate(() => {
+    const slide = (name, index) => {
+      const input = document.querySelector(`[data-control="${name}"]`);
+      input.value = String(index); input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const pick = value => document.querySelector(`[data-control="strategy"] input[value="${value}"]`).click();
+    for (let i = 0; i < 5; i++) slide('shards', i);
+    for (let i = 0; i < 4; i++) slide('hot', i);
+    for (let i = 0; i < 4; i++) slide('split', i);
+    document.querySelector('[data-action="send"]').click();
+    pick('time'); pick('category');
+    document.querySelector('[data-action="send"]').click();
+    pick('hash');
+    slide('shards', 2);
+  });
+  for (const n of LOAD.shardStops) model.setShards(n);
+  for (const n of LOAD.hotStops) model.setHotShare(n);
+  for (const n of LOAD.splitStops) model.setSplit(n);
+  model.send(); model.setStrategy('time'); model.setStrategy('category'); model.send(); model.setStrategy('hash');
+  model.setShards(4);
+  assert.deepEqual(await shown(page), loadSaid(model));
+  await waitSettled(page, 0, 2500);
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  await page.click('[data-action="send"]');
+  model.send();
+  await waitSettled(page, 0, 150);
+  assert.deepEqual(await shown(page), loadSaid(model));
+}));
+
+// Pixels of a coin colour in a band along each edge of the canvas: none means
+// every stack is inside the stage.
+const atEdges = ({ width, height, rgba }, colours, band = 3, tolerance = 24) => {
+  const wanted = colours.map(hex => hex.slice(1).match(/../g).map(c => parseInt(c, 16)));
+  let found = 0;
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    if (y >= band && y < height - band && x >= band && x < width - band) continue;
+    const o = (y * width + x) * 4;
+    if (wanted.some(([r, g, b]) => Math.abs(rgba[o] - r) <= tolerance && Math.abs(rgba[o + 1] - g) <= tolerance && Math.abs(rgba[o + 2] - b) <= tolerance)) found++;
+  }
+  return found;
+};
+
+test('shard-load fits a 360 px phone', () => loadPage('core', async (page, figure) => {
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  const ratio = await page.$eval('.sandbox-stage', el => { const r = el.getBoundingClientRect(); return r.width / r.height; });
+  assert.ok(Math.abs(ratio - 4 / 3) < 0.02);
+  // The most lanes there can be, and every request on one of them.
+  await stopAt(figure, 'shards', 'max');
+  await choose(figure, 'strategy', 'time');
+  for (let i = 0; i < 4; i++) await page.click('[data-action="send"]');
+  assert.equal(await page.$eval('[data-action="send"]', b => b.disabled), true);
+  await waitSettled(page, 0, 4000);
+  const labels = await page.$eval('.sandbox-stage', stage => {
+    const edge = stage.getBoundingClientRect();
+    return { edge: { left: edge.left, right: edge.right, top: edge.top, bottom: edge.bottom },
+      boxes: [...stage.querySelectorAll('.shard-lane')].map(el => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, text: el.textContent }; }) };
+  });
+  assert.equal(labels.boxes.length, 8);
+  for (const box of labels.boxes) {
+    assert.ok(box.left >= labels.edge.left && box.right <= labels.edge.right && box.top >= labels.edge.top && box.bottom <= labels.edge.bottom, `${box.text} leaves the stage`);
+  }
+  labels.boxes.forEach((a, i) => labels.boxes.slice(i + 1).forEach(b => {
+    assert.ok(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, `"${a.text}" overlaps "${b.text}"`);
+  }));
+  assert.equal(atEdges(await stagePixels(page), [BLUEPRINT.line, ACCENT]), 0, 'a stack reaches the edge of the stage');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+}, { width: 360, height: 740 }));
+
+test('shard-load controls have names and the status is announced', () => loadPage('kafka', async (page, figure, model) => {
+  assert.equal(await page.$eval('.sandbox-status', el => `${el.getAttribute('aria-live')}|${el.getAttribute('aria-atomic')}`), 'polite|true');
+  const words = await page.evaluate(() => {
+    const host = document.querySelector('.sandbox-host');
+    const stops = name => { const i = host.querySelector(`[data-control="${name}"]`); return `${i.labels[0].textContent}|${i.getAttribute('aria-valuetext')}|${i.parentElement.querySelector('output').textContent}`; };
+    const choice = host.querySelector('[data-control="strategy"]');
+    return {
+      buttons: [...host.querySelectorAll('button[data-action]')].map(b => `${b.dataset.action}:${b.textContent}`),
+      primary: host.querySelector('[data-action="send"]').classList.contains('is-primary'),
+      legend: choice.querySelector('legend').textContent,
+      radios: [...choice.querySelectorAll('input')].map(i => `${i.value}:${i.checked}:${i.labels[0].textContent}`),
+      shards: stops('shards'), hot: stops('hot'), split: stops('split'),
+      stage: host.querySelector('.sandbox-stage').getAttribute('aria-label'),
+      note: host.querySelector('.sandbox-note').textContent,
+      text: host.textContent,
+    };
+  });
+  assert.deepEqual(words.buttons, ['send:Send 100 more records', 'reset:Reset']);
+  assert.ok(words.primary);
+  assert.equal(words.legend, 'Partition key');
+  assert.deepEqual(words.radios, ['hash:true:Ad id as the key', 'none:false:No key']);
+  assert.equal(words.shards, 'Partitions|4 partitions|4');
+  assert.equal(words.hot, 'Share of traffic on one key|50% of traffic on one key|50%');
+  assert.equal(words.split, 'Split that key into|1 sub-key|1');
+  assert.match(words.stage, /^4 partitions side by side, each a stack with one coin per record\. /);
+  assert.equal(words.note, 'A made-up sample of records. Sub-keys are placed by a real hash, so two can land on the same partition.');
+  assert.doesNotMatch(words.text, /shard|request/i);
+  await choose(figure, 'strategy', 'none'); model.setStrategy('none');
+  assert.deepEqual(await shown(page), loadSaid(model));
+  assert.match((await shown(page)).rest, /no longer arrive in order/);
+  await stopAt(figure, 'shards', 0); model.setShards(2);
+  assert.match(await page.$eval('.sandbox-stage', el => el.getAttribute('aria-label')), /^2 partitions side by side/);
+  assert.deepEqual(await shown(page), loadSaid(model));
+}));
