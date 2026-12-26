@@ -36,18 +36,35 @@ export const showFigure = (page, index = 0) => page.$$eval('figure[data-sandbox]
 const figureState = (page, index) => page.$$eval('figure[data-sandbox]', (figures, i) => figures[i]?.dataset.sandboxState, index);
 
 // On timeout, say what the figure is doing instead, so a failed test names the state.
+// Reading it needs the page's main thread, which may still be busy with the work
+// that made the wait time out, so the message says how late the reading came.
 async function waitFor(page, check, args, timeout, describe) {
+  let found;
   try {
-    await page.waitForFunction(check, { timeout }, ...args);
+    found = await page.waitForFunction(check, { timeout }, ...args);
   } catch (error) {
     if (error?.name !== 'TimeoutError') throw error;
-    throw new Error(`${describe} within ${timeout} ms (figure state: ${await figureState(page, args[0])})`);
+    const late = Date.now();
+    const state = await figureState(page, args[0]);
+    throw new Error(`${describe} within ${timeout} ms (figure state: ${state}, read ${Date.now() - late} ms after the timeout)`);
   }
+  try { return await found.jsonValue(); } finally { await found.dispose(); }
 }
 
-export const waitState = (page, state, index = 0, timeout = 15000) => waitFor(page,
-  (i, s) => document.querySelectorAll('figure[data-sandbox]')[i]?.dataset.sandboxState === s,
-  [index, state], timeout, `figure ${index} did not reach "${state}"`);
+// A figure in one of these states never leaves it, so waiting on it is over.
+const FINAL = ['failed', 'static'];
+
+// Software WebGL does the GPU's work on the CPU, and the page's first WebGL
+// context alone can block it for over ten seconds on a busy machine, so the
+// budget is wide. A figure that fails ends the wait at once, so the budget
+// costs time only when a figure hangs.
+export async function waitState(page, state, index = 0, timeout = 60000) {
+  const reached = await waitFor(page, (i, s, final) => {
+    const now = document.querySelectorAll('figure[data-sandbox]')[i]?.dataset.sandboxState;
+    return (now === s || final.includes(now)) && now;
+  }, [index, state, FINAL], timeout, `figure ${index} did not reach "${state}"`);
+  if (reached !== state) throw new Error(`figure ${index} is "${reached}", so it will not reach "${state}"`);
+}
 
 export const waitSettled = (page, index = 0, timeout = 4000) => waitFor(page,
   i => document.querySelectorAll('figure[data-sandbox]')[i]?.querySelector('.sandbox-stage')?.dataset.settled === 'true',

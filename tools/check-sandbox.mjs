@@ -15,7 +15,9 @@ import { launchBrowser, openPage, showFigure, waitState, waitSettled, serveDir, 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SITE = path.join(REPO, 'site');
 const FIGURES = 'figure[data-sandbox]';
-const SETTLE_MS = 8000;
+// A change animates over a fixed number of frames, and under software WebGL on a
+// busy machine each frame can take a second, so settling took up to 6 s when measured.
+const SETTLE_MS = 20000;
 
 function pagesWithSandboxes(dir, found = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
