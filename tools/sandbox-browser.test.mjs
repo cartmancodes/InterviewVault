@@ -736,7 +736,7 @@ test('shard-load controls have names and the status is announced', () => loadPag
   assert.equal(words.hot, 'Share of traffic on one key|50% of traffic on one key|50%');
   assert.equal(words.split, 'Split that key into|1 sub-key|1');
   assert.match(words.stage, /^4 partitions side by side, each a stack with one coin per record\. /);
-  assert.equal(words.note, 'A made-up sample of records. Sub-keys are placed by a real hash, so two can land on the same partition.');
+  assert.equal(words.note, 'A made-up sample of records. Sub-keys are placed by a real hash, so two can land on the same partition. Yellow coins are records for the hot key.');
   assert.doesNotMatch(words.text, /shard|request/i);
   await choose(figure, 'strategy', 'none'); model.setStrategy('none');
   assert.deepEqual(await shown(page), loadSaid(model));
@@ -744,4 +744,9 @@ test('shard-load controls have names and the status is announced', () => loadPag
   await stopAt(figure, 'shards', 0); model.setShards(2);
   assert.match(await page.$eval('.sandbox-stage', el => el.getAttribute('aria-label')), /^2 partitions side by side/);
   assert.deepEqual(await shown(page), loadSaid(model));
+  const hotOutput = () => page.$eval('[data-control="hot"]', i => i.parentElement.querySelector('output').textContent);
+  await stopAt(figure, 'hot', 0);
+  assert.equal(await hotOutput(), `${LOAD.hotStops[0]}%`);
+  await page.click('[data-action="reset"]');
+  assert.equal(await hotOutput(), '50%');
 }));

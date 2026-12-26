@@ -429,7 +429,9 @@ test('the shipped registry is valid and names its figures, in order', () => {
       unit: 'partition', item: 'record' }],
   ]);
   const words = Object.fromEntries([...map.values()].map(e => [e.id, [e.title, e.description]]));
-  for (const id of ['shard-load-core-concepts', 'shard-load-scaling-writes-key', 'shard-load-scaling-writes-hot', 'shard-load-deep-notes']) {
+  // That figure has one key, so it offers no choice of key.
+  assert.deepEqual(words['shard-load-scaling-writes-hot'], ['Make one key hot, then split it', 'Change the number of shards, make one key hot, and split it.']);
+  for (const id of ['shard-load-core-concepts', 'shard-load-scaling-writes-key', 'shard-load-deep-notes']) {
     assert.deepEqual(words[id], ['Change the shard key yourself', 'Pick a key, change the number of shards, make one key hot, and split it.'], id);
   }
   assert.deepEqual(words['shard-load-kafka'], ['Change the partition key yourself', 'Pick a key, change the number of partitions, make one key hot, and split it.']);
@@ -566,6 +568,18 @@ test('every driver names what a drawn stage holds and at least three steps', asy
 
 import { press, setStop, choose, setSwitch } from './sandbox-browser.mjs';
 
+test('the shard-load driver skips the key choice only when the preset offers one key', async () => {
+  const { steps } = await import('./sandbox-drivers/shard-load.mjs');
+  const { act } = steps.find(step => /key/.test(step.name) && /choos/.test(step.name));
+  const touched = [];
+  const figure = { $: async selector => (touched.push(selector), null), $$eval: async selector => (touched.push(selector), []) };
+  assert.equal(await act(figure, null, { strategies: ['hash'] }), false);
+  assert.deepEqual(touched, [], 'a one-key figure was searched for a choice');
+  // Two keys on offer and no choice to make is a broken control, not a skip.
+  await assert.rejects(act(figure, null, { strategies: ['hash', 'none'] }), /strategy/);
+  await assert.rejects(act(figure, null, {}), /strategy/);
+});
+
 test('the driver helpers throw "no <selector>" when the control is missing', async () => {
   const missing = { $: async () => null };
   await assert.rejects(press(missing, '[data-remove]'), { message: 'no [data-remove]' });
@@ -610,13 +624,36 @@ test('every generated figure matches its model', async () => {
     assert.equal(title.length, 1, `${e.id} title`);
     assert.equal(desc.length, 1, `${e.id} desc`);
     assert.ok(texts.length > 0, `${e.id} has no <text>`);
-    const { create, describe, tallyRows } = await import(`./template/sandbox/scenes/${e.scene}.model.js`);
+    const { create, describe, tallyRows, capital } = await import(`./template/sandbox/scenes/${e.scene}.model.js`);
     const start = create(e.preset), said = describe(start), rows = tallyRows(start).map(r => r.text);
     const known = new Set(digits([said.strong, said.rest, ...rows].join(' ')));
     for (const text of [...title, ...desc, ...texts]) {
       for (const n of digits(text)) assert.ok(known.has(n), `${e.id}: ${n} in "${text}" is not in the model's start state`);
     }
     for (const row of rows) assert.ok(desc[0].includes(row), `${e.id}: the description lacks "${row}"`);
+    // Each bar, left to right, says what its tally row says, and stands in proportion.
+    const tagged = (tag, size) => [...svg.matchAll(new RegExp(`<${tag} x="([\\d.]+)" y="([\\d.]+)" font-size="${size}"[^>]*>([^<]*)</${tag}>`, 'g'))]
+      .map(m => ({ x: Number(m[1]), y: Number(m[2]), words: decode(m[3]) }));
+    const said_ = rows.map(row => { const [shard, count, , share, hot = 0] = digits(row); return { shard, count, share, hot }; });
+    const [counts, shares, names] = [tagged('text', 26), tagged('text', 18).filter(t => /^\d+%$/.test(t.words)), tagged('text', 19)];
+    assert.deepEqual(counts.map(t => t.words), said_.map(r => String(r.count)), `${e.id}: bar counts`);
+    assert.deepEqual(shares.map(t => t.words), said_.map(r => `${r.share}%`), `${e.id}: bar shares`);
+    assert.deepEqual(names.map(t => t.words), said_.map(r => `${capital(start.unit)} ${r.shard}`), `${e.id}: bar names`);
+    for (const list of [counts, shares, names]) assert.deepEqual(list.map(t => t.x), [...list.map(t => t.x)].sort((a, b) => a - b), `${e.id}: bars out of order`);
+    const bars = [...svg.matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)" fill="([^"]+)"/g)]
+      .map(m => ({ x: Number(m[1]), y: Number(m[2]), h: Number(m[4]), fill: m[5] }))
+      .filter(r => r.fill === BLUEPRINT.line || r.fill === ACCENT);
+    const xs = [...new Set(bars.map(b => b.x))].sort((a, b) => a - b);
+    assert.equal(xs.length, said_.length, `${e.id}: one bar per row`);
+    const columns = xs.map(x => {
+      const own = bars.filter(b => b.x === x), height = list => list.reduce((sum, b) => sum + b.h, 0);
+      return { all: height(own), hot: height(own.filter(b => b.fill === ACCENT)) };
+    });
+    const scale = columns[said_.findIndex(r => r.count === Math.max(...said_.map(c => c.count)))].all / Math.max(...said_.map(r => r.count));
+    said_.forEach((r, i) => {
+      assert.ok(Math.abs(columns[i].all - r.count * scale) <= 0.2, `${e.id}: bar ${i + 1} is ${columns[i].all} tall for ${r.count}`);
+      assert.ok(Math.abs(columns[i].hot - r.hot * scale) <= 0.2, `${e.id}: bar ${i + 1}'s hot part is ${columns[i].hot} tall for ${r.hot}`);
+    });
   }
   assert.equal(posterFor({ ...generated[0], asset: 'LLD/SystemDesign/CoreConcepts/assets/yGa07BWkF-vk.1vvt68f120_0m.svg' }), null);
   assert.deepEqual(Object.keys(POSTERS), ['shard-load']);

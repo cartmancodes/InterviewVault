@@ -247,10 +247,11 @@ export function describe(s) {
 }
 
 export function tallyRows(s) {
-  const counts = s.counts(), most = Math.max(1, ...counts);
+  const counts = s.counts(), hot = s.hotCounts(), most = Math.max(1, ...counts);
+  // The words say where the hot key is, so the yellow coins are never the only sign.
   return counts.map((count, i) => ({
     id: `${s.unit}-${i + 1}`, color: COLORS[0],
-    text: `${name(s, i)} holds ${count} of ${counted(s.total, s.item)}, ${percent(count / s.total)}%`,
+    text: `${name(s, i)} holds ${count} of ${counted(s.total, s.item)}, ${percent(count / s.total)}%${hot[i] ? `, ${hot[i]} for the hot key` : ''}`,
     fraction: count / most,
   }));
 }

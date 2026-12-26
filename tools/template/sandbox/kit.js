@@ -258,7 +258,8 @@ export function createKit(THREE) {
         button.dataset.action = action;
         return button;
       },
-      stops({ name, label, stops, value, valueText }) {
+      // valueText is what a screen reader hears for a stop; format, what the output shows.
+      stops({ name, label, stops, value, valueText, format = String }) {
         const id = uid('sandbox-control');
         const wrap = add(h('div', 'sandbox-stops'));
         const caption = h('label', '', label);
@@ -275,7 +276,7 @@ export function createKit(THREE) {
           index = i;
           input.value = String(i);
           input.setAttribute('aria-valuetext', valueText(stops[i]));
-          output.value = String(stops[i]);
+          output.value = format(stops[i]);
         };
         show(Math.max(0, stops.indexOf(value)));
         input.addEventListener('input', () => {

@@ -135,13 +135,12 @@ export function mount(host, { kit, THREE, preset }) {
   const shards = controls.stops({ name: 'shards', label: capital(plural(load.unit)), stops: LIMITS.shardStops,
     value: load.shards, valueText: n => counted(n, load.unit) });
   const hot = controls.stops({ name: 'hot', label: 'Share of traffic on one key', stops: LIMITS.hotStops,
-    value: load.hotShare, valueText: n => `${n}% of traffic on one key` });
+    value: load.hotShare, valueText: n => `${n}% of traffic on one key`, format: n => `${n}%` });
   const split = controls.stops({ name: 'split', label: 'Split that key into', stops: LIMITS.splitStops,
     value: load.split, valueText: n => counted(n, 'sub-key') });
-  const hotShown = hot.input.parentElement.querySelector('output');
   const tally = controls.tally();
   const status = controls.status();
-  controls.note(`A made-up sample of ${plural(load.item)}. Sub-keys are placed by a real hash, so two can land on the same ${load.unit}.`);
+  controls.note(`A made-up sample of ${plural(load.item)}. Sub-keys are placed by a real hash, so two can land on the same ${load.unit}. Yellow coins are ${plural(load.item)} for the hot key.`);
 
   function change(act) {
     act();
@@ -151,7 +150,7 @@ export function mount(host, { kit, THREE, preset }) {
     if (full && document.activeElement === send) reset.focus();   // the pressed button goes dead, so keep the keyboard nearby
     send.disabled = full;
     split.disable(!(load.strategy === 'hash' && load.hotShare > 0));
-    hotShown.value = `${load.hotShare}%`;
+    split.set(load.split);   // the slider follows the model, whatever changed it
     stage.el.setAttribute('aria-label', named(load));
     stage.invalidate();
   }

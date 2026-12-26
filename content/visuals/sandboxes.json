@@ -67,8 +67,8 @@
     "id": "shard-load-scaling-writes-hot",
     "scene": "shard-load",
     "asset": "LLD/SystemDesign/Patterns/assets/x7p_1dnLgbCm.1kfgq_fxwq8u4.svg",
-    "title": "Change the shard key yourself",
-    "description": "Pick a key, change the number of shards, make one key hot, and split it.",
+    "title": "Make one key hot, then split it",
+    "description": "Change the number of shards, make one key hot, and split it.",
     "preset": { "hotShare": 50, "strategies": ["hash"], "labels": { "hash": "Hash of postId" }, "item": "write" }
   },
   {
