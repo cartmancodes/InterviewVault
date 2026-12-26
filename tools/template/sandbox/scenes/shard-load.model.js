@@ -258,11 +258,11 @@ function hotPlaces(s, hot) {
 // One row per shard, then, when there are any, one for the hot key in the accent: the
 // words say where the yellow coins are, so the colour is never the only sign.
 export function tallyRows(s) {
-  const counts = s.counts(), most = Math.max(1, ...counts);
+  const counts = s.counts();
   const rows = counts.map((count, i) => ({
     id: `${s.unit}-${i + 1}`, color: COLORS[0],
     text: `${name(s, i)} holds ${count} of ${counted(s.total, s.item)}, ${percent(count / s.total)}%`,
-    fraction: count / most,
+    fraction: count / s.total,   // every bar, the hot key's too, is a share of the total
   }));
   const hot = s.hotCounts(), hotCount = hot.reduce((a, b) => a + b, 0);
   if (hotCount) rows.push({ id: 'hot', color: ACCENT,

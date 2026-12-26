@@ -335,7 +335,7 @@ test('every number in describe and tallyRows equals the model\'s own', () => {
       rows.forEach((row, i) => {
         assert.deepEqual(numbers(row.text), [i + 1, s.counts()[i], s.total, percent(s.counts()[i] / s.total)], row.text);
         assert.equal(row.color, COLORS[0]);
-        assert.equal(row.fraction, s.counts()[i] / Math.max(...s.counts()));
+        assert.equal(row.fraction, s.counts()[i] / s.total, 'a bar is its share of the total, like the percentage beside it');
         assert.ok(row.id);
       });
       assert.equal(new Set(all.map(r => r.id)).size, all.length);
@@ -434,7 +434,10 @@ test('the hot key has its own tally row, saying how many requests it has and whi
       const s = make({ strategy, shards, hotShare, split });
       for (let round = 0; round < 2; round++) {
         const hot = s.hotCounts(), total = hot.reduce((a, b) => a + b, 0), rows = tallyRows(s);
-        rows.slice(0, shards).forEach(row => assert.doesNotMatch(row.text, /hot/, row.text));
+        rows.slice(0, shards).forEach((row, i) => {
+          assert.doesNotMatch(row.text, /hot/, row.text);
+          assert.equal(row.fraction, s.counts()[i] / s.total, `${row.text}: every bar is on one scale, a share of the total`);
+        });
         if (hotShare === 0) assert.equal(total, 0);
         if (total === 0) assert.equal(rows.length, shards, 'a hot-key row with no hot requests');
         else {
