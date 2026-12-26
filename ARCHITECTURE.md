@@ -733,7 +733,10 @@ registry:
 - *A generated figure.* The page has no such image, or its prose reads specific values
   off the image it has. The entry's `asset` is `content/visuals/sandbox-<id>.svg`,
   written from the model (see Generated static figures below), and the page gains one
-  image line pointing at it. Nothing else on the page changes.
+  image line pointing at it. Nothing else on the page changes. The line's path is relative
+  to the document and climbs to `content/visuals/`, for example
+  `../../../content/visuals/sandbox-<id>.svg` from `LLD/SystemDesign/DeepDives/`: the one
+  exception to images living beside the doc in `assets/`.
 
 **Scenes.** Each scene is `<name>.js` with its model `<name>.model.js`, under
 `tools/template/sandbox/scenes/`:
@@ -786,7 +789,8 @@ model each frame and moves toward it.
 
 **The kit.** `createKit(THREE)` in `kit.js`. The module also exports the colours scenes
 share: `BLUEPRINT` (`stage`, `line`, `grid`, `gridMinor`), `COLORS` (the ring's six
-database colours) and `ACCENT` (`#FFD808`). The ring draws its databases in `COLORS`.
+database colours) and `ACCENT` (`#FFD808`), and `MAX_DT` (0.1), the longest step in
+seconds a frame callback is given, which the browser helpers import to measure with. The ring draws its databases in `COLORS`.
 The other scenes draw ordinary things in `BLUEPRINT.line` and use `ACCENT` only for the
 thing the reader is to watch, never as one series among several.
 
@@ -799,7 +803,7 @@ thing the reader is to watch, never as one series among several.
   `home` the short way round. A hint under the stage says so. It returns `{ el,
   scene, reducedMotion, label(text, className, getPosition), onFrame(fn), invalidate(),
   dispose() }`. `onFrame(fn)` calls `fn(dt)` each drawn frame, with `dt` in seconds
-  capped at 0.1, and a `true` return asks for another frame. The render loop draws
+  capped at `MAX_DT`, and a `true` return asks for another frame. The render loop draws
   only while something moves or is dragged, and stops when the figure is off-screen or
   the tab is hidden. It writes `data-settled` on the stage element on every frame:
   `'true'` when nothing is pending and no frame is scheduled. The gates read it.
@@ -832,7 +836,10 @@ thing the reader is to watch, never as one series among several.
 three.js: `hash32(text)` (a 32-bit hash that sends names differing by one character far
 apart), `stream(seed)` (a repeatable sequence of numbers in [0, 1) seeded from text) and
 `pick(next, weights)` (an index chosen in proportion to the weights). The same text
-always gives the same numbers, so a scene starts the same way on every visit.
+always gives the same numbers, so a scene starts the same way on every visit. It also
+holds `percentages(fractions)`, whole percentages that always sum to 100 (each rounded
+down, the points left over going to the largest remainders, ties to the first): every
+share the ring and shard-load show goes through it, and the ring's model re-exports it.
 
 **The model contract.** Every `<name>.model.js` has no DOM and no three.js, and exports:
 
@@ -868,8 +875,9 @@ never changed to make a result look better.
 **Generated static figures.** A page that has no image showing what the sandbox shows
 gets one generated from the model. `tools/sandbox-posters.mjs` writes
 `content/visuals/sandbox-<entry id>.svg` for every entry whose `asset` is exactly that
-path: the entry's start state drawn flat in the stage's colours, with a `<title>` and a
-`<desc>` that carry the tally rows. `POSTERS` maps a scene to its drawing function
+path: the entry's start state drawn flat in the stage's colours, with a one-line
+`<title>` that names what it shows and a `<desc>` that carries the tally rows and the start
+sentences, less the closing prompt to use the controls. `POSTERS` maps a scene to its drawing function
 (`shard-load` and `count-min` have one) and `posterFor(entry)` returns the SVG, or
 `null` for an entry that swaps an existing image, or throws for a scene with no
 function. The writer reads `sandboxes.json` directly, because the files it writes are
@@ -933,18 +941,23 @@ drives the built site, so it runs after `build-site.mjs`.
   `no <selector>` when the control is missing, so a failure names what a scene lost.
 - `waitState` waits for a figure's loader state (and fails at once on `failed` or
   `static`). `waitSettled` waits for the stage's `data-settled` to be `'true'`.
-- `settlesWithin(page, act, seconds)` runs a reader's action and asserts that the stage
-  drew at least one frame and settled within that much animation time. `jumps(page,
-  act)` asserts that it drew its end state in at most two frames, which is what reduced
-  motion must do; reduced motion must be emulated first. Both take one reader action
-  per call, and both are built on `settling`, which returns `{ frames, seconds }`. They
+- `settlesWithin(page, act, seconds, { index, timeout })` runs a reader's action and
+  asserts that the stage drew at least one frame and settled within that much animation
+  time. `jumps(page, act, { index, timeout })` asserts that it drew its end state in at
+  most two frames, which is what reduced motion must do; reduced motion must be emulated
+  first. Both take one reader action per call, both throw when nothing is drawn, `index`
+  picks the figure on the page (the first is 0), and both are built on `settling`, which
+  returns `{ frames, seconds }`. They
   measure on the animation's own clock: the sum of the `dt` the kit passed to the
   frame callbacks, not wall time, because under software WebGL on a busy machine a
   frame can take a second. The first frame's `dt` is counted from just before the
   action, so `seconds` can exceed the kit's own sum by at most one capped frame. A
   frame is recognised by the stage's `data-settled` being written, so a stage that
-  animates without going through the kit's loop is not measured.
+  animates without going through the kit's loop is not measured, and a stall between
+  frames counts as one capped frame. The cap is the kit's own `MAX_DT`, imported.
 - `stagePixels`, `countColours`, `blend` and `notDrawn` read what the canvas drew.
+  `notDrawn` names the line colour and the driver's colours it looked for, whatever the
+  scene.
 - `launchBrowser`, `openPage`, `showFigure` and `serveDir` start Chrome with software
   WebGL, open a page that records its errors, scroll a figure into view, and serve a
   folder.
@@ -979,29 +992,39 @@ steps 6 to 9, and the lists in `sandbox.test.mjs` described under steps 6 and 7.
    test it in a `sandbox-<name>.test.mjs` imported by `sandbox.test.mjs`: the rules,
    the limits, the unknown-field `RangeError`, every sentence and tally row, and
    a "start state is typical" test for each entry.
-2. **Calibrate.** Run `node tools/calibrate-sandbox.mjs <name> [entry-id]`, put the seed
-   it names in `SEED`, and where an entry's preset is not typical under it, put the
-   seed the rule picks in that entry's preset.
+2. **Calibrate.** Run `node tools/calibrate-sandbox.mjs <name>` and put the seed it names
+   in `SEED`. The `[entry-id]` form reads the entry from the registry, so it works only
+   once step 6 has added the entry: add the entry first, or come back to this step after
+   it. Where an entry's preset is not typical under `SEED`, put the seed the rule picks
+   in that entry's preset.
 3. **Scene.** Write `scenes/<name>.js` exporting `mount`, using the kit for the stage
    and controls and `THREE.Name` for three.js. Add each new name to
    `tools/sandbox-three-entry.mjs` and remove any no longer used: the tests check both
-   directions. Try it with `npm run sandbox:dev -- <name> [entry-id]`.
-4. **Driver.** Write `tools/sandbox-drivers/<name>.mjs` with `drawn` and at least two
-   `steps`, as under Gates. The unit gate requires `line` and every colour to be
-   six-digit hex strings, at least three steps defined (the built-site check needs
-   two of them to run), and at least one registry entry for the scene, whose preset it
-   passes to `drawn`. Add the scene's browser tests to `sandbox-browser.test.mjs`.
+   directions. Try it with `npm run sandbox:dev -- <name>`, which uses the default
+   preset; `npm run sandbox:dev -- <name> <entry-id>` needs the entry from step 6.
+4. **Driver.** Write `tools/sandbox-drivers/<name>.mjs` with `drawn` and at least three
+   `steps`, as under Gates: the unit gate requires three defined, and the built-site
+   check fails a figure on which fewer than two of them run (a step may skip itself,
+   with `false`, for a preset that leaves its control out). The unit gate also requires
+   `line` and every colour to be six-digit hex strings, and at least one registry entry
+   for the scene; it passes every one of the scene's entries' presets to `drawn`, so
+   `drawn` must hold for each. Add the scene's browser tests to `sandbox-browser.test.mjs`.
 5. **Static figure, if the scene needs one.** If any of its pages has no image that shows
    the same thing, add the scene to `POSTERS` in `tools/sandbox-posters.mjs` and to
-   `FIGURE_CHECKS` in `sandbox.test.mjs`.
+   `FIGURE_CHECKS` in `sandbox.test.mjs`, and add it to the pinned
+   `Object.keys(POSTERS)` list in "every generated figure matches its model" in
+   `sandbox.test.mjs`. The figure drops the start state's last sentence when it ends
+   "watch the <something>." (the prompt to use the controls), so a new scene's prompt
+   should end that way.
 6. **Registry entry.** Add the entry to `content/visuals/sandboxes.json`, one for each
    place the figure appears. Its `asset` is either the image it swaps or the generated
    figure's path. `sandbox.test.mjs` pins the registry: the test "the shipped registry
    is valid and names its figures, in order" lists every entry, so add the new one
    there, and the hash ring's start-state test counts its entries.
 7. **Image line, only for a generated figure.** Run `node tools/sandbox-posters.mjs`,
-   then add one image line to the page, pointing at `content/visuals/sandbox-<id>.svg`,
-   where the prose discusses what the figure shows. Change nothing else on the page.
+   then add one image line to the page, pointing at `content/visuals/sandbox-<id>.svg`
+   by a path relative to the document (`../../../content/visuals/sandbox-<id>.svg` from
+   `LLD/SystemDesign/DeepDives/`), where the prose discusses what the figure shows. Change nothing else on the page.
    Add the entry's id to the list of generated figures in "every generated figure
    matches its model" in `sandbox.test.mjs`. A swap needs no markdown edit and no
    entry in that list.

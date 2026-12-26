@@ -151,7 +151,11 @@ image's full repo path, and never through hand-written HTML.
   `asset` is that image, and the markdown does not change.
 - **Otherwise add one image line**, pointing at a generated figure
   `content/visuals/sandbox-<entry id>.svg` (written by `node tools/sandbox-posters.mjs`),
-  where the prose discusses what it shows. Change nothing else on the page.
+  where the prose discusses what it shows. Change nothing else on the page. This is the
+  one exception to "images live beside the doc in `assets/`": the path is relative to the
+  document and climbs to `content/visuals/`, for example
+  `![…](../../../content/visuals/sandbox-<entry id>.svg)` from `LLD/SystemDesign/DeepDives/`
+  or `![…](../../content/visuals/sandbox-<entry id>.svg)` from `LLD/questions/`.
 - An asset is in `sandboxes.json` or in `walkthroughs.json`, never both; the build
   fails if it is in both.
 
