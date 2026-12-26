@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRing, ringFrom, hash32, positionOf, describe, tallyRows, percentages,
   LIMITS, VNODE_STOPS, COLORS, KEY_SEED } from './template/sandbox/scenes/hash-ring.model.js';
-import { chooseSeed } from './calibrate-hash-ring.mjs';
+import { chooseSeed, calibrate, removalCounts } from './calibrate-hash-ring.mjs';
 
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
 const two = () => ringFrom({
@@ -180,6 +180,74 @@ test('the starting key set is typical, not flattering', () => {
   assert.equal(KEY_SEED, chooseSeed());
 });
 
+test('the noun runs through every ring sentence, with correct singulars', () => {
+  for (const [noun, one, many, prefix] of [['node', 'node', 'nodes', 'N'], ['server', 'server', 'servers', 'S']]) {
+    const sentences = ring => [...Object.values(describe(ring)), ...tallyRows(ring).map(r => r.text)].join(' | ');
+    const single = createRing({ servers: 1, virtualNodes: 2, noun }), pair = createRing({ servers: 2, virtualNodes: 2, noun });
+    assert.equal(describe(single).strong, `30 keys on 1 ${one}.`);
+    assert.equal(describe(pair).strong, `30 keys on 2 ${many}.`);
+    assert.equal(describe(pair).rest, `Remove a ${one} and watch which stacks move.`);
+    assert.deepEqual(pair.servers.map(s => s.id), [`${prefix}1`, `${prefix}2`]);
+    assert.equal(pair.addServer().serverId, `${prefix}3`);
+    const lines = [sentences(single), sentences(pair)];
+    pair.setVirtualNodes(1);
+    lines.push(sentences(pair));
+    pair.removeServer(`${prefix}1`);
+    lines.push(sentences(pair));
+    pair.addServer();
+    lines.push(sentences(pair));
+    pair.addKeys();
+    lines.push(sentences(pair));
+    for (const line of lines) assert.doesNotMatch(line, /database|DB\d/i, line);
+    assert.match(describe(createRing({ servers: 2, virtualNodes: 1, noun })).strong, /^30 keys on 2 /);
+  }
+  const vnodes = noun => { const ring = createRing({ servers: 2, noun }); ring.setVirtualNodes(1); const one = describe(ring).strong; ring.setVirtualNodes(2); return [one, describe(ring).strong]; };
+  assert.deepEqual(vnodes('server'), ['1 virtual node per server.', '2 virtual nodes per server.']);
+  assert.deepEqual(vnodes('node'), ['1 virtual node on each node.', '2 virtual nodes on each node.']);
+  assert.deepEqual(vnodes('database'), ['1 virtual node per database.', '2 virtual nodes per database.']);
+});
+
+test('a ring with the default noun reads exactly as before', () => {
+  const ring = createRing({ servers: 2, virtualNodes: 3, noun: 'database' });
+  assert.equal(JSON.stringify([ring.servers, ring.keys]), JSON.stringify([createRing({ servers: 2, virtualNodes: 3 }).servers, createRing({ servers: 2 }).keys]));
+  assert.equal(describe(ring).strong, '30 keys on 2 databases.');
+  assert.equal(describe(createRing({ servers: 1 })).strong, '30 keys on 1 database.');
+  assert.equal(describe(ring).rest, 'Remove a database and watch which stacks move.');
+  assert.deepEqual(ring.servers.map(s => s.id), ['DB1', 'DB2']);
+});
+
+test('a ring preset with an unknown field or noun is refused, naming it', () => {
+  assert.throws(() => createRing({ servers: 3, virtualNode: 3 }), error => error instanceof RangeError && /virtualNode/.test(error.message));
+  assert.throws(() => createRing({ nouns: 'node' }), error => error instanceof RangeError && /nouns/.test(error.message));
+  assert.throws(() => createRing({ noun: 'machine' }), error => error instanceof RangeError && /noun/.test(error.message) && /machine/.test(error.message));
+  assert.throws(() => createRing({ noun: 'nodes' }), RangeError);
+  for (const noun of ['database', 'node', 'server']) assert.ok(createRing({ noun }));
+});
+
+test('calibrate takes one preset or a list, and without one keeps the two shipped cases', () => {
+  const one = calibrate({ servers: 2, virtualNodes: 2, noun: 'node' });
+  assert.equal(one.counts.length, 2);
+  assert.equal(one.stats.length, 2);
+  assert.deepEqual(removalCounts('key-4-', { servers: 2, virtualNodes: 2, noun: 'node' }), [
+    createRing({ servers: 2, virtualNodes: 2, noun: 'node', keySeed: 'key-4-' }).removeServer('N1').moved,
+    createRing({ servers: 2, virtualNodes: 2, noun: 'node', keySeed: 'key-4-' }).removeServer('N2').moved,
+  ]);
+  assert.equal(calibrate().counts.length, 7);
+});
+
+test('each new ring start state is typical', () => {
+  const entries = [...loadSandboxes(fileURLToPath(new URL('..', import.meta.url))).values()].filter(e => e.scene === 'hash-ring');
+  assert.equal(entries.length, 6);
+  for (const { id, preset } of entries) {
+    const { keySeed, ...rest } = preset;
+    const seed = keySeed ?? KEY_SEED;
+    const { stats } = calibrate(rest);
+    const counts = removalCounts(seed, rest);
+    counts.forEach((n, i) => assert.ok(n >= stats[i][0] && n <= stats[i][2],
+      `${id}: removing server ${i + 1} moves ${n} keys with ${seed}, outside the middle half [${stats[i][0]}, ${stats[i][2]}]`));
+  }
+});
+
 import { validateSandboxes } from './sandbox-registry.mjs';
 import { renderFigure } from './figure-markup.mjs';
 
@@ -341,11 +409,15 @@ test('the loader stays within its budget', () => {
 import { fileURLToPath } from 'node:url';
 import { loadSandboxes } from './sandbox-registry.mjs';
 
-test('the shipped registry is valid and names both consistent hashing figures', () => {
+test('the shipped registry is valid and names six consistent hashing figures, in order', () => {
   const map = loadSandboxes(fileURLToPath(new URL('..', import.meta.url)));
   assert.deepEqual([...map.values()].map(e => [e.id, e.scene, e.preset]), [
     ['hash-ring-deep-notes', 'hash-ring', { servers: 3, virtualNodes: 3 }],
     ['hash-ring-core-concepts', 'hash-ring', { servers: 4, virtualNodes: 3 }],
+    ['hash-ring-cassandra', 'hash-ring', { servers: 4, virtualNodes: 2, noun: 'node', keySeed: 'key-9-' }],
+    ['hash-ring-distributed-cache', 'hash-ring', { servers: 6, virtualNodes: 1, noun: 'node' }],
+    ['hash-ring-in-a-hurry', 'hash-ring', { servers: 4, virtualNodes: 1 }],
+    ['hash-ring-real-time-updates', 'hash-ring', { servers: 6, virtualNodes: 1, noun: 'server', keySeed: 'key-13-' }],
   ]);
 });
 

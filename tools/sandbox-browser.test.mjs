@@ -397,6 +397,31 @@ test('the controls have names, and the status is announced', () => ringPage({ se
   assert.match(await page.$eval('.sandbox-host .sandbox-note', el => el.textContent), /^Positions here come from a real hash/);
 }));
 
+for (const [noun, prefix, slider] of [['node', 'N', 'Virtual nodes on each node'], ['server', 'S', 'Virtual nodes per server']]) {
+  test(`the ring's buttons and labels use the preset's noun (${noun})`, () => ringPage({ servers: 2, virtualNodes: 2, noun }, async page => {
+    const words = () => page.evaluate(() => ({
+      add: document.querySelector('[data-action="add"]').textContent.trim(),
+      group: document.querySelector('.sandbox-group').getAttribute('aria-label'),
+      remove: [...document.querySelectorAll('[data-remove]')].map(el => el.textContent.trim()),
+      label: document.querySelector('[data-control="vnodes"]').labels[0].textContent,
+      valueText: document.querySelector('[data-control="vnodes"]').getAttribute('aria-valuetext'),
+      stage: document.querySelector('.sandbox-stage').getAttribute('aria-label'),
+      text: document.querySelector('.sandbox-host').textContent,
+    }));
+    const first = await words();
+    assert.equal(first.add, `Add a ${noun}`);
+    assert.equal(first.group, `Remove a ${noun}`);
+    assert.deepEqual(first.remove, [`Remove ${prefix}1`, `Remove ${prefix}2`]);
+    assert.equal(first.label, slider);
+    assert.equal(first.valueText, `2 virtual nodes ${slider.slice('Virtual nodes '.length)}`);
+    assert.equal(first.stage.slice(0, `Hash ring with 2 ${noun}s.`.length), `Hash ring with 2 ${noun}s.`);
+    await page.click(`[data-remove="${prefix}1"]`);
+    assert.equal((await words()).stage.slice(0, `Hash ring with 1 ${noun}.`.length), `Hash ring with 1 ${noun}.`);
+    assert.equal((await shown(page)).strong, `Removing ${prefix}1 moved ${createRing({ servers: 2, virtualNodes: 2, noun }).removeServer(`${prefix}1`).moved} of 30 keys.`);
+    assert.doesNotMatch((await words()).text, /database|DB\d/i);
+  }));
+}
+
 test('the ring fits a 360 px phone, with the hint in full below the stage', () => ringPage({ servers: 4, virtualNodes: 3 }, async page => {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   const { stage, hint, text, clipped, touch } = await page.$eval('.sandbox-stage', el => {

@@ -14,5 +14,37 @@
     "title": "Change the ring yourself",
     "description": "Add or remove a database, add keys, and change how many virtual nodes each database gets.",
     "preset": { "servers": 4, "virtualNodes": 3 }
+  },
+  {
+    "id": "hash-ring-cassandra",
+    "scene": "hash-ring",
+    "asset": "LLD/SystemDesign/DeepDives/assets/966P2zaW4ldT.2yom9v91yc_d5.svg",
+    "title": "Change the ring yourself",
+    "description": "Add or remove a node, add keys, and change how many virtual nodes each node gets.",
+    "preset": { "servers": 4, "virtualNodes": 2, "noun": "node", "keySeed": "key-9-" }
+  },
+  {
+    "id": "hash-ring-distributed-cache",
+    "scene": "hash-ring",
+    "asset": "LLD/SystemDesign/ProblemBreakdowns/assets/O2JPawRuBW2q.2eft6pgi1k-f7.svg",
+    "title": "Change the ring yourself",
+    "description": "Add or remove a node, add keys, and change how many virtual nodes each node gets.",
+    "preset": { "servers": 6, "virtualNodes": 1, "noun": "node" }
+  },
+  {
+    "id": "hash-ring-in-a-hurry",
+    "scene": "hash-ring",
+    "asset": "LLD/SystemDesign/InaHurry/assets/eN_rt81ikr1T.3to257-6wyo2m.svg",
+    "title": "Change the ring yourself",
+    "description": "Add or remove a database, add keys, and change how many virtual nodes each database gets.",
+    "preset": { "servers": 4, "virtualNodes": 1 }
+  },
+  {
+    "id": "hash-ring-real-time-updates",
+    "scene": "hash-ring",
+    "asset": "LLD/SystemDesign/Patterns/assets/2jOtJNVfE2KJ.0hepasbhg3q8l.svg",
+    "title": "Change the ring yourself",
+    "description": "Add or remove a server, add keys, and change how many virtual nodes each server gets.",
+    "preset": { "servers": 6, "virtualNodes": 1, "noun": "server", "keySeed": "key-13-" }
   }
 ]

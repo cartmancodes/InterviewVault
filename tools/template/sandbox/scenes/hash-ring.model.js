@@ -8,12 +8,26 @@ export { COLORS, hash32 };
 
 export const LIMITS = { minServers: 1, maxServers: 6, startKeys: 30, keyBatch: 10, maxKeys: 60 };
 export const VNODE_STOPS = [1, 2, 3, 4, 8, 16, 32, 64];
+// The word a page uses for one machine on the ring, and the prefix of its ids.
+export const NOUNS = { database: 'DB', node: 'N', server: 'S' };
+const PRESET_FIELDS = ['servers', 'virtualNodes', 'keySeed', 'noun'];
+export const counted = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+// "per database", but "per node" would read as "virtual nodes per node".
+export const perEach = noun => noun === 'node' ? 'on each node' : `per ${noun}`;
 // Chosen to be typical, not flattering: `node tools/calibrate-hash-ring.mjs`
 // tries key-0- to key-999- and picks the lowest whose seven removal counts all
 // sit inside the inter-quartile range across seeds. Its counts were 9, 14, 7
 // (three databases) and 7, 8, 7, 8 (four databases). The [Q1, median, Q3]
 // triples were [9, 10, 12], [11, 13, 15], [5, 6, 8] and, for four databases,
 // [7, 9, 10], [7, 8, 10], [5, 6, 8], [5, 6, 8].
+// The four rings added later (4 nodes at 2 virtual nodes, 6 nodes at 1, 4
+// databases at 1 and 6 servers at 1) were measured the same way with
+// `node tools/calibrate-hash-ring.mjs <servers> <virtualNodes> [noun]`. KEY_SEED
+// is in the middle half for the 6-node and the 4-database ring. For the 4-node
+// ring (it moved 18, 1, 7, 4 against [14, 18], [2, 4], [6, 9], [3, 5]) and the
+// 6-server ring (5, 0, 4, 9, 12, 0 against [2, 4], [0, 0], [3, 6], [6, 9], [10, 13],
+// [2, 4]) it is outside, so those two entries in content/visuals/sandboxes.json
+// carry their own keySeed, chosen by the same rule: key-9- and key-13-.
 export const KEY_SEED = 'key-4-';
 
 // A place on the ring: 0 to 99.99 in steps of 0.01.
@@ -27,8 +41,9 @@ const makeKey = (seed, index) => {
 const clone = value => JSON.parse(JSON.stringify(value));
 
 class Ring {
-  constructor(initial, keySeed) {
+  constructor(initial, keySeed, noun = 'database') {
     this.keySeed = keySeed;
+    this.noun = noun;
     this.initial = clone(initial);
     this.version = 0;
     this.last = null;
@@ -95,14 +110,14 @@ class Ring {
     return (Math.max(...values) - Math.min(...values)) * 100;
   }
 
-  // Which database holds each key on the ring, and under plain hash mod N.
+  // Which server holds each key on the ring, and under plain hash mod N.
   owners() {
     const ring = new Map([...this.assignment()].map(([id, a]) => [id, a.vnode.serverId]));
     const modulo = new Map(this.keys.map(k => [k.id, this.servers[k.hash % this.servers.length]?.id]));
     return { ring, modulo };
   }
 
-  // Run a membership change and report how many keys changed database.
+  // Run a membership change and report how many keys changed server.
   membership(kind, serverId, change) {
     const before = this.owners();
     change();
@@ -124,8 +139,9 @@ class Ring {
     if (this.servers.length >= LIMITS.maxServers) return null;
     const used = new Set(this.servers.map(s => s.id));
     let n = 1;
-    while (used.has(`DB${n}`)) n++;
-    const id = `DB${n}`;
+    const prefix = NOUNS[this.noun];
+    while (used.has(`${prefix}${n}`)) n++;
+    const id = `${prefix}${n}`;
     return this.membership('add', id, () => {
       this.servers.push({ id, color: COLORS[n - 1], positions: vnodePositions(id, this.virtualNodes) });
       this.version++;
@@ -163,27 +179,31 @@ class Ring {
   }
 }
 
-export function ringFrom({ servers, keys }) {
+export function ringFrom({ servers, keys, noun = 'database' }) {
   const list = servers.map((s, i) => ({ id: s.id, color: COLORS[i], positions: [...s.positions] }));
   return new Ring({ servers: list, keys: keys.map(k => ({ id: k.id, hash: k.hash, pos: k.pos })),
-    virtualNodes: list[0]?.positions.length ?? 0 }, KEY_SEED);
+    virtualNodes: list[0]?.positions.length ?? 0 }, KEY_SEED, noun);
 }
 
 function checkStop(n) {
   if (!VNODE_STOPS.includes(n)) throw new RangeError(`virtual nodes must be one of ${VNODE_STOPS.join(', ')}`);
 }
 
-export function createRing({ servers = 3, virtualNodes = 3, keySeed = KEY_SEED } = {}) {
+export function createRing(preset = {}) {
+  const unknown = Object.keys(preset).filter(field => !PRESET_FIELDS.includes(field));
+  if (unknown.length) throw new RangeError(`unknown ring preset field: ${unknown.join(', ')}`);
+  const { servers = 3, virtualNodes = 3, keySeed = KEY_SEED, noun = 'database' } = preset;
+  if (!Object.hasOwn(NOUNS, noun)) throw new RangeError(`noun must be one of ${Object.keys(NOUNS).join(', ')}, not ${JSON.stringify(noun)}`);
   if (!Number.isInteger(servers) || servers < LIMITS.minServers || servers > LIMITS.maxServers) {
-    throw new RangeError(`databases must be ${LIMITS.minServers} to ${LIMITS.maxServers}`);
+    throw new RangeError(`${noun}s must be ${LIMITS.minServers} to ${LIMITS.maxServers}`);
   }
   checkStop(virtualNodes);
   const list = Array.from({ length: servers }, (_, i) => {
-    const id = `DB${i + 1}`;
+    const id = `${NOUNS[noun]}${i + 1}`;
     return { id, color: COLORS[i], positions: vnodePositions(id, virtualNodes) };
   });
   const keys = Array.from({ length: LIMITS.startKeys }, (_, i) => makeKey(keySeed, i));
-  return new Ring({ servers: list, keys, virtualNodes }, keySeed);
+  return new Ring({ servers: list, keys, virtualNodes }, keySeed, noun);
 }
 
 export { createRing as create };
@@ -214,9 +234,8 @@ const shownRange = fractions => { const p = percentages(fractions); return [Math
 export function describe(ring) {
   const last = ring.last;
   if (!last || last.kind === 'reset') {
-    const n = ring.servers.length;
-    return { strong: `${ring.keys.length} keys on ${n} ${n === 1 ? 'database' : 'databases'}.`,
-      rest: 'Remove a database and watch which stacks move.' };
+    return { strong: `${ring.keys.length} keys on ${counted(ring.servers.length, ring.noun)}.`,
+      rest: `Remove a ${ring.noun} and watch which stacks move.` };
   }
   if (last.kind === 'keys') {
     return { strong: `${last.added} more keys, ${last.total} in all.`,
@@ -225,7 +244,7 @@ export function describe(ring) {
   if (last.kind === 'vnodes') {
     const [low, high] = shownRange([...ring.shares().values()]), [wasLow, wasHigh] = shownRange(last.previousShares);
     return {
-      strong: last.virtualNodes === 1 ? '1 virtual node per database.' : `${last.virtualNodes} virtual nodes per database.`,
+      strong: `${counted(last.virtualNodes, 'virtual node')} ${perEach(ring.noun)}.`,
       rest: `Shares now run from ${low}% to ${high}%, a spread of ${points(high - low)}. Before, the spread was ${points(wasHigh - wasLow)}.`,
     };
   }

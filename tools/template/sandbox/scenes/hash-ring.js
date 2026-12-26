@@ -3,7 +3,7 @@
 // of the virtual node that holds it. Controls change only the model. Every frame
 // the picture reads the model and moves toward it.
 import { BLUEPRINT } from '../kit.js';
-import { createRing, describe, tallyRows, LIMITS, VNODE_STOPS } from './hash-ring.model.js';
+import { createRing, describe, tallyRows, counted, perEach, LIMITS, VNODE_STOPS } from './hash-ring.model.js';
 
 const R = 4;               // ring radius in world units
 const LANE = R + 0.62;     // the outer lane coins walk along
@@ -22,8 +22,7 @@ const NOTE = 'Positions here come from a real hash, so they differ from the hand
 const angleOf = pos => pos / 100 * TAU;
 const wrap = a => ((a % TAU) + TAU) % TAU;
 const shortest = (from, to) => { const d = wrap(to - from); return d > Math.PI ? d - TAU : d; };
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-const named = ring => `Hash ring with ${plural(ring.servers.length, 'database')}. The controls and totals below describe it.`;
+const named = ring => `Hash ring with ${counted(ring.servers.length, ring.noun)}. The controls and totals below describe it.`;
 
 export function mount(host, { kit, THREE, preset }) {
   const ring = createRing(preset);
@@ -226,12 +225,12 @@ export function mount(host, { kit, THREE, preset }) {
 
   // ---- controls ----
   const controls = kit.controls(host);
-  const add = controls.button('Add a database', { action: 'add', primary: true });
+  const add = controls.button(`Add a ${ring.noun}`, { action: 'add', primary: true });
   const drop = controls.button('Drop 10 more keys', { action: 'keys' });
   const reset = controls.button('Reset', { action: 'reset' });
-  const slider = controls.stops({ name: 'vnodes', label: 'Virtual nodes per database', stops: VNODE_STOPS,
-    value: ring.virtualNodes, valueText: n => `${plural(n, 'virtual node')} per database` });
-  const group = controls.group('Remove a database');
+  const slider = controls.stops({ name: 'vnodes', label: `Virtual nodes ${perEach(ring.noun)}`, stops: VNODE_STOPS,
+    value: ring.virtualNodes, valueText: n => `${counted(n, 'virtual node')} ${perEach(ring.noun)}` });
+  const group = controls.group(`Remove a ${ring.noun}`);
   const tally = controls.tally();
   const status = controls.status();
   controls.note(NOTE);
