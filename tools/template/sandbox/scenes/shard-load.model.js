@@ -148,14 +148,14 @@ class Load {
 }
 
 export function create(preset = {}) {
+  if (preset === null || typeof preset !== 'object' || Array.isArray(preset)) throw new RangeError('shard-load preset must be an object');
   const unknown = Object.keys(preset).filter(field => !PRESET_FIELDS.includes(field));
   if (unknown.length) throw new RangeError(`unknown shard-load preset field: ${unknown.join(', ')}`);
   const { strategy = 'hash', strategies = ['hash', 'time', 'category'], shards = 4, hotShare = 25, split = 1,
     unit = 'shard', item = 'request', labels = {}, seed = SEED } = preset;
+  if (!Array.isArray(strategies) || !strategies.length) throw new RangeError(`strategies must be a list from ${STRATEGIES.join(', ')}`);
   const bad = strategies.filter(s => !STRATEGIES.includes(s));
-  if (!Array.isArray(strategies) || !strategies.length || bad.length) {
-    throw new RangeError(`strategies must be a list from ${STRATEGIES.join(', ')}${bad.length ? `, not ${bad.join(', ')}` : ''}`);
-  }
+  if (bad.length) throw new RangeError(`strategies must be a list from ${STRATEGIES.join(', ')}, not ${bad.join(', ')}`);
   if (!strategies.includes(strategy)) throw new RangeError(`strategy must be one of ${strategies.join(', ')}, not ${JSON.stringify(strategy)}`);
   within(LIMITS.shardStops, shards, 'shards');
   within(LIMITS.hotStops, hotShare, 'hot share');
@@ -179,6 +179,9 @@ const busyLine = s => {
   return `${name(s, shard)} is busiest with ${count} of ${s.total}, ${percent(share)}%.`;
 };
 
+// The requests in the sample that are for the one hot key.
+const hotTotal = s => s.hotCounts().reduce((a, b) => a + b, 0);
+
 // What happens to the hot key, said only when there is one and the strategy sees it.
 const hotNote = s => {
   if (!s.hotShare) return null;
@@ -188,11 +191,13 @@ const hotNote = s => {
     : `The hot key is split over ${counted(s.fanout().shards, s.unit)}.`;
 };
 
+// How the strategy places a request. Each line is true with and without a hot key.
 const explain = s => ({
-  hash: `Each id is hashed, so ${plural(s.item)} spread over the ${plural(s.unit)}.`,
-  time: `Every new ${s.item} carries the latest time, so it goes to the last ${s.unit}.`,
+  hash: s.hotShare ? `The other ids are hashed, so those ${plural(s.item)} spread over the ${plural(s.unit)}.`
+    : `Each id is hashed, so ${plural(s.item)} spread over the ${plural(s.unit)}.`,
+  time: `Every ${s.item} carries the latest time, so it goes to the newest ${s.unit}${s.hotShare ? ', hot key or not' : ''}.`,
   category: `Each ${s.item} goes to the ${s.unit} for its category.`,
-  none: `With no key, ${plural(s.item)} take the ${plural(s.unit)} in turn.`,
+  none: `With no key, ${plural(s.item)} are dealt out in turn${s.hotShare ? ', even those for the hot key' : ''}.`,
 })[s.strategy];
 
 export function describe(s) {
@@ -206,11 +211,13 @@ export function describe(s) {
   }
   if (kind === 'shards') return sentence(`${counted(s.shards, s.unit)}.`, hotNote(s), busyLine(s));
   if (kind === 'hot') {
-    if (!s.hotShare) return sentence(`Every ${s.item} has an ordinary key.`, busyLine(s));
-    return sentence(`${s.hotShare}% of ${plural(s.item)} hit one key.`, hotNote(s) ?? 'This choice of key ignores it.', busyLine(s));
+    if (!s.hotShare) {
+      return sentence(s.strategy === 'none' || s.strategy === 'time' ? explain(s) : `Every ${s.item} has an ordinary key.`, busyLine(s));
+    }
+    return sentence(`${hotTotal(s)} of ${counted(s.total, s.item)} are for one key.`, hotNote(s) ?? explain(s), busyLine(s));
   }
   if (kind === 'split') {
-    if (!s.hotShare) return sentence('Nothing to split yet.', `No ${s.item} hits one key.`, busyLine(s));
+    if (!s.hotShare) return sentence('Nothing to split yet.', `No ${s.item} is for one key.`, busyLine(s));
     const { subKeys, shards } = s.fanout();
     return sentence(`${counted(subKeys, 'sub-key')} for the hot key.`, `A read asks ${counted(shards, s.unit)}.`,
       shards < subKeys && `Some sub-keys share a ${s.unit}.`, busyLine(s));
@@ -222,7 +229,7 @@ export function tallyRows(s) {
   const counts = s.counts(), most = Math.max(1, ...counts);
   return counts.map((count, i) => ({
     id: `${s.unit}-${i + 1}`, color: COLORS[0],
-    text: `${name(s, i)} holds ${count} of ${s.total} ${count === 1 ? s.item : plural(s.item)}, ${percent(count / s.total)}%`,
+    text: `${name(s, i)} holds ${count} of ${counted(s.total, s.item)}, ${percent(count / s.total)}%`,
     fraction: count / most,
   }));
 }
