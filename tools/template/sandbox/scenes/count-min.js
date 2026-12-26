@@ -60,16 +60,18 @@ export function mount(host, { kit, THREE, preset }) {
   // The probed item's counters also carry a heavy outline in the stage blue, so they are told
   // apart from the rest by more than colour: twelve thin boxes along each one's edges, a few
   // pixels thick whatever the screen (a drawn line is one device pixel), thinner on a thin bar.
+  // Each sits just outside the bar and below its top, so the yellow top is never covered.
   const rims = own(new THREE.InstancedMesh(own(new THREE.BoxGeometry(1, 1, 1)), own(new THREE.MeshBasicMaterial({ color: BLUEPRINT.stage })), 12 * ROWS));
   rims.frustumCulled = false;
   stage.scene.add(rims);
   const EDGES = [-1, 1].flatMap(i => [-1, 1].flatMap(j => [[0, i, j], [i, 0, j], [i, j, 0]]));   // along x, y or z: the 0 is the edge's length
   function outline(r, s) {
-    const t = s ? Math.min(2.5 / perUnit(), s.across * 0.18) : 0, size = s && [s.across, s.h, s.deep];
-    EDGES.forEach((at, e) => {
+    const t = s ? Math.min(2.5 / perUnit(), s.across * 0.18) : 0;
+    EDGES.forEach(([kx, ky, kz], e) => {
       if (!s) return rims.setMatrixAt(r * 12 + e, m.makeScale(0, 0, 0));
-      const [x, y, z] = at.map((k, a) => k ? size[a] / 2 * k : 0);
-      rims.setMatrixAt(r * 12 + e, m.makeScale(...at.map((k, a) => k ? t : size[a] + t)).setPosition(s.x + x, s.h / 2 + y, s.z + z));
+      const y = ky > 0 ? s.h - t / 2 : ky < 0 ? t / 2 : s.h / 2;
+      m.makeScale(kx ? t : s.across + 2 * t, ky ? t : s.h, kz ? t : s.deep + 2 * t);
+      rims.setMatrixAt(r * 12 + e, m.setPosition(s.x + kx * (s.across + t) / 2, y, s.z + kz * (s.deep + t) / 2));
     });
   }
   const line = (points, color, onTop) => {
