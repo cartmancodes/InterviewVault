@@ -26,14 +26,14 @@
   font: 13px/1.5 var(--sans, Arial, sans-serif);
 }
 .sandbox-hint + .sandbox-controls { border-top: 0; }
-.sandbox-controls button, .sandbox-load, .sandbox-toggle {
+.sandbox-controls button, .sandbox-load, .sandbox-toggle, .sandbox-choice label, .sandbox-switch {
   min-height: 44px; padding: 8px 12px; border: 1px solid var(--mut, #4F5F79); border-radius: 6px;
   background: var(--paper, #fff); color: var(--ink, #0E1A2B); font: 600 12px/1.3 var(--sans, Arial, sans-serif);
   cursor: pointer;
 }
 .sandbox-controls button.is-primary { background: var(--acc, #FFD808); color: var(--accent-ink, #0E1A2B); border-color: #0E1A2B; }
 .sandbox-controls button:disabled { opacity: .5; cursor: default; }
-.sandbox-controls button:not(:disabled):hover, .sandbox-load:hover, .sandbox-toggle:hover { background: var(--acc-wash, #FFF6C9); }
+.sandbox-controls button:not(:disabled):hover, .sandbox-load:hover, .sandbox-toggle:hover, .sandbox-controls label:has(input:enabled):hover { background: var(--acc-wash, #FFF6C9); }
 .sandbox-controls button.is-primary:not(:disabled):hover { background: var(--acc, #FFD808); filter: brightness(.96); }
 :is(.sandbox-controls button, .sandbox-controls input, .sandbox-load, .sandbox-toggle):focus-visible {
   outline: 3px solid var(--blue, #245B85); outline-offset: 3px;
@@ -46,6 +46,13 @@
 .sandbox-stops label { font-weight: 600; }
 .sandbox-stops output { font: 600 13px var(--mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; }
 .sandbox-stops input { grid-column: 1 / -1; width: 100%; min-height: 28px; accent-color: var(--ink, #0E1A2B); }
+.sandbox-choice { flex-basis: 100%; min-width: 0; margin: 0; padding: 0; border: 0; }
+.sandbox-choice legend { padding: 0 0 6px; font-weight: 600; }
+.sandbox-choice label, .sandbox-switch { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; margin: 0 8px 8px 0; }
+.sandbox-switch { margin: 0; }
+.sandbox-choice input, .sandbox-switch input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--ink, #0E1A2B); }
+.sandbox-choice label:has(input:checked) { background: var(--acc-wash, #FFF6C9); }
+.sandbox-choice label:has(input:disabled), .sandbox-switch:has(input:disabled) { opacity: .5; cursor: default; }
 .sandbox-group { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 8px; }
 
 .sandbox-tally {

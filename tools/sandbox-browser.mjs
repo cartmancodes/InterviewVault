@@ -175,12 +175,13 @@ export async function setStop(figure, name, index) {
   }, index);
 }
 
-// Pick an option of a select control.
+// Pick an option of a choice (a fieldset of radios), by clicking its radio.
 export async function choose(figure, name, value) {
-  await (await control(figure, named(name))).evaluate((select, picked) => {
-    select.value = picked;
-    select.dispatchEvent(new Event('change', { bubbles: true }));
-  }, value);
+  const group = await control(figure, named(name));
+  let radio = null;
+  for (const input of await group.$$('input')) if ((await input.evaluate(el => el.value)) === value) radio = input;
+  if (!radio) throw new Error(`no option "${value}" in ${named(name)}`);
+  await radio.click();
 }
 
 // Tick or untick a checkbox control, by clicking it only when it must change.

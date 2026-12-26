@@ -417,7 +417,7 @@ test('ring labels use the blueprint label colour', () => ringPage({ servers: 3, 
   assert.deepEqual(colours, ['ring-node rgb(234, 243, 255)', 'ring-tick rgb(234, 243, 255)']);
 }));
 
-import { stagePixels, notDrawn, blend } from './sandbox-browser.mjs';
+import { stagePixels, notDrawn, blend, countColours } from './sandbox-browser.mjs';
 import { BLUEPRINT } from './template/sandbox/kit.js';
 import { BAND_OPACITY } from './template/sandbox/scenes/hash-ring.js';
 import { COLORS } from './template/sandbox/scenes/hash-ring.model.js';
@@ -431,4 +431,114 @@ test('the ring is really drawn on the stage, and again after the toggle', () => 
   await page.click('.sandbox-toggle');
   await waitSettled(page);
   assert.equal(notDrawn(await stagePixels(page), RING_DRAWN), null);
+}));
+
+// ---- the choice and the switch, on a fixture scene with a square floor ----------
+
+import { choose, setSwitch, setStop as stopAt } from './sandbox-browser.mjs';
+
+const controlsPage = (run, options) => harness([{ scene: 'controls', preset: {} }], async page => {
+  await showFigure(page); await waitState(page, 'ready'); await waitSettled(page);
+  await run(page, (await page.$$('figure[data-sandbox]'))[0]);
+}, options);
+const status = page => page.$eval('.sandbox-status', el => el.textContent);
+
+test('a choice is a named group of radios, moves with the arrow keys, and reports its value', () => controlsPage(async (page, figure) => {
+  const shape = await page.$eval('fieldset.sandbox-choice[data-control="mode"]', el => ({
+    legend: el.querySelector('legend').textContent,
+    radios: [...el.querySelectorAll('input')].map(i => `${i.type}:${i.value}:${i.checked}:${i.labels[0].textContent}`),
+    names: new Set([...el.querySelectorAll('input')].map(i => i.name)).size,
+    name: el.querySelector('input').name,
+  }));
+  assert.equal(shape.legend, 'Placement mode');
+  assert.deepEqual(shape.radios, ['radio:ring:true:Ring', 'radio:mod:false:Modulo', 'radio:jump:false:Jump hash']);
+  assert.equal(shape.names, 1);
+  assert.ok(shape.name);
+  assert.equal(await page.evaluate(() => window.__controls.mode.value), 'ring');
+
+  await choose(figure, 'mode', 'jump');
+  assert.equal(await page.evaluate(() => window.__controls.mode.value), 'jump');
+  assert.match(await status(page), /^jump \/ no labels/);
+
+  await page.focus('[data-control="mode"] input:checked');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await page.evaluate(() => window.__controls.mode.value), 'mod');
+  assert.match(await status(page), /^mod \//);
+  assert.equal(await page.$eval('[data-control="mode"] input[value="mod"]', i => i.checked), true);
+
+  // Setting it from the scene moves the radios without reporting a change.
+  await page.evaluate(() => window.__controls.mode.set('ring'));
+  assert.equal(await page.$eval('[data-control="mode"] input[value="ring"]', i => i.checked), true);
+  assert.match(await status(page), /^mod \//);
+  await assert.rejects(choose(figure, 'mode', 'nope'), { message: 'no option "nope" in [data-control="mode"]' });
+}));
+
+test('a switch is a labelled checkbox and reports its state', () => controlsPage(async (page, figure) => {
+  const shape = await page.$eval('label.sandbox-switch', el => ({
+    box: el.querySelector('input').type, control: el.querySelector('input').dataset.control,
+    text: el.textContent, labelled: el.querySelector('input').labels[0] === el, toggleClass: el.classList.contains('sandbox-toggle'),
+  }));
+  assert.deepEqual(shape, { box: 'checkbox', control: 'labels', text: 'Show every label on the stage', labelled: true, toggleClass: false });
+  assert.equal(await page.evaluate(() => window.__controls.labels.checked), false);
+  await setSwitch(figure, 'labels', true);
+  assert.equal(await page.evaluate(() => window.__controls.labels.checked), true);
+  assert.match(await status(page), /^ring \/ labels/);
+  await setSwitch(figure, 'labels', true);   // already on: no change
+  assert.equal(await page.evaluate(() => window.__controls.labels.checked), true);
+  await setSwitch(figure, 'labels', false);
+  assert.match(await status(page), /^ring \/ no labels/);
+  await page.evaluate(() => window.__controls.labels.set(true));
+  assert.equal(await page.$eval('[data-control="labels"]', i => i.checked), true);
+}));
+
+test('disabled options and stops cannot be chosen and say so to assistive technology', () => controlsPage(async (page, figure) => {
+  await page.evaluate(() => { window.__controls.mode.disable(['mod', 'jump']); window.__controls.level.disable(true); });
+  const state = () => page.$eval('[data-control="mode"]', el => [...el.querySelectorAll('input')].map(i => `${i.value}:${i.disabled}`));
+  assert.deepEqual(await state(), ['ring:false', 'mod:true', 'jump:true']);
+  assert.equal(await page.$eval('[data-control="level"]', i => i.disabled), true);
+  // A disabled radio does not take a click, and the arrow keys skip it.
+  await (await figure.$('[data-control="mode"] input[value="mod"]')).click().catch(() => {});
+  await page.focus('[data-control="mode"] input:checked');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => window.__controls.mode.value), 'ring');
+  assert.match(await status(page), /^ring \/ no labels level 2/);
+  // Disabling names exactly the listed values: the rest are enabled again, and the chosen value is kept.
+  await page.evaluate(() => { window.__controls.mode.disable(['ring']); window.__controls.level.disable(false); });
+  assert.deepEqual(await state(), ['ring:true', 'mod:false', 'jump:false']);
+  assert.equal(await page.evaluate(() => window.__controls.mode.value), 'ring');
+  assert.equal(await page.$eval('[data-control="level"]', i => i.disabled), false);
+  await stopAt(figure, 'level', 'max');
+  assert.match(await status(page), /level 4$/);
+}));
+
+test('choice and switch fit a 360 px phone without sideways scroll, in both themes', () => controlsPage(async page => {
+  const seen = {};
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(t => { document.documentElement.dataset.theme = t; }, theme);
+    const fit = await page.evaluate(() => {
+      const edge = document.querySelector('.sandbox-controls').getBoundingClientRect();
+      const boxes = [...document.querySelectorAll('.sandbox-choice label, .sandbox-switch')].map(el => el.getBoundingClientRect());
+      const box = document.querySelector('.sandbox-switch input');
+      box.focus();
+      return {
+        sideways: document.documentElement.scrollWidth > window.innerWidth,
+        inside: boxes.length === 4 && boxes.every(r => r.left >= edge.left - 0.5 && r.right <= edge.right + 0.5),
+        touch: boxes.every(r => r.height >= 40),
+        focus: getComputedStyle(box).outlineStyle !== 'none',
+        ink: getComputedStyle(document.querySelector('.sandbox-switch')).color,
+        paper: getComputedStyle(document.querySelector('.sandbox-switch')).backgroundColor,
+      };
+    });
+    assert.deepEqual([fit.sideways, fit.inside, fit.touch, fit.focus], [false, true, true, true], theme);
+    assert.notEqual(fit.ink, fit.paper, theme);
+    seen[theme] = `${fit.ink}|${fit.paper}`;
+  }
+  assert.notEqual(seen.light, seen.dark, 'the controls follow the theme');
+}, { width: 360, height: 740 }));
+
+test('the square floor is drawn', () => controlsPage(async page => {
+  // The fixture asked for floor: 'grid' with radius 3, so the stage holds one square grid of side 2 * (3 + 3).
+  assert.deepEqual(await page.evaluate(() => window.__controls.floors()), [{ type: 'GridHelper', width: 12, depth: 12 }]);
+  const [grid, minor] = countColours(await stagePixels(page), [BLUEPRINT.grid, BLUEPRINT.gridMinor]);
+  assert.ok(grid >= 50 && minor >= 1000, `${grid} pixels of ${BLUEPRINT.grid} and ${minor} of ${BLUEPRINT.gridMinor}`);
 }));

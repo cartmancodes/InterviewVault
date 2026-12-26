@@ -483,3 +483,17 @@ test('the driver helpers throw "no <selector>" when the control is missing', asy
   await assert.rejects(choose(missing, 'mode', 'x'), { message: 'no [data-control="mode"]' });
   await assert.rejects(setSwitch(missing, 'show', true), { message: 'no [data-control="show"]' });
 });
+
+import { spawnSync } from 'node:child_process';
+import { figureFor } from './sandbox-dev.mjs';
+
+test('the dev harness takes its preset from a named entry, and says which id it does not know', () => {
+  const entries = [{ id: 'one', scene: 'hash-ring', preset: { servers: 4 } }];
+  assert.deepEqual(figureFor('probe'), { scene: 'probe', preset: {} });
+  assert.deepEqual(figureFor('hash-ring', 'one', entries), { scene: 'hash-ring', preset: { servers: 4 } });
+  assert.throws(() => figureFor('hash-ring', 'two', entries), /no sandbox entry "two"/);
+  assert.throws(() => figureFor('probe', 'one', entries), /"one" is for the hash-ring scene, not probe/);
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL('./sandbox-dev.mjs', import.meta.url)), 'hash-ring', 'no-such-entry'], { encoding: 'utf8' });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /no sandbox entry "no-such-entry"/);
+});

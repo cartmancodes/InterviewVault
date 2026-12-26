@@ -1,5 +1,6 @@
 // Local page for building and testing sandbox scenes against the real loader,
-// figure chrome and theme. Run directly: node tools/sandbox-dev.mjs [scene]
+// figure chrome and theme. Run directly: node tools/sandbox-dev.mjs [scene [entry-id]]
+// An entry id takes the preset from content/visuals/sandboxes.json; without one it is {}.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -79,9 +80,25 @@ export async function startHarness({ figures = [{ scene: 'hash-ring', preset: { 
   }, port);
 }
 
+// The figure the command line asks for. An unknown entry id is an error naming the id.
+export function figureFor(scene, entryId, entries = JSON.parse(fs.readFileSync(path.join(VISUALS, 'sandboxes.json'), 'utf8'))) {
+  if (!entryId) return { scene, preset: {} };
+  const entry = entries.find(e => e.id === entryId);
+  if (!entry) throw new Error(`no sandbox entry "${entryId}" in content/visuals/sandboxes.json`);
+  if (entry.scene !== scene) throw new Error(`sandbox entry "${entryId}" is for the ${entry.scene} scene, not ${scene}`);
+  return { scene, preset: entry.preset ?? {} };
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
-  const scene = process.argv[2];
-  const figures = scene && scene !== 'hash-ring' ? [{ scene, preset: {} }] : undefined;
+  const [scene, entryId] = process.argv.slice(2);
+  let figures;
+  try {
+    if (entryId) figures = [figureFor(scene, entryId)];
+    else if (scene && scene !== 'hash-ring') figures = [figureFor(scene)];
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
   const fixtures = !!scene && fs.existsSync(path.join(FIXTURES, 'scenes', `${scene}.js`));
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => process.exit(0));   // so the temp folder is removed
   const { url } = await startHarness({ figures, fixtures, port: 8900 });

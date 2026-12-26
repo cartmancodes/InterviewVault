@@ -31,7 +31,7 @@ export function createKit(THREE) {
   const own = resource => (owned.add(resource), resource);
   const release = resource => { if (owned.delete(resource)) resource.dispose(); };
 
-  function stage(host, { label, radius }) {
+  function stage(host, { label, radius, floor = 'polar' }) {
     const hintId = uid('sandbox-hint');
     const el = h('div', 'sandbox-stage');
     el.tabIndex = 0;
@@ -58,7 +58,10 @@ export function createKit(THREE) {
     const sun = new THREE.DirectionalLight(0xffffff, 1.1);
     sun.position.set(-4, 9, 6);
     scene.add(sun);
-    const grid = new THREE.PolarGridHelper(radius + 3, 20, 6, 96, BLUEPRINT.grid, BLUEPRINT.gridMinor);
+    const reach = radius + 3;
+    const grid = floor === 'grid'
+      ? new THREE.GridHelper(2 * reach, 2 * reach, BLUEPRINT.grid, BLUEPRINT.gridMinor)
+      : new THREE.PolarGridHelper(reach, 20, 6, 96, BLUEPRINT.grid, BLUEPRINT.gridMinor);
     grid.position.y = -0.01;
     scene.add(grid);
 
@@ -283,6 +286,47 @@ export function createKit(THREE) {
           input,
           get value() { return stops[index]; },
           set(stop) { const i = stops.indexOf(stop); if (i >= 0) show(i); },
+          onChange(fn) { listeners.push(fn); },
+          disable(disabled) { input.disabled = disabled; },
+        };
+      },
+      choice({ name, label, options, value }) {
+        const group = uid('sandbox-choice');
+        const fieldset = add(h('fieldset', 'sandbox-choice'));
+        fieldset.dataset.control = name;
+        fieldset.append(h('legend', '', label));
+        const inputs = options.map(option => {
+          const text = h('label');
+          const input = h('input');
+          Object.assign(input, { type: 'radio', name: group, value: option.value });
+          text.append(input, h('span', '', option.label));
+          fieldset.append(text);
+          return input;
+        });
+        const listeners = [];
+        const find = v => inputs.find(input => input.value === v);
+        (find(value) ?? inputs[0]).checked = true;
+        for (const input of inputs) input.addEventListener('change', () => { for (const fn of listeners) fn(input.value); });
+        return {
+          inputs,
+          get value() { return inputs.find(input => input.checked).value; },
+          set(v) { const input = find(v); if (input) input.checked = true; },
+          onChange(fn) { listeners.push(fn); },
+          disable(values) { for (const input of inputs) input.disabled = values.includes(input.value); },
+        };
+      },
+      toggle({ name, label, checked }) {
+        const wrap = add(h('label', 'sandbox-switch'));
+        const input = h('input');
+        Object.assign(input, { type: 'checkbox', checked: !!checked });
+        input.dataset.control = name;
+        wrap.append(input, h('span', '', label));
+        const listeners = [];
+        input.addEventListener('change', () => { for (const fn of listeners) fn(input.checked); });
+        return {
+          input,
+          get checked() { return input.checked; },
+          set(on) { input.checked = !!on; },
           onChange(fn) { listeners.push(fn); },
         };
       },
