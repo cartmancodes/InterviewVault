@@ -634,7 +634,10 @@ test('every generated figure matches its model', async () => {
     // Each bar, left to right, says what its tally row says, and stands in proportion.
     const tagged = (tag, size) => [...svg.matchAll(new RegExp(`<${tag} x="([\\d.]+)" y="([\\d.]+)" font-size="${size}"[^>]*>([^<]*)</${tag}>`, 'g'))]
       .map(m => ({ x: Number(m[1]), y: Number(m[2]), words: decode(m[3]) }));
-    const said_ = rows.map(row => { const [shard, count, , share, hot = 0] = digits(row); return { shard, count, share, hot }; });
+    // The shard rows, then the hot key's own row, whose sentence the description carries.
+    assert.equal(rows.length, start.shards + (start.hotShare ? 1 : 0), `${e.id}: tally rows`);
+    if (start.hotShare) assert.ok(desc[0].includes(`${rows.at(-1)}.`), `${e.id}: the description lacks the hot key's row`);
+    const said_ = rows.slice(0, start.shards).map((row, i) => { const [shard, count, , share] = digits(row); return { shard, count, share, hot: start.hotCounts()[i] }; });
     const [counts, shares, names] = [tagged('text', 26), tagged('text', 18).filter(t => /^\d+%$/.test(t.words)), tagged('text', 19)];
     assert.deepEqual(counts.map(t => t.words), said_.map(r => String(r.count)), `${e.id}: bar counts`);
     assert.deepEqual(shares.map(t => t.words), said_.map(r => `${r.share}%`), `${e.id}: bar shares`);

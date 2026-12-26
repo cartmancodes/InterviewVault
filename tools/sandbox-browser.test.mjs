@@ -738,6 +738,11 @@ test('shard-load controls have names and the status is announced', () => loadPag
   assert.match(words.stage, /^4 partitions side by side, each a stack with one coin per record\. /);
   assert.equal(words.note, 'A made-up sample of records. Sub-keys are placed by a real hash, so two can land on the same partition. Yellow coins are records for the hot key.');
   assert.doesNotMatch(words.text, /shard|request/i);
+  // The hot key's own row is last, and its swatch is the yellow of the hot coins.
+  const rgb = hex => `rgb(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
+  const swatches = await page.$$eval('.sandbox-tally-row', rows => rows.map(r => [r.children[1].textContent, getComputedStyle(r.querySelector('.sandbox-swatch')).backgroundColor]));
+  assert.deepEqual(swatches.at(-1), ['The hot key: 110 of 200 records, on Partition 3', rgb(ACCENT)]);
+  assert.ok(swatches.slice(0, -1).every(([, colour]) => colour !== rgb(ACCENT)), 'a partition row is yellow');
   await choose(figure, 'strategy', 'none'); model.setStrategy('none');
   assert.deepEqual(await shown(page), loadSaid(model));
   assert.match((await shown(page)).rest, /no longer arrive in order/);

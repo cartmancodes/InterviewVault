@@ -1,7 +1,7 @@
 // Rules of the shard-load sandbox: where each request lands under a shard key.
 // No DOM and no three.js: the scene reads this state and draws it, and the tests
 // and the calibration script import it directly.
-import { COLORS } from '../kit.js';
+import { COLORS, ACCENT } from '../kit.js';
 import { hash32, stream, pick } from '../seeded.js';
 
 // `keys` is the id pool: large enough that hashing it puts about a quarter of the ids
@@ -246,12 +246,26 @@ export function describe(s) {
   return sentence(`${counted(s.total, s.item)} on ${counted(s.shards, s.unit)}.`, hotNote(s), busyLine(s), 'Change the key and watch the stacks.');
 }
 
+// Where the hot key's requests are, in words: "Shard 3", "Shards 1, 3 and 4", "both
+// shards" or "all 4 shards".
+function hotPlaces(s, hot) {
+  const on = hot.flatMap((n, i) => n ? [i + 1] : []);
+  if (on.length === s.shards) return s.shards === 2 ? `both ${plural(s.unit)}` : `all ${counted(s.shards, s.unit)}`;
+  const list = on.length === 1 ? `${on[0]}` : `${on.slice(0, -1).join(', ')} and ${on.at(-1)}`;
+  return `${capital(on.length === 1 ? s.unit : plural(s.unit))} ${list}`;
+}
+
+// One row per shard, then, when there are any, one for the hot key in the accent: the
+// words say where the yellow coins are, so the colour is never the only sign.
 export function tallyRows(s) {
-  const counts = s.counts(), hot = s.hotCounts(), most = Math.max(1, ...counts);
-  // The words say where the hot key is, so the yellow coins are never the only sign.
-  return counts.map((count, i) => ({
+  const counts = s.counts(), most = Math.max(1, ...counts);
+  const rows = counts.map((count, i) => ({
     id: `${s.unit}-${i + 1}`, color: COLORS[0],
-    text: `${name(s, i)} holds ${count} of ${counted(s.total, s.item)}, ${percent(count / s.total)}%${hot[i] ? `, ${hot[i]} for the hot key` : ''}`,
+    text: `${name(s, i)} holds ${count} of ${counted(s.total, s.item)}, ${percent(count / s.total)}%`,
     fraction: count / most,
   }));
+  const hot = s.hotCounts(), hotCount = hot.reduce((a, b) => a + b, 0);
+  if (hotCount) rows.push({ id: 'hot', color: ACCENT,
+    text: `The hot key: ${hotCount} of ${counted(s.total, s.item)}, on ${hotPlaces(s, hot)}`, fraction: hotCount / s.total });
+  return rows;
 }

@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { create, describe, tallyRows, headline, LIMITS, STRATEGIES, CATEGORY_WEIGHTS, SEED } from './template/sandbox/scenes/shard-load.model.js';
 import { hash32, stream, pick } from './template/sandbox/seeded.js';
-import { COLORS } from './template/sandbox/kit.js';
+import { COLORS, ACCENT } from './template/sandbox/kit.js';
 import { chooseSeed, calibrate } from './calibrate-sandbox.mjs';
 
 const make = (preset = {}) => create({ strategies: STRATEGIES, ...preset });
@@ -233,8 +233,10 @@ test('sentences: hot share 0 never mentions a hot key; singulars are right at 1 
   assert.match(describe(words).rest, /\b1 partition\b/);
   words.send();
   assert.match(describe(words).strong, /^100 more records, 300 in all\./);
-  assert.deepEqual(tallyRows(words).map(r => r.text.split(' ')[0]), Array(4).fill('Partition'));
-  assert.ok(tallyRows(words).every(r => /^Partition \d holds \d+ of 300 records, \d+%(, \d+ for the hot key)?$/.test(r.text)));
+  assert.deepEqual(tallyRows(words).map(r => r.text.split(' ')[0]), [...Array(4).fill('Partition'), 'The']);
+  const [shardRows, hotRow] = [tallyRows(words).slice(0, 4), tallyRows(words)[4]];
+  assert.ok(shardRows.every(r => /^Partition \d holds \d+ of 300 records, \d+%$/.test(r.text)));
+  assert.match(hotRow.text, /^The hot key: \d+ of 300 records, on (Partition \d|Partitions [\d, ]+ and \d|all 4 partitions)$/);
   assert.doesNotMatch(JSON.stringify([describe(words), tallyRows(words)]), /shard|request/i);
 });
 
@@ -245,8 +247,7 @@ test('a shard with one request still reads in the total\'s noun', () => {
     s.counts().forEach((n, i) => { if (n === 1) found ??= { s, i }; });
   }
   assert.ok(found, 'no state leaves a shard with one request');
-  const hot = found.s.hotCounts()[found.i] ? `, 1 for the hot key` : '';
-  assert.equal(tallyRows(found.s)[found.i].text, `Shard ${found.i + 1} holds 1 of 200 requests, 1%${hot}`);
+  assert.equal(tallyRows(found.s)[found.i].text, `Shard ${found.i + 1} holds 1 of 200 requests, 1%`);
 });
 
 test('each strategy\'s sentences are true of it, with and without a hot key', () => {
@@ -329,16 +330,15 @@ test('every number in describe and tallyRows equals the model\'s own', () => {
     for (const hotShare of LIMITS.hotStops) for (const split of LIMITS.splitStops) {
       const s = make({ strategy, shards, hotShare, split });
       const busy = () => { const b = s.busiest(); return [b.shard + 1, b.count, s.total, percent(b.share)]; };
-      const rows = tallyRows(s);
-      assert.equal(rows.length, shards);
+      const all = tallyRows(s), rows = all.slice(0, shards);
+      assert.equal(all.length, shards + (s.hotCounts().some(Boolean) ? 1 : 0));
       rows.forEach((row, i) => {
-        const hot = s.hotCounts()[i];
-        assert.deepEqual(numbers(row.text), [i + 1, s.counts()[i], s.total, percent(s.counts()[i] / s.total), ...(hot ? [hot] : [])], row.text);
+        assert.deepEqual(numbers(row.text), [i + 1, s.counts()[i], s.total, percent(s.counts()[i] / s.total)], row.text);
         assert.equal(row.color, COLORS[0]);
         assert.equal(row.fraction, s.counts()[i] / Math.max(...s.counts()));
         assert.ok(row.id);
       });
-      assert.equal(new Set(rows.map(r => r.id)).size, shards);
+      assert.equal(new Set(all.map(r => r.id)).size, all.length);
       s.reset();
       assert.deepEqual(numbers(describe(s).strong), [s.total, shards]);
       const split_ = () => s.strategy === 'hash' && s.hotShare && s.split > 1 ? [s.fanout().shards] : [];
@@ -421,30 +421,35 @@ test('calibrate names the middle half and the seed it picked, and refuses an unk
   assert.match(ok.stdout, new RegExp(`seed: ${result.seed}\\b`));
 });
 
-test('each tally row says how many of its requests are for the hot key, and only when there are some', () => {
-  let withHot = 0, without = 0, spread = 0;
+test('the hot key has its own tally row, saying how many requests it has and which shards hold them', () => {
+  const list = ns => ns.length === 1 ? `${ns[0]}` : `${ns.slice(0, -1).join(', ')} and ${ns.at(-1)}`;
+  const where = (s, hot) => {
+    const on = hot.flatMap((n, i) => n ? [i + 1] : []);
+    if (on.length === s.shards) return s.shards === 2 ? 'both shards' : `all ${s.shards} shards`;
+    return `${on.length === 1 ? 'Shard' : 'Shards'} ${list(on)}`;
+  };
+  const seen = new Set();
   for (const strategy of STRATEGIES) for (const shards of LIMITS.shardStops) {
     for (const hotShare of LIMITS.hotStops) for (const split of LIMITS.splitStops) {
       const s = make({ strategy, shards, hotShare, split });
       for (let round = 0; round < 2; round++) {
-        const hot = s.hotCounts(), rows = tallyRows(s);
-        rows.forEach((row, i) => {
-          if (hot[i]) {
-            withHot++;
-            assert.ok(row.text.endsWith(`, ${hot[i]} for the hot key`), row.text);
-          } else {
-            without++;
-            assert.doesNotMatch(row.text, /hot/, row.text);
-          }
-        });
-        if (hot.filter(Boolean).length > 1) spread++;
-        assert.equal(rows.filter(r => /hot key/.test(r.text)).length, hot.filter(Boolean).length);
-        if (hotShare === 0) assert.ok(rows.every(r => !/hot/.test(r.text)), 'a hot share of 0 still named the hot key');
+        const hot = s.hotCounts(), total = hot.reduce((a, b) => a + b, 0), rows = tallyRows(s);
+        rows.slice(0, shards).forEach(row => assert.doesNotMatch(row.text, /hot/, row.text));
+        if (hotShare === 0) assert.equal(total, 0);
+        if (total === 0) assert.equal(rows.length, shards, 'a hot-key row with no hot requests');
+        else {
+          assert.equal(rows.length, shards + 1);
+          const row = rows.at(-1), named = where(s, hot);
+          assert.deepEqual({ id: row.id, color: row.color }, { id: 'hot', color: ACCENT });
+          assert.equal(row.text, `The hot key: ${total} of ${s.total} requests, on ${named}`);
+          assert.equal(row.fraction, total / s.total);
+          seen.add(named.split(' ')[0]);
+        }
         s.send();
       }
     }
   }
-  assert.ok(withHot && without && spread, 'the sweep never put the hot key on several shards');
+  assert.deepEqual([...seen].sort(), ['Shard', 'Shards', 'all', 'both'], 'the sweep missed a way of naming where the hot key is');
 });
 
 test('the seed is typical', async () => {
@@ -455,8 +460,9 @@ test('the start state reads as pinned', () => {
   assert.deepEqual(tallyRows(create()).map(r => r.text), [
     'Shard 1 holds 33 of 200 requests, 17%',
     'Shard 2 holds 36 of 200 requests, 18%',
-    'Shard 3 holds 89 of 200 requests, 45%, 55 for the hot key',
+    'Shard 3 holds 89 of 200 requests, 45%',
     'Shard 4 holds 42 of 200 requests, 21%',
+    'The hot key: 55 of 200 requests, on Shard 3',
   ]);
   assert.deepEqual(describe(create()), {
     strong: '200 requests on 4 shards.',
