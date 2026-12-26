@@ -1,0 +1,309 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { create, describe, tallyRows, headline, LIMITS, STRATEGIES, CATEGORY_WEIGHTS, SEED } from './template/sandbox/scenes/shard-load.model.js';
+import { hash32 } from './template/sandbox/seeded.js';
+import { COLORS } from './template/sandbox/kit.js';
+import { chooseSeed, calibrate } from './calibrate-sandbox.mjs';
+
+const make = (preset = {}) => create({ strategies: STRATEGIES, ...preset });
+const sum = list => list.reduce((a, b) => a + b, 0);
+const numbers = text => (text.match(/\d+/g) ?? []).map(Number);
+const percent = fraction => Math.round(fraction * 100);
+
+test('the limits and the category weights are the pinned ones', () => {
+  assert.deepEqual(LIMITS, { shardStops: [2, 3, 4, 6, 8], hotStops: [0, 10, 25, 50], splitStops: [1, 2, 4, 8],
+    batch: 100, startRequests: 200, maxRequests: 600, keys: 200 });
+  assert.deepEqual(STRATEGIES, ['hash', 'time', 'category', 'none']);
+  assert.deepEqual(CATEGORY_WEIGHTS, [40, 20, 12, 10, 8, 5, 3, 2]);
+});
+
+test('counts sum to the total for every strategy, shard count, hot share and split', () => {
+  for (const strategy of STRATEGIES) for (const shards of LIMITS.shardStops) {
+    for (const hotShare of LIMITS.hotStops) for (const split of LIMITS.splitStops) {
+      const s = make({ strategy, shards, hotShare, split });
+      for (;;) {
+        const where = `${strategy} ${shards} ${hotShare} ${split} at ${s.total}`;
+        assert.equal(s.counts().length, shards, where);
+        assert.equal(sum(s.counts()), s.total, where);
+        assert.ok(s.hotCounts().every((n, i) => n <= s.counts()[i]), where);
+        assert.equal(s.placements().length, s.total, where);
+        assert.equal(sum(s.placements().map(p => p.hot ? 1 : 0)), sum(s.hotCounts()), where);
+        const { count, shard, share } = s.busiest();
+        assert.equal(count, Math.max(...s.counts()), where);
+        assert.equal(s.counts()[shard], count, where);
+        assert.equal(share, count / s.total, where);
+        if (!s.send()) break;
+      }
+    }
+  }
+});
+
+test('the same seed gives the same counts, and reset restores the start', () => {
+  const a = make({ seed: 'seed-7' }), b = make({ seed: 'seed-7' }), c = make({ seed: 'seed-8' });
+  assert.deepEqual(a.counts(), b.counts());
+  assert.notDeepEqual(a.counts(), c.counts());
+  const start = { counts: a.counts(), words: describe(a), rows: tallyRows(a), placements: a.placements() };
+  a.setStrategy('time'); a.setShards(8); a.setHotShare(50); a.setSplit(1); a.send();
+  assert.notDeepEqual(a.counts(), start.counts);
+  const before = a.version;
+  a.reset();
+  assert.ok(a.version > before);
+  assert.deepEqual({ strategy: a.strategy, shards: a.shards, hotShare: a.hotShare, split: a.split, total: a.total },
+    { strategy: 'hash', shards: 4, hotShare: 25, split: 1, total: 200 });
+  assert.deepEqual(a.counts(), start.counts);
+  assert.deepEqual(describe(a), start.words);
+  assert.deepEqual(tallyRows(a), start.rows);
+  assert.deepEqual(a.placements(), start.placements);
+});
+
+test('changing a knob re-routes the same requests', () => {
+  const s = make();
+  const before = s.placements();
+  s.setShards(8);
+  const after = s.placements();
+  assert.equal(after.length, before.length);
+  assert.deepEqual(after.map(p => p.id), before.map(p => p.id));
+  assert.deepEqual(after.map(p => p.hot), before.map(p => p.hot));
+  s.setShards(4);
+  assert.deepEqual(s.placements(), before);
+  s.setHotShare(50);
+  assert.ok(s.placements().filter(p => p.hot).length > before.filter(p => p.hot).length);
+});
+
+test('create({}) and create() are the same', () => {
+  const a = create(), b = create({});
+  assert.deepEqual(a.counts(), b.counts());
+  assert.deepEqual(describe(a), describe(b));
+  assert.equal(a.seed ?? SEED, SEED);
+});
+
+test('hash puts an ordinary request on hash32(key) and a hot one on its sub-key', () => {
+  const s = make({ hotShare: 25, split: 1 });
+  const hotShard = hash32('hot') % 4;
+  for (const p of s.placements().filter(p => p.hot)) assert.equal(p.shard, hotShard);
+  const split = make({ hotShare: 25, split: 4 });
+  const hot = split.placements().filter(p => p.hot);
+  hot.forEach((p, turn) => assert.equal(p.shard, hash32(`hot-${turn % 4}`) % 4));
+});
+
+test('time order sends everything to the last shard; no key spreads within one request of even', () => {
+  for (const shards of LIMITS.shardStops) for (const hotShare of LIMITS.hotStops) {
+    const time = make({ strategy: 'time', shards, hotShare });
+    for (;;) {
+      assert.deepEqual(time.counts(), [...Array(shards - 1).fill(0), time.total]);
+      assert.ok(time.placements().every(p => p.shard === shards - 1));
+      if (!time.send()) break;
+    }
+    const none = make({ strategy: 'none', shards, hotShare });
+    for (;;) {
+      const counts = none.counts();
+      assert.ok(Math.max(...counts) - Math.min(...counts) <= 1, `${shards} ${none.total}`);
+      none.placements().forEach((p, i) => assert.equal(p.shard, i % shards));
+      if (!none.send()) break;
+    }
+  }
+});
+
+test('category sends a request to its category modulo the shard count, a hot one to one drawn category', () => {
+  const s = make({ strategy: 'category', hotShare: 50 });
+  const hot = new Set(s.placements().filter(p => p.hot).map(p => p.shard));
+  assert.equal(hot.size, 1);
+  assert.ok(s.placements().filter(p => !p.hot).some(p => p.shard !== [...hot][0]));
+  // the drawn category is typical of the seed, not fixed to the largest: it varies across seeds
+  const drawn = new Set(Array.from({ length: 40 }, (_, i) =>
+    make({ strategy: 'category', hotShare: 50, shards: 8, seed: `seed-${i}` }).placements().find(p => p.hot).shard));
+  assert.ok(drawn.size > 1, 'the hot category never changes with the seed');
+});
+
+test('more shards do not cool a hot key', () => {
+  for (const strategy of ['hash', 'time', 'category']) for (const shards of LIMITS.shardStops) {
+    const s = make({ strategy, shards, hotShare: 50, split: 1 });
+    assert.equal(s.hotCounts().filter(n => n > 0).length, 1, `${strategy} ${shards}`);
+    assert.ok(sum(s.hotCounts()) > 0);
+  }
+});
+
+test('splitting the hot key divides it across at most k shards, and fanout reports the distinct shards', () => {
+  for (const shards of LIMITS.shardStops) for (const split of LIMITS.splitStops) {
+    const s = make({ shards, split, hotShare: 50 });
+    const distinct = new Set(Array.from({ length: split }, (_, j) => hash32(split === 1 ? 'hot' : `hot-${j}`) % shards));
+    assert.deepEqual(s.fanout(), { subKeys: split, shards: distinct.size }, `${shards} ${split}`);
+    assert.equal(s.hotCounts().filter(n => n > 0).length, distinct.size, `${shards} ${split}`);
+    assert.ok(s.fanout().shards <= Math.min(split, shards));
+  }
+  const collides = [];
+  for (const shards of LIMITS.shardStops) for (const split of LIMITS.splitStops) {
+    if (make({ shards, split }).fanout().shards < split) collides.push([shards, split]);
+  }
+  assert.ok(collides.length > 0, 'no shard count and split makes two sub-keys share a shard');
+  const [shards, split] = collides[0];
+  const s = make({ shards, split, hotShare: 50 });
+  assert.ok(s.fanout().shards < split);
+  assert.equal(s.setSplit(split).kind, 'split');
+});
+
+test('split applies only under hash; elsewhere fanout is one and setSplit is refused', () => {
+  for (const strategy of ['time', 'category', 'none']) {
+    const s = make({ strategy, split: 4 });
+    assert.deepEqual(s.fanout(), { subKeys: 1, shards: 1 });
+    const version = s.version, counts = s.counts();
+    assert.equal(s.setSplit(2), null);
+    assert.equal(s.version, version);
+    assert.deepEqual(s.counts(), counts);
+  }
+  const s = make({ split: 4 });
+  s.setStrategy('time'); s.setStrategy('hash');
+  assert.equal(s.split, 4);
+  assert.throws(() => s.setSplit(3), RangeError);
+});
+
+test('limits: send returns null at 600 and changes nothing; out-of-range presets throw RangeError', () => {
+  const s = make();
+  const totals = [];
+  for (let r = s.send(); r; r = s.send()) totals.push(r.total);
+  assert.deepEqual(totals, [300, 400, 500, 600]);
+  const { version, last, counts } = { version: s.version, last: s.last, counts: s.counts() };
+  assert.equal(s.send(), null);
+  assert.deepEqual({ version: s.version, last: s.last, counts: s.counts(), total: s.total }, { version, last, counts, total: 600 });
+  for (const bad of [{ shards: 5 }, { shards: 1 }, { hotShare: 30 }, { split: 3 }, { strategy: 'range' },
+    { strategies: ['hash', 'range'] }, { strategies: ['time'] }, { bogus: 1 }]) {
+    assert.throws(() => create(bad), RangeError, JSON.stringify(bad));
+  }
+  assert.throws(() => create({ colour: 'red' }), error => error instanceof RangeError && /colour/.test(error.message));
+  for (const call of [s => s.setShards(5), s => s.setHotShare(30), s => s.setSplit(3), s => s.setStrategy('range')]) {
+    assert.throws(() => call(make()), RangeError);
+  }
+  assert.throws(() => make({ strategies: ['hash', 'time'] }).setStrategy('category'), RangeError);
+});
+
+test('every change raises the version and is the last action', () => {
+  const s = make();
+  const kinds = [];
+  for (const act of [s => s.setStrategy('time'), s => s.setShards(6), s => s.setHotShare(10), s => s.setStrategy('hash'),
+    s => s.setSplit(2), s => s.send(), s => s.reset()]) {
+    const version = s.version;
+    act(s);
+    assert.ok(s.version > version);
+    kinds.push(s.last.kind);
+  }
+  assert.deepEqual(kinds, ['strategy', 'shards', 'hot', 'strategy', 'split', 'send', 'reset']);
+});
+
+test('sentences: hot share 0 never mentions a hot key; singulars are right at 1 sub-key and 1 shard; the unit and item words follow the preset', () => {
+  for (const strategy of STRATEGIES) {
+    const s = make({ strategy, hotShare: 0 });
+    const acts = [s => s.reset(), s => s.setStrategy(strategy), s => s.setShards(3), s => s.setHotShare(0), s => s.setSplit(2), s => s.send()];
+    for (const act of acts) {
+      act(s);
+      const { strong, rest } = describe(s);
+      assert.doesNotMatch(`${strong} ${rest}`, /hot|sub-key/i, `${strategy} ${s.last.kind}`);
+    }
+  }
+  const one = make({ hotShare: 25, split: 1 });
+  one.setSplit(1);
+  assert.match(describe(one).strong, /^1 sub-key\b/);
+  assert.match(describe(one).rest, /\b1 shard\b/);
+  assert.doesNotMatch(describe(one).rest, /1 shards|1 sub-keys/);
+  const two = make({ hotShare: 25 });
+  two.setSplit(2);
+  assert.match(describe(two).strong, /^2 sub-keys\b/);
+  const words = make({ unit: 'partition', item: 'record', hotShare: 25 });
+  assert.match(describe(words).strong, /^200 records on 4 partitions\./);
+  assert.match(describe(words).rest, /Partition \d is busiest/);
+  words.setSplit(1);
+  assert.match(describe(words).rest, /\b1 partition\b/);
+  words.send();
+  assert.match(describe(words).strong, /^100 more records, 300 in all\./);
+  assert.deepEqual(tallyRows(words).map(r => r.text.split(' ')[0]), Array(4).fill('Partition'));
+  assert.ok(tallyRows(words).every(r => /records?, \d+%$/.test(r.text)));
+  assert.doesNotMatch(JSON.stringify([describe(words), tallyRows(words)]), /shard|request/i);
+});
+
+test('the sentence follows the last action, even when the counts do not change', () => {
+  const s = make({ strategy: 'time' });
+  const seen = new Set();
+  for (const hot of [10, 25, 50]) { s.setHotShare(hot); seen.add(JSON.stringify(describe(s))); }
+  assert.equal(seen.size, 3);
+});
+
+test('every number in describe and tallyRows equals the model\'s own', () => {
+  const unitCount = n => n;
+  for (const strategy of STRATEGIES) for (const shards of LIMITS.shardStops) {
+    for (const hotShare of LIMITS.hotStops) for (const split of LIMITS.splitStops) {
+      const s = make({ strategy, shards, hotShare, split });
+      const busy = () => { const b = s.busiest(); return [b.shard + 1, b.count, s.total, percent(b.share)]; };
+      const rows = tallyRows(s);
+      assert.equal(rows.length, shards);
+      rows.forEach((row, i) => {
+        assert.deepEqual(numbers(row.text), [i + 1, s.counts()[i], s.total, percent(s.counts()[i] / s.total)], row.text);
+        assert.equal(row.color, COLORS[0]);
+        assert.equal(row.fraction, s.counts()[i] / Math.max(...s.counts()));
+        assert.ok(row.id);
+      });
+      assert.equal(new Set(rows.map(r => r.id)).size, shards);
+      s.reset();
+      assert.deepEqual(numbers(describe(s).strong), [s.total, shards]);
+      const split_ = () => s.strategy === 'hash' && s.hotShare && s.split > 1 ? [s.fanout().shards] : [];
+      assert.deepEqual(numbers(describe(s).rest), [...split_(), ...busy()]);
+      s.setStrategy(strategy);
+      assert.deepEqual(numbers(describe(s).strong), [percent(s.busiest().share)]);
+      assert.deepEqual(numbers(describe(s).rest), split_());
+      s.setShards(shards);
+      assert.deepEqual(numbers(describe(s).strong), [shards]);
+      s.setHotShare(hotShare);
+      assert.deepEqual(numbers(describe(s).strong), hotShare ? [hotShare] : []);
+      assert.deepEqual(numbers(describe(s).rest), [...split_(), ...busy()]);
+      if (strategy === 'hash') {
+        s.setSplit(split);
+        assert.deepEqual(numbers(describe(s).strong), hotShare ? [split] : []);
+        const rest = numbers(describe(s).rest);
+        assert.deepEqual(rest, hotShare ? [s.fanout().shards, ...busy()] : busy());
+      }
+      const sent = s.send();
+      assert.deepEqual(numbers(describe(s).strong), [sent.added, s.total]);
+      assert.deepEqual(numbers(describe(s).rest), [...split_(), ...busy()]);
+      assert.equal(unitCount(sent.added), LIMITS.batch);
+    }
+  }
+});
+
+test('headline is the busiest share at the default start state', () => {
+  assert.equal(headline('seed-3'), create({ seed: 'seed-3' }).busiest().share);
+});
+
+test('calibrate names the middle half and the seed it picked, and refuses an unknown scene', async () => {
+  const result = await calibrate('shard-load');
+  assert.equal(result.seeds, 1000);
+  assert.ok(result.low <= result.value && result.value <= result.high);
+  assert.match(result.seed, /^seed-\d+$/);
+  const values = Array.from({ length: 1000 }, (_, i) => headline(`seed-${i}`));
+  assert.equal(values[Number(result.seed.slice(5))], result.value);
+  assert.ok(values.slice(0, Number(result.seed.slice(5))).every(v => v < result.low || v > result.high), 'a lower seed is also typical');
+  await assert.rejects(calibrate('no-such-scene'), /no-such-scene/);
+  await assert.rejects(calibrate('../seeded'), /unknown scene/);
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL('./calibrate-sandbox.mjs', import.meta.url)), 'no-such-scene'], { encoding: 'utf8' });
+  assert.notEqual(run.status, 0);
+  assert.match(run.stderr, /no-such-scene/);
+  const ok = spawnSync(process.execPath, [fileURLToPath(new URL('./calibrate-sandbox.mjs', import.meta.url)), 'shard-load'], { encoding: 'utf8' });
+  assert.equal(ok.status, 0);
+  assert.match(ok.stdout, new RegExp(`seed: ${result.seed}\\b`));
+});
+
+test('the seed is typical', async () => {
+  assert.equal(SEED, await chooseSeed('shard-load'));
+});
+
+test('the start state reads as pinned', () => {
+  assert.deepEqual(tallyRows(create()).map(r => r.text), [
+    'Shard 1 holds 30 of 200 requests, 15%',
+    'Shard 2 holds 53 of 200 requests, 27%',
+    'Shard 3 holds 82 of 200 requests, 41%',
+    'Shard 4 holds 35 of 200 requests, 18%',
+  ]);
+  assert.deepEqual(describe(create()), {
+    strong: '200 requests on 4 shards.',
+    rest: 'The hot key stays on one shard. Shard 3 is busiest with 82 of 200, 41%. Change the key and watch the stacks.',
+  });
+});

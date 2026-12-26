@@ -1,0 +1,228 @@
+// Rules of the shard-load sandbox: where each request lands under a shard key.
+// No DOM and no three.js: the scene reads this state and draws it, and the tests
+// and the calibration script import it directly.
+import { COLORS } from '../kit.js';
+import { hash32, stream, pick } from '../seeded.js';
+
+export const LIMITS = { shardStops: [2, 3, 4, 6, 8], hotStops: [0, 10, 25, 50], splitStops: [1, 2, 4, 8],
+  batch: 100, startRequests: 200, maxRequests: 600, keys: 200 };
+export const STRATEGIES = ['hash', 'time', 'category', 'none'];
+// How often each of the eight categories turns up, in percent.
+export const CATEGORY_WEIGHTS = [40, 20, 12, 10, 8, 5, 3, 2];
+// Chosen to be typical, not flattering: `node tools/calibrate-sandbox.mjs shard-load`
+// measures the busiest shard's share at the start state for seed-0 to seed-999
+// and picks the lowest seed inside the middle half. Over the 1,000 seeds the
+// share ran from 0.31 to 0.53, with [Q1, median, Q3] = [0.38, 0.405, 0.43];
+// seed-1 gives 0.41 (82 of 200 requests on one of four shards).
+export const SEED = 'seed-1';
+
+const LABELS = { hash: 'Hashed id', time: 'Time-ordered key', category: 'Category', none: 'No key' };
+const PRESET_FIELDS = ['strategy', 'strategies', 'shards', 'hotShare', 'split', 'unit', 'item', 'labels', 'seed'];
+
+const within = (stops, value, name) => {
+  if (!stops.includes(value)) throw new RangeError(`${name} must be one of ${stops.join(', ')}`);
+};
+
+// The request list for a seed, generated once: a key, a category and a roll for
+// each of the longest run's requests, after the one hot category. Changing a
+// knob re-routes these same requests.
+function requestsFor(seed) {
+  const next = stream(seed);
+  const hotCategory = pick(next, CATEGORY_WEIGHTS);
+  const list = Array.from({ length: LIMITS.maxRequests }, () => ({
+    key: Math.floor(next() * LIMITS.keys), category: pick(next, CATEGORY_WEIGHTS), roll: next(),
+  }));
+  return { hotCategory, list };
+}
+
+// The shard a hot key (or one of its sub-keys) hashes to.
+const subKeyShard = (j, split, shards) => hash32(split === 1 ? 'hot' : `hot-${j}`) % shards;
+
+class Load {
+  constructor(start, seed) {
+    this.initial = { ...start };
+    this.seed = seed;
+    Object.assign(this, { strategies: start.strategies, unit: start.unit, item: start.item, labels: start.labels });
+    const { hotCategory, list } = requestsFor(seed);
+    this.hotCategory = hotCategory;
+    this.requests = list;
+    this.version = 0;
+    this.restore();
+    this.last = null;
+  }
+
+  restore() {
+    const { strategy, shards, hotShare, split } = this.initial;
+    Object.assign(this, { strategy, shards, hotShare, split, total: LIMITS.startRequests });
+  }
+
+  changed(report) {
+    this.version++;
+    this.last = report;
+    return report;
+  }
+
+  // Where each of the requests so far lands, with its height in that shard's stack.
+  placements() {
+    if (this.cacheVersion !== this.version) {
+      const { strategy, shards, hotShare, split } = this;
+      const height = Array(shards).fill(0);
+      let hotTurn = 0;
+      this.cache = this.requests.slice(0, this.total).map((r, id) => {
+        const hot = r.roll < hotShare / 100;
+        let shard;
+        if (strategy === 'hash') shard = hot ? subKeyShard(hotTurn++ % split, split, shards) : hash32(`key-${r.key}`) % shards;
+        else if (strategy === 'time') shard = shards - 1;
+        else if (strategy === 'category') shard = (hot ? this.hotCategory : r.category) % shards;
+        else shard = id % shards;
+        return { id, shard, slot: height[shard]++, hot };
+      });
+      this.cacheVersion = this.version;
+    }
+    return this.cache.map(p => ({ ...p }));
+  }
+
+  counts() {
+    const counts = Array(this.shards).fill(0);
+    for (const p of this.placements()) counts[p.shard]++;
+    return counts;
+  }
+
+  hotCounts() {
+    const counts = Array(this.shards).fill(0);
+    for (const p of this.placements()) if (p.hot) counts[p.shard]++;
+    return counts;
+  }
+
+  // The fullest shard, the first one on a tie, and its share of all requests.
+  busiest() {
+    const counts = this.counts();
+    const count = Math.max(...counts);
+    return { shard: counts.indexOf(count), count, share: count / this.total };
+  }
+
+  // What reading the hot key costs: how many sub-keys, on how many distinct shards.
+  fanout() {
+    if (this.strategy !== 'hash') return { subKeys: 1, shards: 1 };
+    const where = new Set(Array.from({ length: this.split }, (_, j) => subKeyShard(j, this.split, this.shards)));
+    return { subKeys: this.split, shards: where.size };
+  }
+
+  setStrategy(strategy) {
+    if (!this.strategies.includes(strategy)) throw new RangeError(`strategy must be one of ${this.strategies.join(', ')}`);
+    this.strategy = strategy;
+    return this.changed({ kind: 'strategy' });
+  }
+
+  setShards(n) {
+    within(LIMITS.shardStops, n, 'shards');
+    this.shards = n;
+    return this.changed({ kind: 'shards' });
+  }
+
+  setHotShare(percent) {
+    within(LIMITS.hotStops, percent, 'hot share');
+    this.hotShare = percent;
+    return this.changed({ kind: 'hot' });
+  }
+
+  // Only the hash strategy can split a key; under any other it is refused.
+  setSplit(k) {
+    if (this.strategy !== 'hash') return null;
+    within(LIMITS.splitStops, k, 'split');
+    this.split = k;
+    return this.changed({ kind: 'split' });
+  }
+
+  send() {
+    const added = Math.min(LIMITS.batch, LIMITS.maxRequests - this.total);
+    if (added <= 0) return null;
+    this.total += added;
+    return this.changed({ kind: 'send', added, total: this.total });
+  }
+
+  reset() {
+    this.restore();
+    return this.changed({ kind: 'reset' });
+  }
+}
+
+export function create(preset = {}) {
+  const unknown = Object.keys(preset).filter(field => !PRESET_FIELDS.includes(field));
+  if (unknown.length) throw new RangeError(`unknown shard-load preset field: ${unknown.join(', ')}`);
+  const { strategy = 'hash', strategies = ['hash', 'time', 'category'], shards = 4, hotShare = 25, split = 1,
+    unit = 'shard', item = 'request', labels = {}, seed = SEED } = preset;
+  const bad = strategies.filter(s => !STRATEGIES.includes(s));
+  if (!Array.isArray(strategies) || !strategies.length || bad.length) {
+    throw new RangeError(`strategies must be a list from ${STRATEGIES.join(', ')}${bad.length ? `, not ${bad.join(', ')}` : ''}`);
+  }
+  if (!strategies.includes(strategy)) throw new RangeError(`strategy must be one of ${strategies.join(', ')}, not ${JSON.stringify(strategy)}`);
+  within(LIMITS.shardStops, shards, 'shards');
+  within(LIMITS.hotStops, hotShare, 'hot share');
+  within(LIMITS.splitStops, split, 'split');
+  return new Load({ strategy, strategies: [...strategies], shards, hotShare, split, unit, item, labels: { ...LABELS, ...labels } }, seed);
+}
+
+// The busiest shard's share at the default start state: what calibration measures.
+export const headline = seed => create({ seed }).busiest().share;
+
+// ---- reader-facing sentences -------------------------------------------------
+
+const counted = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const plural = word => `${word}s`;
+const capital = word => word[0].toUpperCase() + word.slice(1);
+const percent = fraction => Math.round(fraction * 100);
+const name = (s, i) => `${capital(s.unit)} ${i + 1}`;
+
+const busyLine = s => {
+  const { shard, count, share } = s.busiest();
+  return `${name(s, shard)} is busiest with ${count} of ${s.total}, ${percent(share)}%.`;
+};
+
+// What happens to the hot key, said only when there is one and the strategy sees it.
+const hotNote = s => {
+  if (!s.hotShare) return null;
+  if (s.strategy === 'category') return `The hot category stays on one ${s.unit}.`;
+  if (s.strategy !== 'hash') return null;
+  return s.split === 1 ? `The hot key stays on one ${s.unit}.`
+    : `The hot key is split over ${counted(s.fanout().shards, s.unit)}.`;
+};
+
+const explain = s => ({
+  hash: `Each id is hashed, so ${plural(s.item)} spread over the ${plural(s.unit)}.`,
+  time: `Every new ${s.item} carries the latest time, so it goes to the last ${s.unit}.`,
+  category: `Each ${s.item} goes to the ${s.unit} for its category.`,
+  none: `With no key, ${plural(s.item)} take the ${plural(s.unit)} in turn.`,
+})[s.strategy];
+
+export function describe(s) {
+  const kind = s.last?.kind ?? 'reset';
+  const sentence = (strong, ...rest) => ({ strong, rest: rest.filter(Boolean).join(' ') });
+  if (kind === 'send') {
+    return sentence(`${s.last.added} more ${plural(s.item)}, ${s.total} in all.`, hotNote(s), busyLine(s));
+  }
+  if (kind === 'strategy') {
+    return sentence(`${s.labels[s.strategy]}: the busiest ${s.unit} takes ${percent(s.busiest().share)}%.`, explain(s), hotNote(s));
+  }
+  if (kind === 'shards') return sentence(`${counted(s.shards, s.unit)}.`, hotNote(s), busyLine(s));
+  if (kind === 'hot') {
+    if (!s.hotShare) return sentence(`Every ${s.item} has an ordinary key.`, busyLine(s));
+    return sentence(`${s.hotShare}% of ${plural(s.item)} hit one key.`, hotNote(s) ?? 'This choice of key ignores it.', busyLine(s));
+  }
+  if (kind === 'split') {
+    if (!s.hotShare) return sentence('Nothing to split yet.', `No ${s.item} hits one key.`, busyLine(s));
+    const { subKeys, shards } = s.fanout();
+    return sentence(`${counted(subKeys, 'sub-key')} for the hot key.`, `A read asks ${counted(shards, s.unit)}.`,
+      shards < subKeys && `Some sub-keys share a ${s.unit}.`, busyLine(s));
+  }
+  return sentence(`${counted(s.total, s.item)} on ${counted(s.shards, s.unit)}.`, hotNote(s), busyLine(s), 'Change the key and watch the stacks.');
+}
+
+export function tallyRows(s) {
+  const counts = s.counts(), most = Math.max(1, ...counts);
+  return counts.map((count, i) => ({
+    id: `${s.unit}-${i + 1}`, color: COLORS[0],
+    text: `${name(s, i)} holds ${count} of ${s.total} ${count === 1 ? s.item : plural(s.item)}, ${percent(count / s.total)}%`,
+    fraction: count / most,
+  }));
+}

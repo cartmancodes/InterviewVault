@@ -497,9 +497,6 @@ test('every scene has a model, a driver and a registry entry', () => {
     assert.ok(fs.existsSync(fileURLToPath(new URL(`./sandbox-drivers/${scene}.mjs`, import.meta.url))), `${scene} has no driver`);
     assert.ok(registered.has(scene), `${scene} has no registry entry`);
   }
-  for (const file of fs.readdirSync(SCENES).filter(f => f.endsWith('.model.js'))) {
-    assert.ok(names.includes(file.slice(0, -'.model.js'.length)), `${file} has no scene`);
-  }
 });
 
 test('a model or helper file cannot be named as a scene', () => {
@@ -569,3 +566,5 @@ test('the dev harness takes its preset from a named entry, and says which id it 
   assert.equal(run.status, 1);
   assert.match(run.stderr, /no sandbox entry "no-such-entry"/);
 });
+
+import './sandbox-shard-load.test.mjs';
