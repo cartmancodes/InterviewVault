@@ -87,7 +87,7 @@ node --test tools/sandbox.test.mjs   # sandbox models, build helpers, registry a
 cd tools && node render-diagrams.mjs   # every mermaid block renders
 node build-site.mjs && cd ..
 node tools/check-site.mjs        # no broken links, missing assets or dead anchors
-node --test tools/sandbox-browser.test.mjs   # the sandbox loader and ring in headless Chrome
+node --test tools/sandbox-browser.test.mjs   # the sandbox loader and all four scenes in headless Chrome
 node tools/check-sandbox.mjs     # every built sandbox loads, works and is really drawn
 ```
 

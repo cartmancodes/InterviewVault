@@ -50,7 +50,7 @@ Three properties fall out of this shape and are worth preserving:
 | Documents | 127 across 10 collections |
 | Pre-rendered diagrams | 636 unique |
 | Authored challenge files | 42 (28 interview answers + 9 Deep Notes + 5 deep dives) |
-| Build + client source | ~15,400 lines (`tools/`, tests excluded) |
+| Build + client source | ~9,300 lines (`tools/` source files — `.mjs`, `.js`, `.css`, `.html`, `.py` — tests excluded) |
 | Runtime dependencies | none — 5 build-time (`marked`, `mermaid`, `puppeteer`, `esbuild`, `three`) |
 
 The document and diagram counts are the two the build prints on every run
@@ -920,9 +920,10 @@ drives the built site, so it runs after `build-site.mjs`.
     entries. After each step it waits for the stage to settle; the wait is a guard
     against a stage that never settles (20 seconds), not a measure of how long
     settling takes.
-  - `--shots <dir>` also writes `<entry id>-light.png`, `-dark.png` (both 1200px wide)
-    and `-phone.png` (390 by 844) for every figure, and prints each path. It writes
-    them only when every check passed.
+  - `--shots <dir>` also writes `<entry id>-light.png`, `-dark.png` and `-phone.png`
+    for every figure, and prints each path. The page is opened in a 1200px-wide window
+    for light and dark and a 390 by 844 window for phone, and each image is the figure
+    element alone, not the window. It writes them only when every check passed.
 
 `tools/sandbox-browser.mjs` holds the helpers both gates and the scene drivers use:
 
@@ -970,8 +971,9 @@ figure names.
 
 ### Adding a scene
 
-A new scene is a new `<name>`. A new entry for a scene that exists needs only steps 6
-to 9.
+A new scene is a new `<name>`. A new entry for a scene that exists needs step 2 (when its
+preset is not the scene's default, because every entry's start state must be typical),
+steps 6 to 9, and the lists in `sandbox.test.mjs` described under steps 6 and 7.
 
 1. **Model and tests.** Write `scenes/<name>.model.js` to the model contract above, and
    test it in a `sandbox-<name>.test.mjs` imported by `sandbox.test.mjs`: the rules,
@@ -985,18 +987,24 @@ to 9.
    `tools/sandbox-three-entry.mjs` and remove any no longer used: the tests check both
    directions. Try it with `npm run sandbox:dev -- <name> [entry-id]`.
 4. **Driver.** Write `tools/sandbox-drivers/<name>.mjs` with `drawn` and at least two
-   `steps`, as under Gates. Add the scene's browser tests to
-   `sandbox-browser.test.mjs`.
+   `steps`, as under Gates. The unit gate requires `line` and every colour to be
+   six-digit hex strings, at least three steps defined (the built-site check needs
+   two of them to run), and at least one registry entry for the scene, whose preset it
+   passes to `drawn`. Add the scene's browser tests to `sandbox-browser.test.mjs`.
 5. **Static figure, if the scene needs one.** If any of its pages has no image that shows
    the same thing, add the scene to `POSTERS` in `tools/sandbox-posters.mjs` and to
    `FIGURE_CHECKS` in `sandbox.test.mjs`.
 6. **Registry entry.** Add the entry to `content/visuals/sandboxes.json`, one for each
    place the figure appears. Its `asset` is either the image it swaps or the generated
-   figure's path.
+   figure's path. `sandbox.test.mjs` pins the registry: the test "the shipped registry
+   is valid and names its figures, in order" lists every entry, so add the new one
+   there, and the hash ring's start-state test counts its entries.
 7. **Image line, only for a generated figure.** Run `node tools/sandbox-posters.mjs`,
    then add one image line to the page, pointing at `content/visuals/sandbox-<id>.svg`,
-   where the prose discusses what the figure shows. Change nothing else on the page. A
-   swap needs no markdown edit.
+   where the prose discusses what the figure shows. Change nothing else on the page.
+   Add the entry's id to the list of generated figures in "every generated figure
+   matches its model" in `sandbox.test.mjs`. A swap needs no markdown edit and no
+   entry in that list.
 8. **Gates.** Run the eight commands in §3. The unit gate checks the budgets, so a scene
    over its limit fails there.
 9. **Screenshots.** After the build, run `node tools/check-sandbox.mjs --shots <dir>` and
