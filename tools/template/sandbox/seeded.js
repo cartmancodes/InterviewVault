@@ -32,16 +32,3 @@ export function pick(next, weights) {
   }
   return weights.findLastIndex(w => w > 0);
 }
-
-// Whole percentages that always sum to 100: round each down, then give the
-// points left over to the largest remainders, ties to the first.
-export function percentages(fractions) {
-  const exact = fractions.map(f => f * 100);
-  const whole = exact.map(x => Math.floor(x + 1e-9));
-  let left = 100 - whole.reduce((a, b) => a + b, 0);
-  for (const [, i] of exact.map((x, i) => [x - whole[i], i]).sort((a, b) => b[0] - a[0] || a[1] - b[1])) {
-    if (left-- <= 0) break;
-    whole[i]++;
-  }
-  return whole;
-}

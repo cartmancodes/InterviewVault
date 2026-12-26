@@ -836,10 +836,7 @@ thing the reader is to watch, never as one series among several.
 three.js: `hash32(text)` (a 32-bit hash that sends names differing by one character far
 apart), `stream(seed)` (a repeatable sequence of numbers in [0, 1) seeded from text) and
 `pick(next, weights)` (an index chosen in proportion to the weights). The same text
-always gives the same numbers, so a scene starts the same way on every visit. It also
-holds `percentages(fractions)`, whole percentages that always sum to 100 (each rounded
-down, the points left over going to the largest remainders, ties to the first): every
-share the ring and shard-load show goes through it, and the ring's model re-exports it.
+always gives the same numbers, so a scene starts the same way on every visit.
 
 **The model contract.** Every `<name>.model.js` has no DOM and no three.js, and exports:
 

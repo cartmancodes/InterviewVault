@@ -531,7 +531,7 @@ test('each scene with its model stays within budget', () => {
   }
 });
 
-import { hash32 as sharedHash32, stream, pick, percentages as sharedPercentages } from './template/sandbox/seeded.js';
+import { hash32 as sharedHash32, stream, pick } from './template/sandbox/seeded.js';
 import { COLORS as KIT_COLORS, ACCENT } from './template/sandbox/kit.js';
 
 test('seeded: the same seed gives the same sequence, different seeds differ, and values stay in [0, 1)', () => {
@@ -553,7 +553,6 @@ test('seeded: pick follows the weights', () => {
 
 test('the ring model still exports hash32 and COLORS, and they are the shared ones', () => {
   assert.equal(hash32, sharedHash32);
-  assert.equal(percentages, sharedPercentages, 'the ring shows the shared percentages, not a copy');
   assert.equal(COLORS, KIT_COLORS);
   assert.equal(ACCENT, '#FFD808');
   assert.equal(COLORS.length, 6);

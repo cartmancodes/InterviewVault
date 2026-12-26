@@ -4,15 +4,20 @@ import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { create, describe, tallyRows, note, headline, LIMITS, STRATEGIES, CATEGORY_WEIGHTS, SEED } from './template/sandbox/scenes/shard-load.model.js';
-import { hash32, stream, pick, percentages } from './template/sandbox/seeded.js';
+import { hash32, stream, pick } from './template/sandbox/seeded.js';
 import { COLORS, ACCENT } from './template/sandbox/kit.js';
 import { chooseSeed, calibrate } from './calibrate-sandbox.mjs';
 
 const make = (preset = {}) => create({ strategies: STRATEGIES, ...preset });
 const sum = list => list.reduce((a, b) => a + b, 0);
 const numbers = text => (text.match(/\d+/g) ?? []).map(Number);
-// The shares a tally shows: whole percentages that sum to 100.
-const shares = s => percentages(s.counts().map(n => n / s.total));
+// The share a tally shows for a count: the count as a whole percent of the total, rounded on
+// its own, except that a shard holding anything never reads 0%.
+const shareText = (count, total) => {
+  const whole = Math.round(100 * count / total);
+  return whole === 0 && count > 0 ? 'under 1%' : `${whole}%`;
+};
+const shares = s => s.counts().map(n => Math.round(100 * n / s.total));
 const ENTRIES = JSON.parse(fs.readFileSync(new URL('../content/visuals/sandboxes.json', import.meta.url), 'utf8')).filter(e => e.scene === 'shard-load');
 // Every state a registered entry's figure can reach, after each control a reader can use there:
 // the entry's own keys, every stop of every slider, and every number of requests.
@@ -270,7 +275,7 @@ test('a shard with one request still reads in the total\'s noun', () => {
     s.counts().forEach((n, i) => { if (n === 1) found ??= { s, i }; });
   }
   assert.ok(found, 'no state leaves a shard with one request');
-  assert.equal(tallyRows(found.s)[found.i].text, `Shard ${found.i + 1} holds 1 of 200 requests, ${shares(found.s)[found.i]}%`);
+  assert.equal(tallyRows(found.s)[found.i].text, `Shard ${found.i + 1} holds 1 of 200 requests, 1%`);
 });
 
 test('each strategy\'s sentences are true of it, with and without a hot key', () => {
@@ -368,7 +373,7 @@ test('every number in describe and tallyRows equals the model\'s own', () => {
       const all = tallyRows(s), rows = all.slice(0, shards);
       assert.equal(all.length, shards + (s.hotCounts().some(Boolean) ? 1 : 0));
       rows.forEach((row, i) => {
-        assert.deepEqual(numbers(row.text), [i + 1, s.counts()[i], s.total, shares(s)[i]], row.text);
+        assert.deepEqual(numbers(row.text), [i + 1, s.counts()[i], s.total, ...numbers(shareText(s.counts()[i], s.total))], row.text);
         assert.equal(row.color, COLORS[0]);
         assert.equal(row.fraction, s.counts()[i] / s.total, 'a bar is its share of the total, like the percentage beside it');
         assert.ok(row.id);
@@ -512,28 +517,43 @@ test('the start state reads as pinned', () => {
   assert.deepEqual(tallyRows(create()).map(r => r.text), [
     'Shard 1 holds 33 of 200 requests, 17%',
     'Shard 2 holds 36 of 200 requests, 18%',
-    'Shard 3 holds 89 of 200 requests, 44%',
+    'Shard 3 holds 89 of 200 requests, 45%',
     'Shard 4 holds 42 of 200 requests, 21%',
     'The hot key: 55 of 200 requests, on Shard 3',
   ]);
   assert.deepEqual(describe(create()), {
     strong: '200 requests on 4 shards.',
-    rest: 'The hot key stays on one shard. Shard 3 is busiest with 89 of 200, 44%. Change the key and watch the stacks.',
+    rest: 'The hot key stays on one shard. Shard 3 is busiest with 89 of 200, 45%. Change the key and watch the stacks.',
   });
 });
 
-test('the shares a tally shows sum to 100 in every state a figure can reach, and match the sentences', () => {
-  let states = 0;
+test('each share is its own count rounded, never 0% for a shard that holds any, and the sentences say the same', () => {
+  let states = 0, under = 0;
   for (const { s, where } of reachable()) {
     states++;
-    const rows = tallyRows(s).slice(0, s.shards), shown = rows.map(r => Number(r.text.match(/(\d+)%$/)[1]));
-    assert.equal(shown.reduce((a, b) => a + b, 0), 100, `${where}: ${shown.join(' + ')}`);
-    assert.deepEqual(shown, shares(s), where);
-    for (const m of said(s).matchAll(/(Shard|Partition) (\d) is busiest with \d+ of \d+, (\d+)%/g)) assert.equal(Number(m[3]), shown[m[2] - 1], `${where}: ${said(s)}`);
-    const most = said(s).match(/the busiest (shard|partition) takes (\d+)%/);
-    if (most) assert.equal(Number(most[2]), shown[s.busiest().shard], `${where}: ${said(s)}`);
+    const counts = s.counts(), rows = tallyRows(s).slice(0, s.shards);
+    const shown = rows.map(r => r.text.match(/, (under 1%|\d+%)$/)?.[1]);
+    rows.forEach((row, i) => {
+      assert.equal(shown[i], shareText(counts[i], s.total), `${where}: ${row.text}`);
+      if (counts[i] > 0) assert.notEqual(shown[i], '0%', `${where}: ${row.text}`);
+      assert.equal(row.fraction, counts[i] / s.total, where);
+    });
+    counts.forEach((n, i) => counts.forEach((m, j) => { if (n === m) assert.equal(shown[i], shown[j], `${where}: ${counts.join('/')} shows ${shown.join(' ')}`); }));
+    if (shown.includes('under 1%')) under++;
+    const text = said(s), all = [...text.matchAll(/(under 1|\d+)%/g)].length;
+    let checked = 0;
+    for (const m of text.matchAll(/(Shard|Partition) (\d) is busiest with \d+ of \d+, (under 1%|\d+%)/g)) { checked++; assert.equal(m[3], shown[m[2] - 1], `${where}: ${text}`); }
+    for (const m of text.matchAll(/the busiest (shard|partition) takes (under 1%|\d+%)/g)) { checked++; assert.equal(m[2], shown[s.busiest().shard], `${where}: ${text}`); }
+    assert.equal(checked, all, `${where}: a percentage in "${text}" is not one the test knows`);
   }
   assert.ok(states > 10000, `only ${states} states`);
+  console.log(`# ${under} of ${states} reachable states show a shard under 1%`);
+  // No registered figure reaches a share that rounds to nothing, so the words for one are
+  // checked on a state built for it: one request of 600 on a shard.
+  const few = { counts: () => [1, 199, 200, 200], hotCounts: () => [0, 0, 0, 0], total: 600, shards: 4, unit: 'shard', item: 'request' };
+  assert.deepEqual(tallyRows(few).map(r => r.text), ['Shard 1 holds 1 of 600 requests, under 1%', 'Shard 2 holds 199 of 600 requests, 33%',
+    'Shard 3 holds 200 of 600 requests, 33%', 'Shard 4 holds 200 of 600 requests, 33%']);
+  assert.equal(tallyRows(few)[0].fraction, 1 / 600, 'the bar keeps the true fraction');
 });
 
 test('no sentence calls one shard busiest when others hold as many', () => {
@@ -571,7 +591,7 @@ test('the opening prompt names only controls the figure shows, and the poster dr
     if (!offersKeys) assert.match(prompt, /hot key's share|one key hot/, `${entry.id}: "${prompt}" names no control the figure has`);
   }
   assert.equal(describe(create(ENTRIES.find(e => e.id === 'shard-load-scaling-writes-hot').preset)).rest,
-    'The hot key stays on one shard. Shard 3 is busiest with 129 of 200, 64%. Change the hot key\'s share, or split it, and watch the stacks.');
+    'The hot key stays on one shard. Shard 3 is busiest with 129 of 200, 65%. Change the hot key\'s share, or split it, and watch the stacks.');
   for (const preset of [{ strategies: ['hash'], hotShare: 0 }, { strategies: ['category'], strategy: 'category' }, { strategies: ['time'], strategy: 'time', hotShare: 0 }]) {
     const prompt = describe(create(preset)).rest.split(/(?<=\.) /).at(-1);
     assert.doesNotMatch(prompt, /split|Change the key/, `${JSON.stringify(preset)}: "${prompt}"`);

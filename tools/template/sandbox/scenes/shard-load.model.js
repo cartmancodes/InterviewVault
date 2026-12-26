@@ -2,7 +2,7 @@
 // No DOM and no three.js: the scene reads this state and draws it, and the tests
 // and the calibration script import it directly.
 import { COLORS, ACCENT } from '../kit.js';
-import { hash32, stream, pick, percentages } from '../seeded.js';
+import { hash32, stream, pick } from '../seeded.js';
 
 // `keys` is the id pool: large enough that hashing it puts about a quarter of the ids
 // on each of four shards, so what is left uneven is the sample, as at real scale.
@@ -177,27 +177,31 @@ export const counted = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 export const plural = word => `${word}s`;
 export const capital = word => word[0].toUpperCase() + word.slice(1);
 const name = (s, i) => `${capital(s.unit)} ${i + 1}`;
-// Each shard's share as the tally shows it: whole percentages that sum to 100.
-const shares = s => percentages(s.counts().map(n => n / s.total));
+// A shard's share as the tally and every sentence show it: its own count as a whole percent of
+// the total, so equal counts read the same. A shard that holds anything never reads 0%.
+const share = (count, total) => {
+  const whole = Math.round(100 * count / total);
+  return whole === 0 && count > 0 ? 'under 1%' : `${whole}%`;
+};
 const listed = ns => ns.length === 1 ? `${ns[0]}` : `${ns.slice(0, -1).join(', ')} and ${ns.at(-1)}`;
 
 // The fullest shards. One is named busiest, with the share the tally shows. Shards that tie
-// are named together, by count alone, since the tally's whole percentages can split a tie.
+// are named together, by count alone.
 const fullest = s => {
   const counts = s.counts(), most = Math.max(...counts), tied = counts.flatMap((n, i) => n === most ? [i + 1] : []);
-  return { most, tied, all: tied.length === s.shards, share: shares(s)[tied[0] - 1] };
+  return { most, tied, all: tied.length === s.shards, share: share(most, s.total) };
 };
 const tieLine = (s, { most, tied, all }) => all
   ? `${s.shards === 2 ? `Both ${plural(s.unit)} hold` : `Every ${s.unit} holds`} ${most} of ${s.total}`
   : `${capital(plural(s.unit))} ${listed(tied)} tie for the most, with ${most} of ${s.total} each`;
 const busyLine = s => {
   const f = fullest(s);
-  return f.tied.length > 1 ? `${tieLine(s, f)}.` : `${name(s, f.tied[0] - 1)} is busiest with ${f.most} of ${s.total}, ${f.share}%.`;
+  return f.tied.length > 1 ? `${tieLine(s, f)}.` : `${name(s, f.tied[0] - 1)} is busiest with ${f.most} of ${s.total}, ${f.share}.`;
 };
 const lower = text => text[0].toLowerCase() + text.slice(1);
 const mostLine = s => {
   const f = fullest(s);
-  return f.tied.length > 1 ? lower(tieLine(s, f)) : `the busiest ${s.unit} takes ${f.share}%`;
+  return f.tied.length > 1 ? lower(tieLine(s, f)) : `the busiest ${s.unit} takes ${f.share}`;
 };
 
 // The requests in the sample that are for the one hot key.
@@ -292,10 +296,9 @@ function hotPlaces(s, hot) {
 // words say where the yellow coins are, so the colour is never the only sign.
 export function tallyRows(s) {
   const counts = s.counts();
-  const shown = shares(s);
   const rows = counts.map((count, i) => ({
     id: `${s.unit}-${i + 1}`, color: COLORS[0],
-    text: `${name(s, i)} holds ${count} of ${counted(s.total, s.item)}, ${shown[i]}%`,
+    text: `${name(s, i)} holds ${count} of ${counted(s.total, s.item)}, ${share(count, s.total)}`,
     fraction: count / s.total,   // every bar, the hot key's too, is a share of the total
   }));
   const hot = s.hotCounts(), hotCount = hot.reduce((a, b) => a + b, 0);

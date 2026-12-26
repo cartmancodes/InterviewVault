@@ -72,7 +72,7 @@ function shardLoadPoster(entry) {
     if (h - hotH > 0) parts.push(rect(x, base - h + hotH, bar, h - hotH, BLUEPRINT.line));
     if (hotH > 0) parts.push(rect(x, base - h, bar, hotH, ACCENT, h - hotH > 0 ? ` stroke="${BLUEPRINT.stage}" stroke-width="2"` : ''));
     parts.push(text(cx, base - h - 36, 26, String(count), { weight: 600, anchor: 'middle' }),
-      text(cx, base - h - 12, 18, rows[i].match(/\d+%/)[0], { anchor: 'middle' }),   // the share as the tally rounds it
+      text(cx, base - h - 12, 18, rows[i].match(/(under 1|\d+)%$/)[0], { anchor: 'middle' }),   // the share as the tally shows it
       text(cx, base + 32, 19, `${Unit} ${i + 1}`, { weight: 600, anchor: 'middle' }));
   });
   const legend = [[BLUEPRINT.line, `${Items} for every other key`]];
