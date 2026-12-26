@@ -16,7 +16,8 @@ function* states(preset = {}) {
     for (;;) { yield s; if (!s.count()) break; }
   }
 }
-const copy = s => create({ width: s.width, depth: s.depth, events: s.events });
+const copy = s => create({ width: s.width, depth: s.depth, events: s.events, noun: s.noun, seed: s.seed });
+const PRESETS = [{}, VIDEOS];
 // The stream as the brief pins it: one weighted draw per event.
 const draws = seed => {
   const next = stream(seed), weights = Array.from({ length: LIMITS.items }, (_, i) => 1 / (i + 1));
@@ -232,28 +233,39 @@ test('the sentence follows the last action, even when no number changes', () => 
   assert.match(describe(s).strong, /^200 more events, 400 in all\.$/);
 });
 
-test("every number in describe and tallyRows equals the model's own", () => {
-  const facts = s => {
-    const t = s.top().find(r => r.id === s.probed);
-    return { t, est: [t.id + 1, t.count, t.estimate, ...(t.over ? [t.over] : [])], rec: [LIMITS.top, s.recovered(), LIMITS.top], cnt: [s.depth, s.width, s.depth * s.width, s.distinct()] };
-  };
-  for (const s of states()) {
+const factsOf = s => {
+  const t = s.top().find(r => r.id === s.probed);
+  return { est: [t.id + 1, t.count, t.estimate, ...(t.over ? [t.over] : [])], rec: [LIMITS.top, s.recovered(), LIMITS.top], cnt: [s.depth, s.width, s.depth * s.width, s.distinct()] };
+};
+// After count(): the strong line, and the rest with the "left the top 5" numbers when the probed item dropped out.
+const checkCount = (c, added, before) => {
+  const { est, rec, cnt } = factsOf(c);
+  assert.deepEqual(numbers(describe(c).strong), [added.added, c.events]);
+  const left = added.left === undefined ? [] : [added.left + 1, LIMITS.top, c.probed + 1];
+  assert.deepEqual(numbers(describe(c).rest), [...left, ...est, ...rec, ...cnt], said(c));
+  assert.equal(c.events, before + added.added);
+  return added.left !== undefined;
+};
+
+for (const preset of PRESETS) test(`every number in describe and tallyRows equals the model's own (${JSON.stringify(preset)})`, () => {
+  let lefts = 0;
+  for (const s of states(preset)) {
     for (const act of [s => s.reset(), s => s.setWidth(s.width), s => s.setDepth(s.depth), s => s.probe(s.top()[s.top().length - 1].id), s => s.probe(s.top()[0].id)]) {
       const c = copy(s);
       act(c);
-      const { est, rec, cnt } = facts(c);
+      const { est, rec, cnt } = factsOf(c);
       const { strong, rest } = describe(c);
       const kind = c.last.kind;
       const lead = { reset: [c.events], width: [c.width], depth: [c.depth, ...(c.depth > 1 ? [c.depth] : [])], probe: [c.probed + 1] }[kind];
       assert.deepEqual(numbers(strong), lead, `${kind}: ${strong}`);
       assert.deepEqual(numbers(rest), [...est, ...rec, ...cnt], `${kind}: ${rest}`);
     }
-    const more = copy(s), added = more.count();
-    if (added) {
-      const { est, rec, cnt } = facts(more);
-      assert.deepEqual(numbers(describe(more).strong), [added.added, more.events]);
-      assert.deepEqual(numbers(describe(more).rest), [...est, ...rec, ...cnt]);
-      assert.equal(more.events, s.events + added.added);
+    // count from the leader, and from the fifth item, which is the one that can drop out
+    for (const from of [0, LIMITS.top - 1]) {
+      const more = copy(s);
+      more.probe(more.top()[from].id);
+      const added = more.count();
+      if (added && checkCount(more, added, s.events)) lefts++;
     }
     const rows = tallyRows(s), top = s.top();
     assert.equal(rows.length, top.length);
@@ -268,6 +280,32 @@ test("every number in describe and tallyRows equals the model's own", () => {
     });
     assert.equal(new Set(rows.map(r => r.id)).size, rows.length);
     assert.equal(rows.filter(r => r.color === ACCENT).length, 1);
+  }
+  // other seeds, so the sweep meets states where the probed item has just left the top five
+  for (let i = 0; i < 300; i++) {
+    const c = create({ ...preset, seed: `seed-${i}` });
+    c.probe(c.top()[LIMITS.top - 1].id);
+    for (let added = c.count(), before = c.events - LIMITS.batch; added; before = c.events, added = c.count()) {
+      if (checkCount(c, added, before)) { lefts++; c.probe(c.top()[LIMITS.top - 1].id); }
+    }
+  }
+  assert.ok(lefts > 0, 'no state in the sweep had the probed item leave the top five');
+});
+
+test('reset restores the whole start state, however the sketch was read and changed before', () => {
+  const observe = s => ({ probed: s.probed, cells: s.cells(), top: s.top(), estimatedTop: s.estimatedTop(), recovered: s.recovered(), distinct: s.distinct(),
+    width: s.width, depth: s.depth, events: s.events, words: describe(s), rows: tallyRows(s) });
+  for (const preset of PRESETS) for (let i = 0; i < 400; i++) {
+    const seed = `seed-${i}`, s = create({ ...preset, seed });
+    observe(s);
+    while (s.count());
+    observe(s);
+    s.setWidth(4); s.setDepth(5);
+    observe(s);
+    s.reset();
+    const fresh = observe(create({ ...preset, seed }));
+    assert.equal(s.probed, fresh.probed, `${JSON.stringify(preset)} ${seed}`);
+    assert.deepEqual(observe(s), fresh, `${JSON.stringify(preset)} ${seed}`);
   }
 });
 

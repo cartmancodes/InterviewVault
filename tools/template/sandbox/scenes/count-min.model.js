@@ -54,9 +54,12 @@ class Sketch {
     return report;
   }
 
-  // The counters and the exact counts, rebuilt from the events so far when a knob has moved.
+  // The counters and the exact counts, rebuilt from the events so far whenever the grid or
+  // the number of events differs from the last build. Keyed on those three numbers, not on
+  // `version`, so a reader that runs between an assignment and `changed()` is never stale.
   built() {
-    if (this.cacheVersion !== this.version) {
+    const key = `${this.width}:${this.depth}:${this.events}`;
+    if (this.cacheKey !== key) {
       const { width, depth } = this;
       const cells = Array.from({ length: depth }, () => Array(width).fill(0));
       const counts = Array(LIMITS.items).fill(0);
@@ -65,7 +68,7 @@ class Sketch {
         for (let r = 0; r < depth; r++) cells[r][this.column(id, r)]++;
       }
       this.cache = { cells, counts };
-      this.cacheVersion = this.version;
+      this.cacheKey = key;
     }
     return this.cache;
   }
@@ -128,7 +131,6 @@ class Sketch {
     const added = Math.min(LIMITS.batch, LIMITS.maxEvents - this.events);
     if (added <= 0) return null;
     this.events += added;
-    this.cacheVersion = null;
     const left = this.top().some(t => t.id === this.probed) ? undefined : this.probed;
     if (left !== undefined) this.probed = this.top()[0].id;
     return this.changed({ kind: 'count', added, events: this.events, ...(left === undefined ? {} : { left }) });
