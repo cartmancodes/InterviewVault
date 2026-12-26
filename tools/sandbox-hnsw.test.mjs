@@ -321,7 +321,7 @@ test('at the start state, average hits at breadth 16 are at least those at bread
 const factsOf = s => {
   const { visited, hits } = s.search(), n = s.points().length, avg = s.average();
   const found = hits === K || hits === 0 ? [K] : [hits, K, K - hits];
-  return [visited, n, n, ...found, LIMITS.queries, avg.visited, avg.hits, K];
+  return [visited, n, n, ...found, LIMITS.queries, avg.visited, avg.totalHits, avg.totalNearest];
 };
 const leadOf = s => {
   const top = s.layerSizes().length - 1;
@@ -355,9 +355,9 @@ test('sentences: 1 of 5 and 5 of 5 read correctly; breadth 1 with the upper laye
     tallyRows(small).forEach((row, i, rows) => assert.match(row.text, i === rows.length - 1 ? /^Layer 0: \d+ vectors, \d+ first checked here$/ : /^Layer [1-3]: \d+ vectors?, skipped$/, row.text));
   }
   small.setBreadth(1);
-  assert.equal(describe(small).strong, 'Breadth 1: on the bottom layer the search walks on from its single nearest candidate; the answer is the 5 nearest of all the vectors it checked.');
+  assert.equal(describe(small).strong, 'Breadth 1: on the bottom layer the search walks on from its single nearest candidate; the answer is the 5 nearest of the vectors it checked on the bottom layer.');
   small.setBreadth(8);
-  assert.equal(describe(small).strong, 'Breadth 8: on the bottom layer the search walks on from up to 8 nearest candidates; the answer is the 5 nearest of all the vectors it checked.');
+  assert.equal(describe(small).strong, 'Breadth 8: on the bottom layer the search walks on from up to 8 nearest candidates; the answer is the 5 nearest of the vectors it checked on the bottom layer.');
   // The answer is drawn from every vector checked, not from the candidates followed, so no
   // breadth sentence may suggest the search holds fewer than five answers.
   for (const breadth of LIMITS.breadthStops) {
@@ -365,7 +365,7 @@ test('sentences: 1 of 5 and 5 of 5 read correctly; breadth 1 with the upper laye
     b.setBreadth(breadth);
     const { strong } = describe(b);
     assert.doesNotMatch(strong, /keeps only|keeps at most/, strong);
-    assert.match(strong, /the answer is the 5 nearest of all the vectors it checked\.$/, strong);
+    assert.match(strong, /the answer is the 5 nearest of the vectors it checked on the bottom layer\.$/, strong);
     assert.match(strong, breadth === 1 ? /its single nearest candidate;/ : new RegExp(`up to ${breadth} nearest candidates;`), strong);
   }
   // A layer the search ran on but where everything it reached was already checked says so in words.
@@ -381,13 +381,38 @@ test('sentences: 1 of 5 and 5 of 5 read correctly; breadth 1 with the upper laye
   assert.ok(tallyRows(create()).concat(...seeds(50).map(seed => tallyRows(create({ seed })))).every(r => !/\b0 first checked/.test(r.text)));
   small.setUpperLayers(false);
   assert.equal(describe(small).strong, 'Upper layers off: the search starts at the same entry point, on layer 0.');
-  const average = /Averaged over 20 fixed queries: \d+\.\d vectors checked, \d\.\d of the 5 true nearest found\./;
+  const average = /Over 20 fixed queries: \d+\.\d vectors checked on average, and \d+ of the 100 true nearest found\./;
   for (const seed of seeds(5)) for (const p of settings()) {
     const s = create({ ...p, seed });
     for (const act of [s => s, s => s.setBreadth(p.breadth), s => s.setUpperLayers(p.upperLayers), s => s.nextQuery(), s => s.addVectors(), s => s.reset()]) {
       act(s);
       assert.match(describe(s).rest, average, said(s));
     }
+  }
+});
+
+test('the average line counts what was found, so it says every neighbour was found only when every one was', () => {
+  let short = 0;
+  for (const seed of seeds(20)) for (const p of settings()) {
+    const s = create({ ...p, seed }), { totalHits, totalNearest, hits } = s.average();
+    assert.equal(totalNearest, LIMITS.queries * K);
+    assert.ok(Number.isInteger(totalHits) && totalHits >= 0 && totalHits <= totalNearest);
+    assert.ok(Math.abs(hits * LIMITS.queries - totalHits) <= LIMITS.queries * 0.05 + 1e-9, 'the mean is the total over the queries');
+    const line = describe(s).rest.match(/Over 20 fixed queries: [^.]*\.\d[^.]*\./)[0];
+    assert.equal(line, `Over 20 fixed queries: ${s.average().visited.toFixed(1)} vectors checked on average, and ${totalHits} of the ${totalNearest} true nearest found.`);
+    if (totalHits < totalNearest) { short++; assert.doesNotMatch(line, new RegExp(`\\b(${totalNearest}|all) of the`), line); }
+  }
+  assert.ok(short > 0, 'no setting missed a neighbour');
+  // The start state: 99 of 100, which a mean to one decimal would round to 5.0 of 5.
+  assert.match(describe(create()).rest, /, and 99 of the 100 true nearest found\./);
+});
+
+test('every breadth sentence says the answer comes from the bottom layer, where the five are taken from', () => {
+  for (const seed of seeds(10)) for (const p of settings()) {
+    const s = create({ ...p, seed });
+    s.setBreadth(p.breadth);
+    assert.match(describe(s).strong, /the answer is the 5 nearest of the vectors it checked on the bottom layer\.$/);
+    assert.doesNotMatch(describe(s).strong, /of all the vectors/);
   }
 });
 
@@ -493,7 +518,7 @@ test('the start state reads as pinned', () => {
     path: [{ layer: 3, id: 21 }, { layer: 2, id: 21 }, { layer: 2, id: 20 }, { layer: 1, id: 20 }, { layer: 0, id: 20 }, { layer: 0, id: 29 }],
     visitedByLayer: [9, 4, 1, 1], visited: 15, found: [29, 20, 68, 16, 32], truth: [29, 20, 68, 16, 32], hits: 5,
   });
-  assert.deepEqual(s.average(), { visited: 22.2, hits: 5 });
+  assert.deepEqual(s.average(), { visited: 22.2, hits: 5, totalHits: 99, totalNearest: 100 });
   assert.deepEqual(tallyRows(s).map(r => [r.text, r.fraction]), [
     ['Layer 3: 1 vector, 1 first checked here', 1 / 80],
     ['Layer 2: 2 vectors, 1 first checked here', 1 / 80],
@@ -502,7 +527,7 @@ test('the start state reads as pinned', () => {
   ]);
   assert.deepEqual(describe(s), {
     strong: '80 vectors on 4 layers.',
-    rest: 'This query checked 15 of the 80 vectors; a full scan checks all 80. It found all 5 true nearest neighbours. Averaged over 20 fixed queries: 22.2 vectors checked, 5.0 of the 5 true nearest found. Change the breadth or switch off the upper layers, and compare the counts.',
+    rest: 'This query checked 15 of the 80 vectors; a full scan checks all 80. It found all 5 true nearest neighbours. Over 20 fixed queries: 22.2 vectors checked on average, and 99 of the 100 true nearest found. Change the breadth or switch off the upper layers, and compare the counts.',
   });
   assert.equal(headline(SEED), 0.99);
 });

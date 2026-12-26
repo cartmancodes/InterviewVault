@@ -101,9 +101,17 @@ class Sketch {
     }));
   }
 
-  estimatedTop() { return this.ranked(id => this.estimate(id)); }
+  // The items sure to be among the five highest estimates however ties fall: each one turned
+  // up, and fewer than five others that turned up are estimated at or above it. Items never
+  // seen are not ranked, and an item tied with one outside the five is left out with it.
+  estimatedTop() {
+    const seen = Array.from({ length: LIMITS.items }, (_, i) => i).filter(id => this.trueCount(id) > 0);
+    const at = seen.map(id => this.estimate(id));
+    return seen.filter((id, i) => at.filter((e, j) => j !== i && e >= at[i]).length < LIMITS.top)
+      .sort((a, b) => this.estimate(b) - this.estimate(a) || a - b);
+  }
 
-  // How many of the truly most frequent items the estimates also rank in their top five.
+  // How many of the truly most frequent items are in the estimated top five.
   recovered() {
     const truth = this.top().map(t => t.id);
     return this.estimatedTop().filter(id => truth.includes(id)).length;
@@ -184,7 +192,8 @@ const estimateLine = s => {
   return `${name(s, s.probed)} was seen ${counted(count, 'time')} and the sketch estimates ${estimate}, ${howWrong(over)}.`;
 };
 
-const recoveredLine = s => `The estimated top ${LIMITS.top} holds ${s.recovered()} of the true top ${LIMITS.top}.`;
+const article = word => /^[aeiou]/i.test(word) ? 'an' : 'a';
+const recoveredLine = s => `The estimated top ${LIMITS.top} holds ${s.recovered()} of the true top ${LIMITS.top}, counting a tie with ${article(s.noun)} ${s.noun} outside it as a miss.`;
 
 const countersLine = s => `${s.depth} × ${s.width} = ${s.depth * s.width} counters for ${counted(s.distinct(), `different ${s.noun}`)}.`;
 

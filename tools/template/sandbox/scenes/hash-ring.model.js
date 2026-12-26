@@ -2,9 +2,10 @@
 // this state and draws it, and the tests and the calibration script import it
 // directly.
 import { COLORS } from '../kit.js';
-import { hash32 } from '../seeded.js';
+import { hash32, percentages } from '../seeded.js';
 
-export { COLORS, hash32 };
+// Every percentage the reader sees goes through `percentages`, shared with the other scenes.
+export { COLORS, hash32, percentages };
 
 export const LIMITS = { minServers: 1, maxServers: 6, startKeys: 30, keyBatch: 10, maxKeys: 60 };
 export const VNODE_STOPS = [1, 2, 3, 4, 8, 16, 32, 64];
@@ -215,19 +216,6 @@ const join = items => items.length < 2 ? items.join('')
 const listOf = transfers => join([...transfers].map(([id, n]) => `${id} (${n})`));
 const points = n => `${n} ${n === 1 ? 'point' : 'points'}`;
 
-// Whole percentages that always sum to 100: round each down, then give the
-// points left over to the largest remainders, ties to the first. Every
-// percentage the reader sees goes through this.
-export function percentages(fractions) {
-  const exact = fractions.map(f => f * 100);
-  const whole = exact.map(x => Math.floor(x + 1e-9));
-  let left = 100 - whole.reduce((a, b) => a + b, 0);
-  for (const [, i] of exact.map((x, i) => [x - whole[i], i]).sort((a, b) => b[0] - a[0] || a[1] - b[1])) {
-    if (left-- <= 0) break;
-    whole[i]++;
-  }
-  return whole;
-}
 // The spread the reader sees: the largest shown share minus the smallest.
 const shownRange = fractions => { const p = percentages(fractions); return [Math.min(...p), Math.max(...p)]; };
 

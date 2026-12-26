@@ -215,9 +215,10 @@ function make(preset = {}) {
       const r = current();
       return { ...r, path: r.path.map(p => ({ ...p })), visitedByLayer: [...r.visitedByLayer], found: [...r.found], truth: [...r.truth] };
     },
+    // Means to one decimal, and the true nearest found in all, out of all there were to find.
     average() {
       const { visited, hits } = sums();
-      return { visited: mean(visited), hits: mean(hits) };
+      return { visited: mean(visited), hits: mean(hits), totalHits: hits, totalNearest: LIMITS.queries * LIMITS.nearest };
     },
   };
   return { state, sums };
@@ -246,8 +247,9 @@ const hitsLine = s => {
 };
 
 const averageLine = s => {
-  const { visited, hits } = s.average();
-  return `Averaged over ${LIMITS.queries} fixed queries: ${visited.toFixed(1)} vectors checked, ${hits.toFixed(1)} of the ${LIMITS.nearest} true nearest found.`;
+  // The found part is a count, not a mean: a mean to one decimal rounds 99 of 100 to "5.0 of 5".
+  const { visited, totalHits, totalNearest } = s.average();
+  return `Over ${LIMITS.queries} fixed queries: ${visited.toFixed(1)} vectors checked on average, and ${totalHits} of the ${totalNearest} true nearest found.`;
 };
 
 const facts = s => [scanLine(s), hitsLine(s), averageLine(s)];
@@ -255,7 +257,8 @@ const facts = s => [scanLine(s), hitsLine(s), averageLine(s)];
 function lead(s) {
   const kind = s.last?.kind ?? 'reset', layers = s.layerSizes().length;
   if (kind === 'breadth') {
-    const answer = `the answer is the ${LIMITS.nearest} nearest of all the vectors it checked.`;
+    // The five are taken from what the bottom layer's search checked, not from the upper layers' checks.
+    const answer = `the answer is the ${LIMITS.nearest} nearest of the vectors it checked on the bottom layer.`;
     return s.breadth === 1 ? `Breadth 1: on the bottom layer the search walks on from its single nearest candidate; ${answer}`
       : `Breadth ${s.breadth}: on the bottom layer the search walks on from up to ${s.breadth} nearest candidates; ${answer}`;
   }

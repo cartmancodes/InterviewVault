@@ -20,13 +20,28 @@ const text = (x, y, size, words, { weight = 400, anchor = 'start', fill = BLUEPR
   `<text x="${at(x)}" y="${at(y)}" font-size="${size}" font-weight="${weight}" text-anchor="${anchor}" fill="${fill}">${escape(words)}</text>`;
 const rect = (x, y, w, h, fill, extra = '') => `<rect x="${at(x)}" y="${at(y)}" width="${at(w)}" height="${at(h)}" fill="${fill}"${extra}/>`;
 
-// The model's start sentences, less the last, which asks the reader to use the controls.
-const withoutPrompt = rest => rest.replace(/ ?Change the (key and watch the stacks|width or depth and watch the estimate)\.$/, '');
+// The model's start sentences, less the last, which asks the reader to use the controls:
+// whatever controls it names, it ends by asking them to watch something ("watch the stacks.").
+const withoutPrompt = rest => rest.replace(/ ?[^.]*\bwatch the \w+\.$/, '');
 
-// Sentences packed into lines of at most `width` characters, a sentence never split.
+// A sentence longer than a line, cut into pieces of at most `width` characters: after a
+// comma where one falls in the second half of the line, else at the last space that fits.
+function wrap(sentence, width) {
+  const out = [];
+  let rest = sentence;
+  while (rest.length > width) {
+    const comma = rest.lastIndexOf(', ', width - 1), cut = comma > width / 2 ? comma + 1 : rest.lastIndexOf(' ', width);
+    out.push(rest.slice(0, cut));
+    rest = rest.slice(cut + 1);
+  }
+  return [...out, rest];
+}
+
+// Sentences packed into lines of at most `width` characters. A sentence is split only when
+// it is longer than a line by itself.
 function lines(sentences, width) {
   const out = [];
-  for (const sentence of sentences) {
+  for (const sentence of sentences.flatMap(one => wrap(one, width))) {
     if (out.length && `${out.at(-1)} ${sentence}`.length <= width) out[out.length - 1] += ` ${sentence}`;
     else out.push(sentence);
   }

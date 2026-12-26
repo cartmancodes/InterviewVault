@@ -2,7 +2,7 @@
 // No DOM and no three.js: the scene reads this state and draws it, and the tests
 // and the calibration script import it directly.
 import { COLORS, ACCENT } from '../kit.js';
-import { hash32, stream, pick } from '../seeded.js';
+import { hash32, stream, pick, percentages } from '../seeded.js';
 
 // `keys` is the id pool: large enough that hashing it puts about a quarter of the ids
 // on each of four shards, so what is left uneven is the sample, as at real scale.
@@ -176,12 +176,28 @@ export const headline = (seed, preset = {}) => create({ ...preset, seed }).busie
 export const counted = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 export const plural = word => `${word}s`;
 export const capital = word => word[0].toUpperCase() + word.slice(1);
-const percent = fraction => Math.round(fraction * 100);
 const name = (s, i) => `${capital(s.unit)} ${i + 1}`;
+// Each shard's share as the tally shows it: whole percentages that sum to 100.
+const shares = s => percentages(s.counts().map(n => n / s.total));
+const listed = ns => ns.length === 1 ? `${ns[0]}` : `${ns.slice(0, -1).join(', ')} and ${ns.at(-1)}`;
 
+// The fullest shards. One is named busiest, with the share the tally shows. Shards that tie
+// are named together, by count alone, since the tally's whole percentages can split a tie.
+const fullest = s => {
+  const counts = s.counts(), most = Math.max(...counts), tied = counts.flatMap((n, i) => n === most ? [i + 1] : []);
+  return { most, tied, all: tied.length === s.shards, share: shares(s)[tied[0] - 1] };
+};
+const tieLine = (s, { most, tied, all }) => all
+  ? `${s.shards === 2 ? `Both ${plural(s.unit)} hold` : `Every ${s.unit} holds`} ${most} of ${s.total}`
+  : `${capital(plural(s.unit))} ${listed(tied)} tie for the most, with ${most} of ${s.total} each`;
 const busyLine = s => {
-  const { shard, count, share } = s.busiest();
-  return `${name(s, shard)} is busiest with ${count} of ${s.total}, ${percent(share)}%.`;
+  const f = fullest(s);
+  return f.tied.length > 1 ? `${tieLine(s, f)}.` : `${name(s, f.tied[0] - 1)} is busiest with ${f.most} of ${s.total}, ${f.share}%.`;
+};
+const lower = text => text[0].toLowerCase() + text.slice(1);
+const mostLine = s => {
+  const f = fullest(s);
+  return f.tied.length > 1 ? lower(tieLine(s, f)) : `the busiest ${s.unit} takes ${f.share}%`;
 };
 
 // The requests in the sample that are for the one hot key.
@@ -205,7 +221,7 @@ const orderNote = s => {
 const hotNote = s => {
   if (s.strategy === 'none') return orderNote(s);
   if (!s.hotShare) return null;
-  if (s.strategy === 'category') return `The hot category stays on one ${s.unit}.`;
+  if (s.strategy === 'category') return `The hot key stays with its category, on one ${s.unit}.`;
   if (s.strategy !== 'hash') return null;
   return s.split === 1 ? `The hot key stays on one ${s.unit}.`
     : `The hot key is split over ${counted(s.fanout().shards, s.unit)}.`;
@@ -227,7 +243,7 @@ export function describe(s) {
     return sentence(`${s.last.added} more ${plural(s.item)}, ${s.total} in all.`, hotNote(s), busyLine(s));
   }
   if (kind === 'strategy') {
-    return sentence(`${s.labels[s.strategy]}: the busiest ${s.unit} takes ${percent(s.busiest().share)}%.`, explain(s), hotNote(s));
+    return sentence(`${s.labels[s.strategy]}: ${mostLine(s)}.`, explain(s), hotNote(s));
   }
   if (kind === 'shards') return sentence(`${counted(s.shards, s.unit)}.`, hotNote(s), busyLine(s));
   if (kind === 'hot') {
@@ -243,7 +259,24 @@ export function describe(s) {
     return sentence(`${counted(subKeys, 'sub-key')} for the hot key.`, `A read asks ${counted(shards, s.unit)}.`,
       shards < subKeys && `Some sub-keys share a ${s.unit}.`, busyLine(s));
   }
-  return sentence(`${counted(s.total, s.item)} on ${counted(s.shards, s.unit)}.`, hotNote(s), busyLine(s), 'Change the key and watch the stacks.');
+  return sentence(`${counted(s.total, s.item)} on ${counted(s.shards, s.unit)}.`, hotNote(s), busyLine(s), prompt(s));
+}
+
+// What to try first, naming only controls the figure has: the key choice when it offers
+// more than one key, otherwise the hot key's share, and the split when it can be used.
+const prompt = s => {
+  if (s.strategies.length > 1) return 'Change the key and watch the stacks.';
+  if (!s.hotShare) return 'Make one key hot and watch the stacks.';
+  return s.strategy === 'hash' ? 'Change the hot key\'s share, or split it, and watch the stacks.' : 'Change the hot key\'s share and watch the stacks.';
+};
+
+// The note under the controls. A figure shows the split only when it offers the hashed key,
+// and then says when splitting applies: only to a hot key, and only under that key.
+export const showsSplit = s => s.strategies.includes('hash');
+export function note(s) {
+  const under = s.strategies.length > 1 ? ` under “${s.labels.hash}”` : '';
+  const split = showsSplit(s) ? ` Only a hot key${under} can be split, into sub-keys placed by a real hash, so two can land on the same ${s.unit}.` : '';
+  return `A made-up sample of ${plural(s.item)}.${split} Yellow coins are ${plural(s.item)} for the hot key.`;
 }
 
 // Where the hot key's requests are, in words: "Shard 3", "Shards 1, 3 and 4", "both
@@ -259,9 +292,10 @@ function hotPlaces(s, hot) {
 // words say where the yellow coins are, so the colour is never the only sign.
 export function tallyRows(s) {
   const counts = s.counts();
+  const shown = shares(s);
   const rows = counts.map((count, i) => ({
     id: `${s.unit}-${i + 1}`, color: COLORS[0],
-    text: `${name(s, i)} holds ${count} of ${counted(s.total, s.item)}, ${percent(count / s.total)}%`,
+    text: `${name(s, i)} holds ${count} of ${counted(s.total, s.item)}, ${shown[i]}%`,
     fraction: count / s.total,   // every bar, the hot key's too, is a share of the total
   }));
   const hot = s.hotCounts(), hotCount = hot.reduce((a, b) => a + b, 0);

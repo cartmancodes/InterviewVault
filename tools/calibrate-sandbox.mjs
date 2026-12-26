@@ -17,7 +17,17 @@ function quantile(sorted, q) {
   return sorted[low] + (sorted[Math.min(low + 1, sorted.length - 1)] - sorted[low]) * (at - low);
 }
 
+// Each scene and preset is measured once per process: the unit gate asks for the same
+// calibrations from several tests. Every caller gets its own copy of the result.
+const measured = new Map();
+
 export async function calibrate(scene, preset = {}) {
+  const key = `${scene} ${JSON.stringify(preset)}`;
+  if (!measured.has(key)) measured.set(key, measure(scene, preset));
+  return { ...await measured.get(key) };
+}
+
+async function measure(scene, preset) {
   const file = `${SCENES}${scene}.model.js`;
   if (!/^[a-z0-9-]+$/.test(scene) || !fs.existsSync(file)) throw new Error(`unknown scene: ${scene}`);
   const { headline } = await import(pathToFileURL(file).href);

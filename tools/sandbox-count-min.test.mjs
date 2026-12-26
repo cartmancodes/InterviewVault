@@ -63,6 +63,61 @@ test('counters follow the pinned stream, weights and hashes', () => {
   assert.ok(t.trueCount(0) > t.trueCount(9), 'item 1 is the most frequent');
 });
 
+// The estimated top five, stated on its own terms: rank the items that turned up by estimate,
+// and put each item after every item it ties with, its worst place. An item is in the estimated
+// top five only if even that place is one of the first five, so a tie never counts in its favour.
+const surelyTop = s => {
+  const seen = Array.from({ length: LIMITS.items }, (_, i) => i).filter(i => s.trueCount(i) > 0);
+  const est = Array.from({ length: LIMITS.items }, (_, i) => s.estimate(i));
+  const worstPlace = id => [...seen].sort((a, b) => est[b] - est[a] || (a === id) - (b === id)).indexOf(id);
+  return seen.filter(id => worstPlace(id) < LIMITS.top).sort((a, b) => est[b] - est[a] || a - b);
+};
+
+test('the estimated top five holds only items that turned up, and none that only ties its way in', () => {
+  let tiedOut = 0;
+  for (const s of states()) {
+    const listed = s.estimatedTop();
+    assert.ok(listed.length <= LIMITS.top);
+    assert.ok(listed.every(id => s.trueCount(id) > 0), 'an item never seen is ranked');
+    for (const t of s.top()) {
+      const above = Array.from({ length: LIMITS.items }, (_, j) => j).filter(j => j !== t.id && s.trueCount(j) > 0 && s.estimate(j) >= t.estimate).length;
+      assert.equal(listed.includes(t.id), above < LIMITS.top, `${s.width} ${s.depth} ${s.events} ${t.name}`);
+      const higher = Array.from({ length: LIMITS.items }, (_, j) => j).filter(j => s.trueCount(j) > 0 && s.estimate(j) > t.estimate).length;
+      if (higher < LIMITS.top && above >= LIMITS.top) tiedOut++;
+    }
+  }
+  assert.ok(tiedOut > 0, 'the sweep met no true top item tied across fifth place');
+  // On the shallow start of the Big Data figure every frequent item ties with others outside the five.
+  assert.equal(create().recovered(), 0);
+});
+
+for (const entry of JSON.parse(fs.readFileSync(new URL('../content/visuals/sandboxes.json', import.meta.url), 'utf8')).filter(e => e.scene === 'count-min')) {
+  test(`more depth or more width never recovers fewer of the true top five (${entry.id})`, () => {
+    // Every stop the figure offers, at every number of events it can count to, from the entry's own seed.
+    const at = (width, depth, events) => create({ ...entry.preset, width, depth, events }).recovered();
+    for (let events = LIMITS.batch; events <= LIMITS.maxEvents; events += LIMITS.batch) {
+      for (const width of LIMITS.widthStops) {
+        const series = LIMITS.depthStops.map(depth => at(width, depth, events));
+        assert.ok(series.every((n, i) => i === 0 || n >= series[i - 1]), `${events} events, width ${width}, depth 1 to 5: ${series.join(' ')}`);
+      }
+      for (const depth of LIMITS.depthStops) {
+        const series = LIMITS.widthStops.map(width => at(width, depth, events));
+        assert.ok(series.every((n, i) => i === 0 || n >= series[i - 1]), `${events} events, depth ${depth}, width 4 to 64: ${series.join(' ')}`);
+      }
+    }
+  });
+}
+
+test('the recovered count says how a tie is treated, in the noun of the page', () => {
+  for (const preset of PRESETS) {
+    const s = create(preset), a = /^[aeiou]/.test(s.noun) ? 'an' : 'a';
+    for (const act of [s => s.reset(), s => s.setWidth(64), s => s.setDepth(1), s => s.probe(s.top()[1].id), s => s.count()]) {
+      act(s);
+      assert.ok(said(s).includes(`The estimated top 5 holds ${s.recovered()} of the true top 5, counting a tie with ${a} ${s.noun} outside it as a miss.`), said(s));
+    }
+  }
+});
+
 test('top is the five truly most frequent, ties by lower id, named and measured', () => {
   for (const s of states({ noun: 'video' })) {
     const top = s.top();
@@ -70,9 +125,8 @@ test('top is the five truly most frequent, ties by lower id, named and measured'
     const order = Array.from({ length: LIMITS.items }, (_, i) => i).sort((a, b) => s.trueCount(b) - s.trueCount(a) || a - b).slice(0, 5);
     assert.deepEqual(top.map(t => t.id), order);
     top.forEach(t => assert.deepEqual(t, { id: t.id, name: `video ${t.id + 1}`, count: s.trueCount(t.id), estimate: s.estimate(t.id), over: s.estimate(t.id) - s.trueCount(t.id) }));
-    const est = Array.from({ length: LIMITS.items }, (_, i) => i).sort((a, b) => s.estimate(b) - s.estimate(a) || a - b).slice(0, 5);
-    assert.deepEqual(s.estimatedTop(), est);
-    assert.equal(s.recovered(), s.estimatedTop().filter(id => order.includes(id)).length);
+    assert.deepEqual(s.estimatedTop(), surelyTop(s), `${s.width} ${s.depth} ${s.events}`);
+    assert.equal(s.recovered(), surelyTop(s).filter(id => order.includes(id)).length);
     assert.equal(s.distinct(), Array.from({ length: LIMITS.items }, (_, i) => s.trueCount(i)).filter(n => n > 0).length);
   }
 });
@@ -123,7 +177,7 @@ test('create({}) and create() are the same, and the start is the pinned one', ()
   const a = create(), b = create({});
   assert.deepEqual(a.cells(), b.cells());
   assert.deepEqual(describe(a), describe(b));
-  assert.equal(a.seed ?? SEED, SEED);
+  assert.equal(a.seed, SEED);
   assert.deepEqual({ width: a.width, depth: a.depth, events: a.events, noun: a.noun, probed: a.probed, version: a.version, last: a.last },
     { width: 8, depth: 2, events: 200, noun: 'item', probed: a.top()[0].id, version: 0, last: null });
 });
@@ -357,7 +411,7 @@ test('the start state reads as pinned', () => {
   ]);
   assert.deepEqual(describe(create()), {
     strong: '200 events counted.',
-    rest: 'Item 1 was seen 32 times and the sketch estimates 59, 27 too many. The estimated top 5 holds 1 of the true top 5. 2 × 8 = 16 counters for 57 different items. Change the width or depth and watch the estimate.',
+    rest: 'Item 1 was seen 32 times and the sketch estimates 59, 27 too many. The estimated top 5 holds 0 of the true top 5, counting a tie with an item outside it as a miss. 2 × 8 = 16 counters for 57 different items. Change the width or depth and watch the estimate.',
   });
   assert.equal(headline(SEED), 27);
 });

@@ -3,15 +3,38 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { create, describe, tallyRows, headline, LIMITS, STRATEGIES, CATEGORY_WEIGHTS, SEED } from './template/sandbox/scenes/shard-load.model.js';
-import { hash32, stream, pick } from './template/sandbox/seeded.js';
+import { create, describe, tallyRows, note, headline, LIMITS, STRATEGIES, CATEGORY_WEIGHTS, SEED } from './template/sandbox/scenes/shard-load.model.js';
+import { hash32, stream, pick, percentages } from './template/sandbox/seeded.js';
 import { COLORS, ACCENT } from './template/sandbox/kit.js';
 import { chooseSeed, calibrate } from './calibrate-sandbox.mjs';
 
 const make = (preset = {}) => create({ strategies: STRATEGIES, ...preset });
 const sum = list => list.reduce((a, b) => a + b, 0);
 const numbers = text => (text.match(/\d+/g) ?? []).map(Number);
-const percent = fraction => Math.round(fraction * 100);
+// The shares a tally shows: whole percentages that sum to 100.
+const shares = s => percentages(s.counts().map(n => n / s.total));
+const ENTRIES = JSON.parse(fs.readFileSync(new URL('../content/visuals/sandboxes.json', import.meta.url), 'utf8')).filter(e => e.scene === 'shard-load');
+// Every state a registered entry's figure can reach, after each control a reader can use there:
+// the entry's own keys, every stop of every slider, and every number of requests.
+function* reachable() {
+  for (const entry of ENTRIES) {
+    const start = create(entry.preset);
+    yield { s: start, where: `${entry.id} at the start` };
+    for (const strategy of start.strategies) for (const shards of LIMITS.shardStops) for (const hotShare of LIMITS.hotStops) for (const split of LIMITS.splitStops) {
+      for (let total = LIMITS.startRequests; total <= LIMITS.maxRequests; total += LIMITS.batch) {
+        const acts = { strategy: s => s.setStrategy(strategy), shards: s => s.setShards(shards), hot: s => s.setHotShare(hotShare), split: s => s.setSplit(split), send: s => s.send() };
+        for (const [kind, act] of Object.entries(acts)) {
+          const s = create({ ...entry.preset, strategy, shards, hotShare, split });
+          while (s.total < total - (kind === 'send' ? LIMITS.batch : 0)) s.send();
+          if (kind === 'send' && total === LIMITS.startRequests) continue;
+          if (!act(s)) continue;
+          yield { s, where: `${entry.id}: ${strategy} on ${shards}, ${hotShare}% hot, split ${split}, ${s.total} after ${kind}` };
+        }
+      }
+    }
+  }
+}
+const said = s => { const { strong, rest } = describe(s); return `${strong} ${rest}`; };
 
 test('the limits and the category weights are the pinned ones', () => {
   assert.deepEqual(LIMITS, { shardStops: [2, 3, 4, 6, 8], hotStops: [0, 10, 25, 50], splitStops: [1, 2, 4, 8],
@@ -77,7 +100,7 @@ test('create({}) and create() are the same', () => {
   const a = create(), b = create({});
   assert.deepEqual(a.counts(), b.counts());
   assert.deepEqual(describe(a), describe(b));
-  assert.equal(a.seed ?? SEED, SEED);
+  assert.equal(a.seed, SEED);
 });
 
 test('hash puts an ordinary request on hash32(key) and a hot one on its sub-key', () => {
@@ -247,7 +270,7 @@ test('a shard with one request still reads in the total\'s noun', () => {
     s.counts().forEach((n, i) => { if (n === 1) found ??= { s, i }; });
   }
   assert.ok(found, 'no state leaves a shard with one request');
-  assert.equal(tallyRows(found.s)[found.i].text, `Shard ${found.i + 1} holds 1 of 200 requests, 1%`);
+  assert.equal(tallyRows(found.s)[found.i].text, `Shard ${found.i + 1} holds 1 of 200 requests, ${shares(found.s)[found.i]}%`);
 });
 
 test('each strategy\'s sentences are true of it, with and without a hot key', () => {
@@ -324,16 +347,28 @@ test('the sentence follows the last action, even when the counts do not change',
   assert.equal(seen.size, 3);
 });
 
+// The numbers the status gives for the fullest shard: its number, count, the total and the
+// share the tally shows, or, when shards tie, their numbers and the count each holds.
+const tiedOnes = s => s.counts().flatMap((n, i) => n === Math.max(...s.counts()) ? [i + 1] : []);
+const busiestNumbers = s => {
+  const tied = tiedOnes(s), { count } = s.busiest();
+  if (tied.length === 1) return [tied[0], count, s.total, shares(s)[tied[0] - 1]];
+  return tied.length === s.shards ? [count, s.total] : [...tied, count, s.total];
+};
+const strategyNumbers = s => {
+  const tied = tiedOnes(s);
+  return tied.length === 1 ? [shares(s)[tied[0] - 1]] : busiestNumbers(s);
+};
+
 test('every number in describe and tallyRows equals the model\'s own', () => {
-  const unitCount = n => n;
   for (const strategy of STRATEGIES) for (const shards of LIMITS.shardStops) {
     for (const hotShare of LIMITS.hotStops) for (const split of LIMITS.splitStops) {
       const s = make({ strategy, shards, hotShare, split });
-      const busy = () => { const b = s.busiest(); return [b.shard + 1, b.count, s.total, percent(b.share)]; };
+      const busy = () => busiestNumbers(s);
       const all = tallyRows(s), rows = all.slice(0, shards);
       assert.equal(all.length, shards + (s.hotCounts().some(Boolean) ? 1 : 0));
       rows.forEach((row, i) => {
-        assert.deepEqual(numbers(row.text), [i + 1, s.counts()[i], s.total, percent(s.counts()[i] / s.total)], row.text);
+        assert.deepEqual(numbers(row.text), [i + 1, s.counts()[i], s.total, shares(s)[i]], row.text);
         assert.equal(row.color, COLORS[0]);
         assert.equal(row.fraction, s.counts()[i] / s.total, 'a bar is its share of the total, like the percentage beside it');
         assert.ok(row.id);
@@ -344,7 +379,7 @@ test('every number in describe and tallyRows equals the model\'s own', () => {
       const split_ = () => s.strategy === 'hash' && s.hotShare && s.split > 1 ? [s.fanout().shards] : [];
       assert.deepEqual(numbers(describe(s).rest), [...split_(), ...busy()]);
       s.setStrategy(strategy);
-      assert.deepEqual(numbers(describe(s).strong), [percent(s.busiest().share)]);
+      assert.deepEqual(numbers(describe(s).strong), strategyNumbers(s));
       assert.deepEqual(numbers(describe(s).rest), split_());
       s.setShards(shards);
       assert.deepEqual(numbers(describe(s).strong), [shards]);
@@ -361,7 +396,7 @@ test('every number in describe and tallyRows equals the model\'s own', () => {
       const sent = s.send();
       assert.deepEqual(numbers(describe(s).strong), [sent.added, s.total]);
       assert.deepEqual(numbers(describe(s).rest), [...split_(), ...busy()]);
-      assert.equal(unitCount(sent.added), LIMITS.batch);
+      assert.equal(sent.added, LIMITS.batch);
     }
   }
 });
@@ -421,6 +456,20 @@ test('calibrate names the middle half and the seed it picked, and refuses an unk
   assert.match(ok.stdout, new RegExp(`seed: ${result.seed}\\b`));
 });
 
+test('calibrate measures a scene and preset once, and hands out a copy of the same result', async () => {
+  const preset = { shards: 6, hotShare: 10 };
+  const timed = async () => { const at = performance.now(); return [await calibrate('shard-load', { ...preset }), performance.now() - at]; };
+  const [first, measuring] = await timed(), [again, remembering] = await timed();
+  assert.ok(remembering < measuring / 10, `the second calibration took ${remembering} ms against ${measuring} ms: it was measured again`);
+  assert.deepEqual(again, first);
+  again.seed = 'changed';
+  assert.deepEqual(await calibrate('shard-load', preset), first, 'a caller changed the remembered result');
+  assert.notDeepEqual(await calibrate('shard-load', { shards: 6, hotShare: 25 }), first, 'a different preset is a different start state');
+  // The remembered result is the one the rule gives: the same seeds measured from scratch.
+  const values = Array.from({ length: 1000 }, (_, i) => headline(`seed-${i}`, preset));
+  assert.equal(values[Number(first.seed.slice(5))], first.value);
+});
+
 test('the hot key has its own tally row, saying how many requests it has and which shards hold them', () => {
   const list = ns => ns.length === 1 ? `${ns[0]}` : `${ns.slice(0, -1).join(', ')} and ${ns.at(-1)}`;
   const where = (s, hot) => {
@@ -463,12 +512,96 @@ test('the start state reads as pinned', () => {
   assert.deepEqual(tallyRows(create()).map(r => r.text), [
     'Shard 1 holds 33 of 200 requests, 17%',
     'Shard 2 holds 36 of 200 requests, 18%',
-    'Shard 3 holds 89 of 200 requests, 45%',
+    'Shard 3 holds 89 of 200 requests, 44%',
     'Shard 4 holds 42 of 200 requests, 21%',
     'The hot key: 55 of 200 requests, on Shard 3',
   ]);
   assert.deepEqual(describe(create()), {
     strong: '200 requests on 4 shards.',
-    rest: 'The hot key stays on one shard. Shard 3 is busiest with 89 of 200, 45%. Change the key and watch the stacks.',
+    rest: 'The hot key stays on one shard. Shard 3 is busiest with 89 of 200, 44%. Change the key and watch the stacks.',
   });
+});
+
+test('the shares a tally shows sum to 100 in every state a figure can reach, and match the sentences', () => {
+  let states = 0;
+  for (const { s, where } of reachable()) {
+    states++;
+    const rows = tallyRows(s).slice(0, s.shards), shown = rows.map(r => Number(r.text.match(/(\d+)%$/)[1]));
+    assert.equal(shown.reduce((a, b) => a + b, 0), 100, `${where}: ${shown.join(' + ')}`);
+    assert.deepEqual(shown, shares(s), where);
+    for (const m of said(s).matchAll(/(Shard|Partition) (\d) is busiest with \d+ of \d+, (\d+)%/g)) assert.equal(Number(m[3]), shown[m[2] - 1], `${where}: ${said(s)}`);
+    const most = said(s).match(/the busiest (shard|partition) takes (\d+)%/);
+    if (most) assert.equal(Number(most[2]), shown[s.busiest().shard], `${where}: ${said(s)}`);
+  }
+  assert.ok(states > 10000, `only ${states} states`);
+});
+
+test('no sentence calls one shard busiest when others hold as many', () => {
+  const seen = new Set();
+  for (const { s, where } of reachable()) {
+    const counts = s.counts(), most = Math.max(...counts), tied = counts.flatMap((n, i) => n === most ? [i + 1] : []);
+    const text = said(s), Unit = s.unit[0].toUpperCase() + s.unit.slice(1);
+    if (tied.length === 1) {
+      if (/busiest/.test(text)) seen.add('one');
+      continue;
+    }
+    assert.doesNotMatch(text, /busiest/, `${where}: ${text}`);
+    const list = tied.length === 2 ? tied.join(' and ') : `${tied.slice(0, -1).join(', ')} and ${tied.at(-1)}`;
+    const line = tied.length === s.shards
+      ? `${s.shards === 2 ? `Both ${s.unit}s hold` : `Every ${s.unit} holds`} ${most} of ${s.total}`
+      : `${Unit}s ${list} tie for the most, with ${most} of ${s.total} each`;
+    if (s.last?.kind === 'strategy') assert.equal(describe(s).strong, `${s.labels[s.strategy]}: ${line[0].toLowerCase()}${line.slice(1)}.`, where);
+    else assert.ok(text.includes(`${line}.`), `${where}: ${text}`);
+    seen.add(tied.length === s.shards ? (s.shards === 2 ? 'both' : 'every') : 'some');
+  }
+  // On the Kafka figure, one click on "No key" leaves four equal stacks.
+  const kafka = create(ENTRIES.find(e => e.id === 'shard-load-kafka').preset);
+  kafka.setStrategy('none');
+  assert.equal(describe(kafka).strong, 'No key: every partition holds 50 of 200.');
+  assert.deepEqual([...seen].sort(), ['both', 'every', 'one', 'some'], 'the sweep missed a kind of tie');
+});
+
+test('the opening prompt names only controls the figure shows, and the poster drops it', () => {
+  for (const entry of ENTRIES) {
+    const s = create(entry.preset), prompt = describe(s).rest.split(/(?<=\.) /).at(-1);
+    const offersKeys = s.strategies.length > 1, canSplit = s.strategy === 'hash' && s.hotShare > 0;
+    assert.match(prompt, /watch the stacks\.$/, entry.id);
+    assert.equal(/\bkey and\b|Change the key/.test(prompt), offersKeys, `${entry.id}: "${prompt}"`);
+    if (/split/.test(prompt)) assert.ok(canSplit && s.strategies.includes('hash'), `${entry.id}: "${prompt}" offers a split the figure has not enabled`);
+    if (!offersKeys) assert.match(prompt, /hot key's share|one key hot/, `${entry.id}: "${prompt}" names no control the figure has`);
+  }
+  assert.equal(describe(create(ENTRIES.find(e => e.id === 'shard-load-scaling-writes-hot').preset)).rest,
+    'The hot key stays on one shard. Shard 3 is busiest with 129 of 200, 64%. Change the hot key\'s share, or split it, and watch the stacks.');
+  for (const preset of [{ strategies: ['hash'], hotShare: 0 }, { strategies: ['category'], strategy: 'category' }, { strategies: ['time'], strategy: 'time', hotShare: 0 }]) {
+    const prompt = describe(create(preset)).rest.split(/(?<=\.) /).at(-1);
+    assert.doesNotMatch(prompt, /split|Change the key/, `${JSON.stringify(preset)}: "${prompt}"`);
+  }
+});
+
+test('the hot key under a category key is said to stay with its category', () => {
+  for (const unit of ['shard', 'partition']) {
+    const s = make({ strategy: 'category', hotShare: 25, unit });
+    s.setShards(4);
+    assert.match(describe(s).rest, new RegExp(`^The hot key stays with its category, on one ${unit}\\. `));
+    assert.doesNotMatch(said(s), /hot category/);
+  }
+});
+
+test('the note says when a key can be split, wherever the figure shows the split', () => {
+  const sentence = s => note(s).split(/(?<=\.) /).find(x => /split/.test(x));
+  for (const entry of ENTRIES) {
+    const s = create(entry.preset), Unit = s.unit;
+    assert.ok(s.strategies.includes('hash'), `${entry.id} shows the split`);
+    const expected = s.strategies.length === 1 ? 'Only a hot key can be split'
+      : `Only a hot key under “${s.labels.hash}” can be split`;
+    assert.equal(sentence(s), `${expected}, into sub-keys placed by a real hash, so two can land on the same ${Unit}.`, entry.id);
+    // True of the figure: the split works exactly when the key is hashed and hot.
+    for (const strategy of s.strategies) for (const hotShare of LIMITS.hotStops) {
+      const t = create({ ...entry.preset, strategy, hotShare });
+      assert.equal(t.setSplit(2) !== null && t.hotShare > 0, strategy === 'hash' && hotShare > 0);
+    }
+  }
+  assert.equal(sentence(create({ strategies: ['category'], strategy: 'category' })), undefined, 'a figure without the split says nothing of it');
+  assert.equal(note(create(ENTRIES.find(e => e.id === 'shard-load-kafka').preset)),
+    'A made-up sample of records. Only a hot key under “Ad id as the key” can be split, into sub-keys placed by a real hash, so two can land on the same partition. Yellow coins are records for the hot key.');
 });
