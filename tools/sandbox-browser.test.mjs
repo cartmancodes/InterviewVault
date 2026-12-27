@@ -834,6 +834,22 @@ test('fast repeated input ends on the model\'s state and settles within two seco
   assert.deepEqual(await shown(page), loadSaid(model));
 }));
 
+// The stage photographed whole, for a check of its edges. stagePixels photographs only what the
+// window shows, and a stage the window cuts off has an edge through the middle of the drawing:
+// whether that cut lands on a line then depends on the stage's width to the pixel, which a
+// scroll bar is enough to change. So a cut-off stage fails here, by name, and a test that checks
+// edges opens a window the stage fits in.
+// A window tall enough for a stage 1,200 px wide (887 px tall) below the room the page keeps
+// for its header when it scrolls to something.
+const WHOLE = { width: 1200, height: 1000 };
+async function wholeStage(page) {
+  const pixels = await stagePixels(page);
+  const [width, height] = await page.$eval('.sandbox-stage canvas', c => { const r = c.getBoundingClientRect(); return [r.width, r.height]; });
+  assert.ok(Math.abs(pixels.width - width) <= 1 && Math.abs(pixels.height - height) <= 1,
+    `the window cuts the stage off, so its edges cannot be checked: ${pixels.width} by ${pixels.height} photographed of ${Math.round(width)} by ${Math.round(height)}`);
+  return pixels;
+}
+
 // Pixels of a coin colour in a band along each edge of the canvas: none means
 // every stack is inside the stage.
 const atEdges = ({ width, height, rgba }, colours, band = 3, tolerance = 24) => {
@@ -869,7 +885,7 @@ test('shard-load fits a 360 px phone', () => loadPage('core', async (page, figur
   labels.boxes.forEach((a, i) => labels.boxes.slice(i + 1).forEach(b => {
     assert.ok(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, `"${a.text}" overlaps "${b.text}"`);
   }));
-  assert.equal(atEdges(await stagePixels(page), [BLUEPRINT.line, ACCENT]), 0, 'a stack reaches the edge of the stage');
+  assert.equal(atEdges(await wholeStage(page), [BLUEPRINT.line, ACCENT]), 0, 'a stack reaches the edge of the stage');
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
 }, { width: 360, height: 740 }));
 
@@ -1116,7 +1132,7 @@ test('the fullest grid (64 by 5, 2,000 events) mounts and settles', () => sketch
   assert.deepEqual(await onStage(page, 'value'), [], 'per-counter labels are dropped at 64 columns');
   assert.deepEqual(await onStage(page, 'estimate'), [`estimate ${model.estimate(model.probed)}`]);
   assert.equal((await onStage(page, 'row')).length, 5);
-  assert.equal(atEdges(await stagePixels(page), [BLUEPRINT.line, ACCENT]), 0, 'a bar reaches the edge of the stage');
+  assert.equal(atEdges(await wholeStage(page), [BLUEPRINT.line, ACCENT]), 0, 'a bar reaches the edge of the stage');
   await labelsFit(page, 'the fullest grid');
   await estimateOnItsBar(page, 'the fullest grid');
   assert.deepEqual(await onStage(page, 'scale'), [`full height: ${model.scaleTop()}`]);
@@ -1127,7 +1143,7 @@ test('the fullest grid (64 by 5, 2,000 events) mounts and settles', () => sketch
   await settlesWithin(page, () => stopAt(figure, 'width', 'max'), 2);
   model.setWidth(64);
   assert.deepEqual(await shown(page), sketchSaid(model));
-}));
+}, WHOLE));
 
 test('counting grows every bar unless the scale steps, and a step shows the new scale', () => sketchPage('bigData', async (page, figure, model) => {
   await waitSettled(page);
@@ -1187,7 +1203,7 @@ test('count-min fits a 360 px phone', () => sketchPage('bigData', async (page, f
   for (const width of [0, 'max']) {
     await stopAt(figure, 'width', width);
     await waitSettled(page);
-    assert.equal(atEdges(await stagePixels(page), [BLUEPRINT.line, ACCENT]), 0, `a bar reaches the edge of the stage at width stop ${width}`);
+    assert.equal(atEdges(await wholeStage(page), [BLUEPRINT.line, ACCENT]), 0, `a bar reaches the edge of the stage at width stop ${width}`);
     await labelsFit(page, `width stop ${width}`);
   }
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
@@ -1356,7 +1372,7 @@ test('the fullest index (200 vectors) mounts and settles', () => indexPage({ vec
   assert.equal(notDrawn(await stagePixels(page), indexDrawn({ vectors: HN.maxVectors })), null);
   assert.equal(await page.$eval('[data-action="add"]', b => b.disabled), true);
   assert.deepEqual(await tagged(page, 'layer'), layerNames(model));
-  assert.equal(atEdges(await stagePixels(page), [BLUEPRINT.line, ACCENT]), 0, 'the index reaches the edge of the stage');
+  assert.equal(atEdges(await wholeStage(page), [BLUEPRINT.line, ACCENT]), 0, 'the index reaches the edge of the stage');
   await labelsFit(page, 'the fullest index');
   await settlesWithin(page, () => page.click('[data-action="query"]'), 2);
   model.nextQuery();
@@ -1366,7 +1382,7 @@ test('the fullest index (200 vectors) mounts and settles', () => indexPage({ vec
   model.setUpperLayers(false);
   assert.deepEqual(await shown(page), indexSaid(model));
   await labelsFit(page, 'the fullest index, upper layers off');
-}));
+}, WHOLE));
 
 test('fast repeated input on hnsw ends on the model\'s state and settles within two seconds, at once under reduced motion', () => indexPage(undefined, async (page, figure, model) => {
   await settlesWithin(page, () => page.evaluate(() => {
@@ -1402,7 +1418,7 @@ for (const width of [1200, 360]) {
     const inView = async when => {
       await page.$eval('.sandbox-stage', el => { el.blur(); el.scrollIntoView({ block: 'center', behavior: 'instant' }); });
       await waitSettled(page);
-      const pixels = await stagePixels(page);
+      const pixels = await wholeStage(page);
       assert.equal(notDrawn(pixels, indexDrawn(indexPreset())), null, when);
       assert.equal(atEdges(pixels, [BLUEPRINT.line, ACCENT]), 0, `${when}: the index reaches the edge of the stage`);
       const names = await page.$eval('.sandbox-stage', stage => {
@@ -1441,7 +1457,7 @@ test('hnsw fits a 360 px phone', () => indexPage(undefined, async page => {
   // The fullest index there can be.
   while (!(await page.$eval('[data-action="add"]', b => b.disabled))) await page.click('[data-action="add"]');
   await waitSettled(page);
-  assert.equal(atEdges(await stagePixels(page), [BLUEPRINT.line, ACCENT]), 0, 'the index reaches the edge of the stage');
+  assert.equal(atEdges(await wholeStage(page), [BLUEPRINT.line, ACCENT]), 0, 'the index reaches the edge of the stage');
   await labelsFit(page, 'at 200 vectors');
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
 }, { width: 360, height: 740 }));
