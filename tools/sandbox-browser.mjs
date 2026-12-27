@@ -1,6 +1,6 @@
 // Browser helpers shared by the sandbox tests and the built-site sandbox check:
 // a headless Chrome with software WebGL, pages that record their own errors,
-// waits on the loader's figure states, a check of the pixels a stage drew, the
+// a stand-in for the font host, waits on the loader's figure states, a check of the pixels a stage drew, the
 // controls a scene's driver uses, and a small static file server.
 import fs from 'node:fs';
 import http from 'node:http';
@@ -29,6 +29,25 @@ export async function openPage(browser, url, { width = 1200, height = 900, befor
   if (before) await before(page);
   await page.goto(url, { waitUntil: 'load' });
   return page;
+}
+
+// The built pages ask Google Fonts for their typefaces. A check of the site must not pass or
+// fail by whether that host answers, so it answers those requests itself, with an empty
+// stylesheet, and no request leaves the machine. Every other request goes through as it is, so
+// a missing local file or a script that fails is still reported. Pass it as openPage's `before`.
+// It takes over the page's request interception, so a test that holds requests back itself
+// cannot use both.
+export const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
+export async function stubFonts(page) {
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    if (request.isInterceptResolutionHandled()) return;
+    let host = '';
+    try { host = new URL(request.url()).hostname; } catch { /* Not a URL with a host: let it through. */ }
+    if (FONT_HOSTS.includes(host)) {
+      request.respond({ status: 200, contentType: 'text/css', headers: { 'access-control-allow-origin': '*', 'x-sandbox-stub': 'font' }, body: '' });
+    } else request.continue();
+  });
 }
 
 export const showFigure = (page, index = 0) => page.$$eval('figure[data-sandbox]',

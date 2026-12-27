@@ -207,8 +207,10 @@ const mostLine = s => {
 // The requests in the sample that are for the one hot key.
 const hotTotal = s => s.hotCounts().reduce((a, b) => a + b, 0);
 
-// With no key, a key's requests go wherever the turn falls, so they lose their
-// order. Said only when the sample really puts one key on more than one shard.
+// With no key, a key's requests go wherever the turn falls, and order is kept only within a
+// shard, so theirs is no longer guaranteed. The model places requests and does not deliver them,
+// so it never says that any arrived out of order. Said only when the sample really puts one key
+// on more than one shard.
 const orderNote = s => {
   const where = new Map();
   for (const p of s.placements()) {
@@ -216,8 +218,8 @@ const orderNote = s => {
     where.set(key, (where.get(key) ?? new Set()).add(p.shard));
   }
   const items = capital(plural(s.item));
-  if (s.hotShare) return where.get('hot')?.size > 1 ? `${items} for the hot key land on more than one ${s.unit}, so they no longer arrive in order.` : null;
-  return [...where.values()].some(set => set.size > 1) ? `${items} that share a key land on different ${plural(s.unit)}, so they no longer arrive in order.` : null;
+  if (s.hotShare) return where.get('hot')?.size > 1 ? `${items} for the hot key land on more than one ${s.unit}, so their order is no longer guaranteed.` : null;
+  return [...where.values()].some(set => set.size > 1) ? `${items} that share a key land on different ${plural(s.unit)}, so their order is no longer guaranteed.` : null;
 };
 
 // What happens to the hot key, said only when there is one and the strategy sees it,
@@ -231,13 +233,15 @@ const hotNote = s => {
     : `The hot key is split over ${counted(s.fanout().shards, s.unit)}.`;
 };
 
-// How the strategy places a request. Each line is true with and without a hot key.
+// How the strategy places a request. Each line is true with and without a hot key. With no key
+// the whole stream is balanced, and one key's requests fall wherever their turn comes, so the
+// line never says that the hot key's own requests are spread evenly.
 const explain = s => ({
   hash: s.hotShare ? `The other ids are hashed, so those ${plural(s.item)} spread over the ${plural(s.unit)}.`
     : `Each id is hashed, so ${plural(s.item)} spread over the ${plural(s.unit)}.`,
   time: `Every ${s.item} carries the latest time, so it goes to the newest ${s.unit}${s.hotShare ? ', hot key or not' : ''}.`,
   category: `Each ${s.item} goes to the ${s.unit} for its category.`,
-  none: `With no key, ${plural(s.item)} are spread evenly over the ${plural(s.unit)}${s.hotShare ? ', even those for the hot key' : ''}.`,
+  none: `With no key, ${plural(s.item)} are spread evenly over the ${plural(s.unit)}${s.hotShare ? ' in total, regardless of what each one is for' : ''}.`,
 })[s.strategy];
 
 export function describe(s) {

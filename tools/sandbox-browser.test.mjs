@@ -66,6 +66,43 @@ test('the heading and caption are the diagram\'s own unless the sandbox is showi
     assert.deepEqual(await words(page), sandbox);
   }));
 
+// A browser fires beforeprint before it lays the page out for paper, and afterprint once it is done.
+const printing = (page, on) => page.evaluate(type => { window.dispatchEvent(new Event(type)); }, on ? 'beforeprint' : 'afterprint');
+
+test('printing shows the diagram under its own heading and caption, and the sandbox\'s words return after', () =>
+  harness([probe()], async page => {
+    const sandbox = ['Sandbox 1: probe', 'The probe scene, mounted by the dev harness.'];
+    await showFigure(page); await waitState(page, 'ready');
+    assert.deepEqual(await words(page), sandbox);
+    await printing(page, true);
+    assert.deepEqual(await words(page), DIAGRAM_WORDS);
+    await page.emulateMediaType('print');
+    const display = selector => page.$eval(selector, el => getComputedStyle(el).display);
+    assert.notEqual(await display('.figure-viewport'), 'none', 'the diagram is not printed');
+    assert.deepEqual([await display('.sandbox-host'), await display('.sandbox-toggle')], ['none', 'none'], 'the sandbox is printed');
+    await page.emulateMediaType('screen');
+    await printing(page, false);
+    assert.deepEqual(await words(page), sandbox);
+    // With the diagram showing, printing changes nothing, before or after.
+    await page.click('.sandbox-toggle');
+    await printing(page, true);
+    assert.deepEqual(await words(page), DIAGRAM_WORDS);
+    await printing(page, false);
+    assert.deepEqual(await words(page), DIAGRAM_WORDS);
+    await page.click('.sandbox-toggle');
+    assert.deepEqual(await words(page), sandbox);
+  }));
+
+test('a figure that fell back to the diagram keeps the diagram\'s words after printing', () =>
+  harness([probe()], async page => {
+    await showFigure(page); await waitState(page, 'ready');
+    await page.evaluate(() => document.querySelector('.sandbox-host').dispatchEvent(new CustomEvent('sandbox:lost', { bubbles: true })));
+    assert.equal(await state(page), 'failed');
+    await printing(page, true);
+    await printing(page, false);
+    assert.deepEqual(await words(page), DIAGRAM_WORDS);
+  }, { problems: false }));
+
 // Hold three.js back until the test lets it through.
 const holdThree = page => {
   page.held = [];
@@ -209,6 +246,24 @@ test('a stage can start from its own home view, and Home returns there', () =>
     assert.ok(!home(await where()), 'the view did not turn');
     await page.keyboard.press('Home'); await waitSettled(page);
     assert.ok(home(await where()), `Home left the label at ${await where()}`);
+  }));
+
+test('a stage can turn about its own centre, which then stays in the middle from every side', () =>
+  harness([probe({ center: [2, 0, 0] })], async page => {
+    await showFigure(page); await waitState(page, 'ready'); await waitSettled(page);
+    // The probe's label is at (2, 0, 0), the point the camera turns about.
+    const where = () => page.$eval('.sandbox-stage', stage => {
+      const s = stage.getBoundingClientRect(), r = stage.querySelector('.probe-label').getBoundingClientRect();
+      return [(r.left + r.width / 2 - s.left) / s.width, (r.top + r.height / 2 - s.top) / s.height];
+    });
+    const middle = ([x, y]) => Math.abs(x - 0.5) < 0.01 && Math.abs(y - 0.5) < 0.01;
+    assert.ok(middle(await where()), `at home the label is at ${await where()}`);
+    await page.focus('.sandbox-stage');
+    for (const [key, presses] of [['ArrowLeft', 16], ['ArrowLeft', 16], ['ArrowUp', 8], ['ArrowDown', 20], ['Home', 1]]) {
+      for (let i = 0; i < presses; i++) await page.keyboard.press(key);
+      await waitSettled(page);
+      assert.ok(middle(await where()), `after ${presses} ${key} the label is at ${await where()}`);
+    }
   }));
 
 test('after many turns, Home takes the short way back', () =>
@@ -431,6 +486,50 @@ for (const [noun, prefix, slider] of [['node', 'N', 'Virtual nodes on each node'
     assert.equal((await shown(page)).strong, `Removing ${prefix}1 moved ${createRing({ servers: 2, virtualNodes: 2, noun }).removeServer(`${prefix}1`).moved} of 30 keys.`);
     assert.doesNotMatch((await words()).text, /database|DB\d/i);
   }));
+}
+
+test('a ring button that reaches its limit hands the keyboard to Reset', () => ringPage({ servers: 3, virtualNodes: 3 }, async page => {
+  const active = () => page.evaluate(() => document.activeElement.dataset.action ?? document.activeElement.tagName);
+  for (const [action, presses] of [['add', 3], ['keys', 3]]) {
+    await page.focus(`[data-action="${action}"]`);
+    for (let i = 0; i < presses; i++) {
+      assert.equal(await active(), action, `before press ${i + 1}`);
+      await page.keyboard.press('Enter');
+    }
+    assert.deepEqual(await page.$eval(`[data-action="${action}"]`, b => b.disabled), true);
+    assert.equal(await active(), 'reset', `after "${action}" reached its limit`);
+  }
+}));
+
+// Every key on one database: the review's case, and then the most keys there can be.
+for (const width of [1200, 360]) {
+  test(`the tallest stack and its label stay inside the ring's stage from every side (${width} px)`, () => ringPage({ servers: 4, virtualNodes: 1 }, async page => {
+    const label = () => page.$eval('.sandbox-stage', stage => {
+      const s = stage.getBoundingClientRect(), r = stage.querySelector('.ring-node').getBoundingClientRect();
+      return { name: stage.querySelector('.ring-node').textContent, count: stage.querySelectorAll('.ring-node').length,
+        fits: r.left >= s.left && r.right <= s.right && r.top >= s.top && r.bottom <= s.bottom, top: Math.round(r.top - s.top) };
+    });
+    const fits = async when => {
+      await page.$eval('.sandbox-stage', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+      await waitSettled(page);
+      const at = await label();
+      assert.equal(at.count, 1);
+      assert.ok(at.fits, `${when}: the label of ${at.name} leaves the stage (its top is at ${at.top} px)`);
+      // The stack reaches no higher than its label, so nothing drawn touches the top edge.
+      const { width: w, rgba } = await stagePixels(page);
+      const band = { width: w, height: 3, rgba: rgba.subarray(0, 3 * w * 4) };
+      assert.deepEqual(countColours(band, [BLUEPRINT.line], { tolerance: 24, margin: 0 }), [0], `${when}: the stack reaches the top edge`);
+    };
+    for (const id of ['DB1', 'DB3', 'DB4']) await page.click(`[data-remove="${id}"]`);
+    await fits('30 keys on one database');
+    for (let i = 0; i < 3; i++) await page.click('[data-action="keys"]');
+    assert.deepEqual((await shown(page)).tally, ['DB2 owns 100% of the ring, holds 60']);
+    await page.focus('.sandbox-stage');
+    for (let turn = 0; turn < 4; turn++) {
+      await fits(`60 keys, ${turn} quarter turns`);
+      for (let i = 0; i < 16; i++) await page.keyboard.press('ArrowLeft');
+    }
+  }, { width, height: 1000 }));
 }
 
 test('the ring fits a 360 px phone, with the hint in full below the stage', () => ringPage({ servers: 4, virtualNodes: 3 }, async page => {
@@ -808,7 +907,7 @@ test('shard-load controls have names and the status is announced', () => loadPag
   assert.ok(swatches.slice(0, -1).every(([, colour]) => colour !== rgb(ACCENT)), 'a partition row is yellow');
   await choose(figure, 'strategy', 'none'); model.setStrategy('none');
   assert.deepEqual(await shown(page), loadSaid(model));
-  assert.match((await shown(page)).rest, /no longer arrive in order/);
+  assert.match((await shown(page)).rest, /order is no longer guaranteed/);
   await stopAt(figure, 'shards', 0); model.setShards(2);
   assert.match(await page.$eval('.sandbox-stage', el => el.getAttribute('aria-label')), /^2 partitions side by side/);
   assert.deepEqual(await shown(page), loadSaid(model));
@@ -1296,6 +1395,43 @@ test('fast repeated input on hnsw ends on the model\'s state and settles within 
   assert.deepEqual(await shown(page), indexSaid(model));
 }));
 
+// The stack is the thing the view turns about, so no turn or tilt can carry it off the stage.
+for (const width of [1200, 360]) {
+  test(`the hnsw planes stay in view from every side and at both ends of the tilt (${width} px)`, () => indexPage(undefined, async (page, figure, model) => {
+    // The stage is read without the keyboard on it: its focus ring is the accent, at the edge.
+    const inView = async when => {
+      await page.$eval('.sandbox-stage', el => { el.blur(); el.scrollIntoView({ block: 'center', behavior: 'instant' }); });
+      await waitSettled(page);
+      const pixels = await stagePixels(page);
+      assert.equal(notDrawn(pixels, indexDrawn(indexPreset())), null, when);
+      assert.equal(atEdges(pixels, [BLUEPRINT.line, ACCENT]), 0, `${when}: the index reaches the edge of the stage`);
+      const names = await page.$eval('.sandbox-stage', stage => {
+        const s = stage.getBoundingClientRect();
+        return [...stage.querySelectorAll('.hnsw-layer')].filter(el => el.style.visibility !== 'hidden').filter(el => {
+          const r = el.getBoundingClientRect();
+          return r.left >= s.left && r.right <= s.right && r.top >= s.top && r.bottom <= s.bottom;
+        }).map(el => el.textContent);
+      });
+      assert.deepEqual(names, layerNames(model), `${when}: a plane's name leaves the stage`);
+    };
+    const press = async (key, times) => {
+      await page.focus('.sandbox-stage');
+      for (let i = 0; i < times; i++) await page.keyboard.press(key);
+    };
+    await inView('at home');
+    for (let turn = 1; turn <= 4; turn++) {
+      await press('ArrowLeft', 16);
+      await inView(`after ${turn} quarter turns`);
+    }
+    for (const [key, name] of [['ArrowUp', 'the lowest tilt'], ['ArrowDown', 'the steepest tilt']]) {
+      await press(key, 20);
+      await inView(`at ${name}`);
+    }
+    await press('Home', 1);
+    await inView('home again');
+  }, { width, height: 1000 }));
+}
+
 test('hnsw fits a 360 px phone', () => indexPage(undefined, async page => {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   const ratio = await page.$eval('.sandbox-stage', el => { const r = el.getBoundingClientRect(); return r.width / r.height; });
@@ -1347,3 +1483,23 @@ test('hnsw controls have names and the status is announced', () => indexPage(und
   assert.deepEqual(await shown(page), indexSaid(model));
   assert.deepEqual(await read(), words, 'reset did not put the controls back');
 }));
+
+// ---- the page checks and the network ------------------------------------------
+
+import { stubFonts, listen } from './sandbox-browser.mjs';
+
+test('a page check answers the font host itself, and still reports a local file that is missing', async () => {
+  const FONT = 'https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&display=swap';
+  const server = await listen(pathname => pathname === '/' ? { type: 'text/html; charset=utf-8',
+    body: `<!doctype html><title>t</title><link href="${FONT}" rel="stylesheet"><link href="missing.css" rel="stylesheet"><p>text</p>` } : null);
+  const answers = [];
+  const page = await openPage(browser, server.url, { before: async p => {
+    await stubFonts(p);
+    p.on('response', r => answers.push([r.url(), r.status(), r.headers()['x-sandbox-stub'] ?? null]));
+  } });
+  try {
+    assert.deepEqual(answers.find(([url]) => url === FONT), [FONT, 200, 'font'], 'the font stylesheet came from the network');
+    assert.equal(page.problems.length, 1, `problems: ${JSON.stringify(page.problems)}`);
+    assert.match(page.problems[0], /404/);
+  } finally { await page.close(); await server.close(); }
+});

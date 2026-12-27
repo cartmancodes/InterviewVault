@@ -11,10 +11,10 @@ const RADIUS = 2, ACROSS = RADIUS * 8 / 3;   // the stage frames this radius, so
 const SIDE = 2.2;           // a plane's side: the unit square the vectors live in
 const RISE = 0.87;          // height from one plane to the next, just enough that no plane covers another at home
 const TOP = LIMITS.topLayer + 1, MAX = LIMITS.maxVectors, K = LIMITS.nearest;
-// The stack sits this far toward the reader, so that at home its middle is LOW below the middle
-// of the stage, leaving room above the top plane for the tags on it.
-const LOW = 0.1, OUT = (RISE * (TOP - 1) / 2 * Math.cos(HOME.pitch) + LOW) / Math.sin(HOME.pitch);
-const AT = { x: OUT * Math.sin(HOME.yaw), z: OUT * Math.cos(HOME.yaw) };
+// The view turns about a point on the stack's own axis, so the stack stays on the stage from
+// every side. The point is a little above the stack's middle, so that at home the middle is LOW
+// below the middle of the stage, leaving room above the top plane for the tags on it.
+const LOW = 0.1, CENTER = [0, RISE * (TOP - 1) / 2 + LOW / Math.cos(HOME.pitch), 0];
 export const PLANE = { used: 0.1, skipped: 0.03 };   // a plane's fill opacity while the search uses it, and while it skips it
 export const DIM = 0.35;    // the share of its colour a skipped plane keeps
 const DRAW = 0.8;           // seconds a new path takes to draw itself
@@ -26,12 +26,12 @@ const named = s => `${counted(s.points().length, 'vector')} on ${counted(s.layer
 
 export function mount(host, { kit, THREE, preset }) {
   const load = create(preset);
-  const stage = kit.stage(host, { label: named(load), radius: RADIUS, floor: 'grid', home: HOME });
+  const stage = kit.stage(host, { label: named(load), radius: RADIUS, floor: 'grid', home: HOME, center: CENTER });
   const made = [];
   const own = resource => (made.push(resource), resource);
   const m = new THREE.Matrix4(), v = new THREE.Vector3(), w = new THREE.Vector3(), d = new THREE.Vector3();
   const side = new THREE.Vector3(), ahead = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0), X = new THREE.Vector3(1, 0, 0);
-  const eye = new THREE.Vector3(0, 1, 0), right = new THREE.Vector3(), up = new THREE.Vector3();
+  const eye = new THREE.Vector3(0, 1, 0), right = new THREE.Vector3(), up = new THREE.Vector3(), middle = new THREE.Vector3(...CENTER);
   const back = new THREE.Color(BLUEPRINT.stage);
   const tone = (hex, share) => new THREE.Color(hex).lerp(back, 1 - share);
   const ink = [tone(BLUEPRINT.line, 1), tone(BLUEPRINT.line, DIM)], gold = [tone(ACCENT, 1), tone(ACCENT, DIM)];
@@ -50,12 +50,12 @@ export function mount(host, { kit, THREE, preset }) {
     const links = new THREE.LineSegments(shape, strokes[0]);
     links.frustumCulled = false;   // its points change with the index
     const y = 0.03 + l * RISE;
-    fill.position.set(AT.x, y, AT.z);
+    fill.position.set(0, y, 0);
     edge.position.copy(fill.position);
     stage.scene.add(fill, edge, links);
     return { l, y, fill, edge, links, label: null };
   });
-  const spot = (l, p, at = v) => at.set(AT.x + (p.x - 0.5) * SIDE, layers[l].y, AT.z + (p.y - 0.5) * SIDE);
+  const spot = (l, p, at = v) => at.set((p.x - 0.5) * SIDE, layers[l].y, (p.y - 0.5) * SIDE);
 
   // ---- markers, each kind one instanced mesh sized in pixels ----
   const many = (shape, n, color = '#FFFFFF') => {
@@ -65,7 +65,7 @@ export function mount(host, { kit, THREE, preset }) {
     return mesh;
   };
   const dots = many(new THREE.SphereGeometry(1, 10, 6), MAX * TOP);
-  dots.onBeforeRender = (renderer, scene, camera) => eye.copy(camera.position).normalize();   // toward the reader, for the labels
+  dots.onBeforeRender = (renderer, scene, camera) => camera.getWorldDirection(eye).negate();   // toward the reader, for the labels
   const pin = new THREE.ConeGeometry(0.4, 1, 12);
   pin.rotateX(Math.PI).translate(0, 0.5, 0);   // the tip on the plane, at the query
   const pins = many(pin, TOP);
@@ -84,7 +84,7 @@ export function mount(host, { kit, THREE, preset }) {
     const a = entryTag.el, b = queryTag.el, gap = el => el.offsetHeight / 2 + 3;
     const over = (at, el, high) => {
       const lift = (gap(el) + high) / px;
-      return at.addScaledVector(up, (at.dot(up) + lift) * px + gap(el) > RADIUS * px ? -gap(el) / px : lift);
+      return at.addScaledVector(up, (at.dot(up) - middle.dot(up) + lift) * px + gap(el) > RADIUS * px ? -gap(el) / px : lift);
     };
     over(spot(path[0].layer, pts[path[0].id], entryAt), a, size(FOUND) * px);
     over(spot(L - 1, q, queryAt), b, size(PIN) * px);
@@ -100,7 +100,7 @@ export function mount(host, { kit, THREE, preset }) {
   // A plane's name sits level with its middle, clear of its left side as the reader sees it.
   const nameAt = layer => () => {
     toward();
-    return v.set(AT.x, layer.y, AT.z).addScaledVector(right, -(SIDE / 2 * (Math.abs(right.x) + Math.abs(right.z)) + (layer.label.el.offsetWidth / 2 + 8) / perUnit()));
+    return v.set(0, layer.y, 0).addScaledVector(right, -(SIDE / 2 * (Math.abs(right.x) + Math.abs(right.z)) + (layer.label.el.offsetWidth / 2 + 8) / perUnit()));
   };
 
   // ---- view state: rebuilt when the model changes, and the path drawn up to `drawn` hops ----

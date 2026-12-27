@@ -99,6 +99,10 @@ async function load(figure, { focus = false } = {}) {
       words(diagram ? own : [entry.title, entry.description]);
     };
     toggle.addEventListener('click', () => keepPlace(figure, () => show(!diagram)));
+    // Paper gets the diagram (see the print rules in sandbox.css), so it gets the diagram's words.
+    for (const [type, paper] of [['beforeprint', true], ['afterprint', false]]) {
+      addEventListener(type, () => { if (!diagram && !failed) words(paper ? own : [entry.title, entry.description]); });
+    }
     // The full-size dialog holds the diagram only: a figure in it keeps the
     // diagram, and the toggle offers the sandbox once the dialog closes.
     const zoomed = !!figure.closest('dialog');

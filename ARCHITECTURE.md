@@ -760,7 +760,10 @@ references nothing under `/assets/sandbox/` or `/assets/vendor/`. The figure get
 `data-sandbox="<id>"`, the kind label "Interactive sandbox" and a JSON block holding
 `{ id, scene, title, description, preset }`. Its heading and caption stay the diagram's
 own, because the built figure is the static diagram: with no script, no WebGL, in print,
-under Save-Data and in the full-size dialog, nothing in it can be operated.
+under Save-Data and in the full-size dialog, nothing in it can be operated. While a live
+sandbox shows, the loader puts the entry's title and description in their place, and on
+`beforeprint` it puts the diagram's own back until `afterprint`, because the print rules
+in `sandbox.css` hide the sandbox and print the diagram.
 Nothing is fetched from a CDN, at build time or run time.
 
 **The three.js export list.** `tools/sandbox-three-entry.mjs` re-exports only the names
@@ -794,11 +797,15 @@ seconds a frame callback is given, which the browser helpers import to measure w
 The other scenes draw ordinary things in `BLUEPRINT.line` and use `ACCENT` only for the
 thing the reader is to watch, never as one series among several.
 
-- `kit.stage(host, { label, radius, floor, home })` makes the blueprint stage.
+- `kit.stage(host, { label, radius, floor, home, center })` makes the blueprint stage.
   `radius` is the sphere the scene must fit, and the camera is orthographic so that
   sphere projects to the same circle from every angle. `floor` is `'polar'` (the
   default, a ring of circles and spokes) or `'grid'` (a square grid). `home` is the
-  view the stage opens on, `{ yaw, pitch }` in radians. The camera turns by a
+  view the stage opens on, `{ yaw, pitch }` in radians. `center` is the point the
+  camera turns about, `[x, y, z]`, the origin by default. It stays in the middle of
+  the stage from every side, so a scene draws around it: anything placed away from it
+  swings toward the edge of the stage as the view turns, and can leave it. A tall
+  scene raises `center` to its own middle, as `hnsw` does. The camera turns by a
   primary-button drag and by arrow keys, and Home or a double-click returns it to
   `home` the short way round. A hint under the stage says so. It returns `{ el,
   scene, reducedMotion, label(text, className, getPosition), onFrame(fn), invalidate(),
@@ -913,12 +920,17 @@ drives the built site, so it runs after `build-site.mjs`.
   - `drawn(preset)` returns `{ line, colours }`. The check screenshots the canvas with
     the HTML labels hidden, decodes the PNG with `node:zlib`, and needs the line colour
     and at least one of `colours` as drawn, 200 pixels each. It checks once the figure
-    has settled and again after the toggle returns to the sandbox.
+    has settled, after a quarter turn of the view (16 presses of the left arrow), after
+    Home, and again after the toggle returns to the sandbox. The quarter turn is what
+    fails a scene that sits off the point its camera turns about.
   - `steps` is a list of `{ name, act(figure, page, preset) }`, where `preset` is the
     entry's own. Each step must change the status line. An `act` may return `false` to
     say that the entry's preset leaves that control out, and it decides that from the
     preset, never from what the page shows, so a control the preset asks for and the
     page lacks fails. A figure with fewer than two steps run fails.
+  - It answers the pages' requests to Google Fonts itself, with an empty stylesheet
+    (`stubFonts`), so it does not pass or fail by whether that host is up. Every other
+    request goes through, so a missing local file is still a page error.
   - It also fails on any page error, on a state other than `ready`, on a heading or
     caption that does not follow the toggle, on a scene with no driver (the error names
     the file to add), and when the figures found differ in number from the registry's
@@ -957,7 +969,9 @@ drives the built site, so it runs after `build-site.mjs`.
   scene.
 - `launchBrowser`, `openPage`, `showFigure` and `serveDir` start Chrome with software
   WebGL, open a page that records its errors, scroll a figure into view, and serve a
-  folder.
+  folder. `stubFonts`, passed as `openPage`'s `before`, answers the font hosts in
+  `FONT_HOSTS` with an empty stylesheet. It takes over the page's request interception,
+  so a test that holds requests back itself cannot use both.
 
 `tools/sandbox.test.mjs` is the unit gate. It runs the models, the build helpers, the
 registry, the export list, the generated figures and the budgets, and it imports the
@@ -1005,7 +1019,10 @@ steps 6 to 9, and the lists in `sandbox.test.mjs` described under steps 6 and 7.
    with `false`, for a preset that leaves its control out). The unit gate also requires
    `line` and every colour to be six-digit hex strings, and at least one registry entry
    for the scene; it passes every one of the scene's entries' presets to `drawn`, so
-   `drawn` must hold for each. Add the scene's browser tests to `sandbox-browser.test.mjs`.
+   `drawn` must hold for each. Add the scene's browser tests to `sandbox-browser.test.mjs`,
+   among them one that turns the view through a full turn and to both ends of the tilt
+   and finds the scene and its labels on the stage each time, and one that takes each
+   button to its limit from the keyboard and finds the focus on an enabled control.
 5. **Static figure, if the scene needs one.** If any of its pages has no image that shows
    the same thing, add the scene to `POSTERS` in `tools/sandbox-posters.mjs` and to
    `FIGURE_CHECKS` in `sandbox.test.mjs`, and add it to the pinned

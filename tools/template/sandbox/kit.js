@@ -35,7 +35,9 @@ export function createKit(THREE) {
   const release = resource => { if (owned.delete(resource)) resource.dispose(); };
 
   // home is the view the stage opens on and Home returns to: { yaw, pitch }, in radians.
-  function stage(host, { label, radius, floor = 'polar', home = HOME }) {
+  // center is the point the camera turns about, [x, y, z]: it stays in the middle of the stage
+  // from every side, so a scene puts it at the middle of what it draws.
+  function stage(host, { label, radius, floor = 'polar', home = HOME, center = [0, 0, 0] }) {
     const hintId = uid('sandbox-hint');
     const el = h('div', 'sandbox-stage');
     el.tabIndex = 0;
@@ -62,23 +64,25 @@ export function createKit(THREE) {
     const sun = new THREE.DirectionalLight(0xffffff, 1.1);
     sun.position.set(-4, 9, 6);
     scene.add(sun);
-    const reach = radius + 3;
+    const aim = new THREE.Vector3(...center);
+    // The floor under a raised centre shows further back, so the grid reaches further.
+    const reach = radius + 3 + Math.ceil(Math.abs(aim.y) / Math.tan(home.pitch));
     const grid = floor === 'grid'
       ? new THREE.GridHelper(2 * reach, 2 * reach, BLUEPRINT.grid, BLUEPRINT.gridMinor)
       : new THREE.PolarGridHelper(reach, 20, 6, 96, BLUEPRINT.grid, BLUEPRINT.gridMinor);
-    grid.position.y = -0.01;
+    grid.position.set(aim.x, -0.01, aim.z);
     scene.add(grid);
 
     // Orthographic, so a sphere of `radius` projects to the same circle from every angle.
     const distance = radius * 4;
-    const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, distance + radius * 4);
+    const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, distance + (radius + Math.abs(aim.y)) / Math.sin(PITCH[0]) + 1);
     const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
     const goal = { ...home }, view = { ...home };
     let aspect = 4 / 3;
     function placeCamera() {
       const { yaw, pitch } = view;
-      camera.position.set(distance * Math.sin(yaw) * Math.cos(pitch), distance * Math.sin(pitch), distance * Math.cos(yaw) * Math.cos(pitch));
-      camera.lookAt(0, 0, 0);
+      camera.position.set(distance * Math.sin(yaw) * Math.cos(pitch), distance * Math.sin(pitch), distance * Math.cos(yaw) * Math.cos(pitch)).add(aim);
+      camera.lookAt(aim);
       const half = radius * Math.max(1, 1 / aspect);
       camera.top = half; camera.bottom = -half; camera.left = -half * aspect; camera.right = half * aspect;
       camera.updateProjectionMatrix();

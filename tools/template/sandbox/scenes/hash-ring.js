@@ -1,6 +1,7 @@
 // The hash ring sandbox. Each virtual node is a pedestal in its database's
 // colour, with a band for the arc it owns, and each key is a coin on the stack
-// of the virtual node that holds it. Controls change only the model. Every frame
+// of the virtual node that holds it. A stack's height is its keys, and when one
+// would outgrow the view every coin thins by the same share, so heights still compare. Controls change only the model. Every frame
 // the picture reads the model and moves toward it.
 import { BLUEPRINT } from '../kit.js';
 import { createRing, describe, tallyRows, counted, perEach, LIMITS, VNODE_STOPS } from './hash-ring.model.js';
@@ -8,7 +9,8 @@ import { createRing, describe, tallyRows, counted, perEach, LIMITS, VNODE_STOPS 
 const R = 4;               // ring radius in world units
 const LANE = R + 0.62;     // the outer lane coins walk along
 const LANE_Y = 0.09;
-const COIN_H = 0.115;
+const COIN_H = 0.115;      // a coin's thickness, until the tallest stack would pass...
+const STACK = 1.35;        // ...this height: then every coin thins so that the stack and its label fit the view
 const BASE = 0.3;          // pedestal height: the first coin sits on it
 const DROP = 2.8;          // a new coin starts this high above its position
 const CROWDED = 18;        // above this many virtual nodes, labels go and pedestals shrink
@@ -118,7 +120,7 @@ export function mount(host, { kit, THREE, preset }) {
   // ---- view state, chased toward the model every frame ----
   const nodes = new Map();   // virtual node id -> pedestal, kept while it shrinks away
   const coins = new Map();   // key id -> coin
-  let seen = -1, assignment = null, heights = null, crowd = 1, crowdGoal = 1;
+  let seen = -1, assignment = null, heights = null, crowd = 1, crowdGoal = 1, thin = 1, thinGoal = 1;
   let busy = true, snap = true, moving = false;
   const toward = (value, goal, dt, near = 0.002) => {
     if (snap || Math.abs(goal - value) < near) return goal;
@@ -136,6 +138,7 @@ export function mount(host, { kit, THREE, preset }) {
     stage.el.classList.toggle('is-crowded', crowded);
     heights = new Map();
     for (const { vnode, slot } of assignment.values()) heights.set(vnode.id, Math.max(heights.get(vnode.id) ?? 0, slot + 1));
+    thinGoal = Math.min(1, STACK / (COIN_H * Math.max(1, ...heights.values())));
     for (const node of nodes.values()) node.leaving = true;
     for (const vnode of vnodes) {
       let node = nodes.get(vnode.id);
@@ -164,7 +167,7 @@ export function mount(host, { kit, THREE, preset }) {
   }
 
   function moveCoin(coin, vnode, slot, dt) {
-    const goal = angleOf(vnode.pos), goalY = BASE + COIN_H / 2 + slot * COIN_H;
+    const goal = angleOf(vnode.pos), goalY = BASE + (slot + 0.5) * COIN_H * thin;
     if (coin.to !== vnode.id) {
       coin.to = vnode.id;
       // A new coin walks clockwise to its owner, unless it has already passed
@@ -201,10 +204,11 @@ export function mount(host, { kit, THREE, preset }) {
     snap ||= stage.reducedMotion;
     moving = false;
     crowd = toward(crowd, crowdGoal, dt, 0.001);
+    thin = toward(thin, thinGoal, dt, 0.0005);
     for (const [id, node] of nodes) {
       node.scale = toward(node.scale, node.leaving ? 0 : 1, dt, 0.01);
       if (node.leaving && !node.scale) { nodes.delete(id); continue; }
-      node.top = toward(node.top, BASE + (heights.get(id) ?? 0) * COIN_H + 0.42, dt);
+      node.top = toward(node.top, BASE + (heights.get(id) ?? 0) * COIN_H * thin + 0.42, dt);
       const tall = Math.max(node.scale, 0.001), wide = tall * crowd, a = angleOf(node.vnode.pos);
       m.makeRotationY(-a).scale(v.set(wide, tall, wide)).setPosition(R * Math.sin(a), BASE / 2, -R * Math.cos(a));
       pedestals.put(m, node.color, node.edge);
@@ -213,7 +217,7 @@ export function mount(host, { kit, THREE, preset }) {
     for (const key of ring.keys) {
       const coin = coins.get(key.id), { vnode, slot } = assignment.get(key.id);
       moveCoin(coin, vnode, slot, dt);
-      m.makeScale(girth, 1, girth).setPosition(coin.r * Math.sin(coin.angle), coin.y, -coin.r * Math.cos(coin.angle));
+      m.makeScale(girth, thin, girth).setPosition(coin.r * Math.sin(coin.angle), coin.y, -coin.r * Math.cos(coin.angle));
       coinMeshes.put(m, coin.color, ink);
     }
     pedestals.show();
@@ -269,8 +273,10 @@ export function mount(host, { kit, THREE, preset }) {
     act();
     tally.set(tallyRows(ring));
     status.set(describe(ring));
-    add.disabled = ring.servers.length >= LIMITS.maxServers;
-    drop.disabled = ring.keys.length >= LIMITS.maxKeys;
+    for (const [button, spent] of [[add, ring.servers.length >= LIMITS.maxServers], [drop, ring.keys.length >= LIMITS.maxKeys]]) {
+      if (spent && document.activeElement === button) reset.focus();   // the pressed button goes dead, so keep the keyboard nearby
+      button.disabled = spent;
+    }
     syncRemovers();
     stage.el.setAttribute('aria-label', named(ring));
     stage.invalidate();

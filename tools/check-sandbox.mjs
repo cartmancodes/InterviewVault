@@ -9,12 +9,15 @@
 // must change the status line, unless its act returns false to say the entry's preset
 // leaves that control out. An act decides that from the preset, never from what the
 // page shows, so a control the preset asks for and the page lacks fails. At least two
-// steps must run.
+// steps must run. The stage must also still be drawn after a quarter turn of the view,
+// so a scene that sits off the point its camera turns about cannot pass.
+// The pages' requests to Google Fonts are answered here, by stubFonts, so the check
+// does not depend on that host.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadSandboxes } from './sandbox-registry.mjs';
-import { launchBrowser, openPage, showFigure, waitState, waitSettled, serveDir, stagePixels, notDrawn } from './sandbox-browser.mjs';
+import { launchBrowser, openPage, showFigure, waitState, waitSettled, serveDir, stagePixels, notDrawn, stubFonts } from './sandbox-browser.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SITE = path.join(REPO, 'site');
@@ -22,6 +25,8 @@ const FIGURES = 'figure[data-sandbox]';
 // A change animates over a fixed number of frames, and under software WebGL on a
 // busy machine each frame can take a second, so settling took up to 6 s when measured.
 const SETTLE_MS = 20000;
+// Presses of ArrowLeft, 0.1 radians each, that turn the view a quarter of the way round.
+const QUARTER_TURN = 16;
 
 function pagesWithSandboxes(dir, found = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -88,6 +93,17 @@ async function useFigure(page, index, label, problems) {
   for (const { name, act } of driver.steps) await step(name, () => act(figure, page, entry.preset));
   if (ran < 2) fail(`only ${ran} of ${driver.steps.length} steps ran: a figure needs at least two controls a reader can use`);
 
+  // Seen from the side, the scene is still on the stage, and Home brings the view back.
+  try {
+    await (await figure.$('.sandbox-stage')).focus();
+    for (let i = 0; i < QUARTER_TURN; i++) await page.keyboard.press('ArrowLeft');
+    await waitSettled(page, index, SETTLE_MS);
+    await drawn('after a quarter turn of the view');
+    await page.keyboard.press('Home');
+    await waitSettled(page, index, SETTLE_MS);
+    await drawn('after Home');
+  } catch (error) { fail(`turning the view: ${error.message}`); }
+
   const toggle = await figure.$('.sandbox-toggle');
   if (!toggle) fail('no .sandbox-toggle button');
   else {
@@ -100,6 +116,9 @@ async function useFigure(page, index, label, problems) {
     });
     try {
       if (!(await entryWords())) fail('the sandbox is showing without its own title and description');
+      // Turning the view left the page scrolled to the stage, with the toggle at the window's top
+      // edge, where the site's header covers it. Bring it to the middle, so the click lands on it.
+      await toggle.evaluate(button => button.scrollIntoView({ block: 'center', behavior: 'instant' }));
       await toggle.click();
       if (await entryWords()) fail('the diagram is showing with the sandbox\'s title and description');
       await toggle.click();
@@ -156,7 +175,8 @@ const server = await serveDir(SITE);
 const browser = await launchBrowser();
 try {
   for (const route of routes) {
-    const page = await openPage(browser, server.url + route.slice(1), { width: 1200 });
+    // The check answers the font host itself: whether Google Fonts is up says nothing about the site.
+    const page = await openPage(browser, server.url + route.slice(1), { width: 1200, before: stubFonts });
     try {
       const count = await page.$$eval(FIGURES, found => found.length);
       figures += count;
