@@ -703,6 +703,8 @@ graph TB
     style S4 fill:#DDF3EC
 ```
 
+![Requests per shard when one key takes about a quarter of the traffic: a hashed key spreads the rest across the shards, but the hot key keeps one shard tall.](../../content/visuals/sandbox-shard-load-deep-notes.svg)
+
 #### The Celebrity Problem
 
 ```mermaid

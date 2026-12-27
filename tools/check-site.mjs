@@ -6,6 +6,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { DSA_TOPICS } from './dsa-config.mjs';
 import { SITE_ORIGIN } from './site-config.mjs';
+import { transformSync } from 'esbuild';
+import { loadSandboxes } from './sandbox-registry.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SITE = path.resolve(__dirname, '..', 'site');
@@ -184,6 +186,9 @@ const challengePayloads = [];
 const challengePayloadCounts = new Map();
 const authoredSlugs = new Set();
 const seenTitles = new Map();
+const SANDBOX_ASSET_REF = /\b(?:src|href)\s*=\s*["']?\/assets\/(?:sandbox|vendor)\//i;
+const sandboxFigures = new Map();   // registry id -> pages carrying a figure with it
+let sandboxCount = 0;
 
 for (const file of pages) {
   const html = readFileSync(file, 'utf8');
@@ -284,6 +289,51 @@ for (const file of pages) {
       checkpointIds: checkpointIds(payload.checkpoints).ids,
     });
   }
+
+  // 3D sandboxes: a page that has one loads the loader and stylesheet once, and a
+  // page that has none loads nothing from the sandbox or vendor folders.
+  if (html.includes('data-sandbox="')) {
+    const loaders = [...html.matchAll(/<script\b[^>]*\bdata-sandbox-loader\b[^>]*>/g)];
+    const sheets = [...html.matchAll(/<link\b[^>]*\bhref="[^"]*sandbox\.css"[^>]*>/g)];
+    if (loaders.length !== 1) problems.push(`${rel}: expected exactly one data-sandbox-loader script, found ${loaders.length}`);
+    if (sheets.length !== 1) problems.push(`${rel}: expected exactly one sandbox.css link, found ${sheets.length}`);
+    const base = (loaders[0]?.[0].match(/\ssrc="(\/assets\/sandbox\/[^"]*\/)loader\.js"/) || [])[1];
+    for (const [markup] of html.matchAll(/<figure\b[^>]*\bdata-sandbox="[^"]*"[\s\S]*?<\/figure>/g)) {
+      sandboxCount++;
+      const text = pattern => (markup.match(pattern)?.[1] ?? '').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+      let figure;
+      try {
+        figure = JSON.parse(markup.match(/<script\b[^>]*\bclass="figure-sandbox"[^>]*>([\s\S]*?)<\/script>/)?.[1]);
+      } catch (err) {
+        problems.push(`${rel}: invalid or missing figure-sandbox payload — ${err.message}`);
+        continue;
+      }
+      sandboxFigures.set(figure.id, [...(sandboxFigures.get(figure.id) || []), rel]);
+      if (base && !existsSync(path.join(SITE, base, 'scenes', `${figure.scene}.js`))) {
+        problems.push(`${rel}: sandbox ${figure.id} has no scene file ${base}scenes/${figure.scene}.js`);
+      }
+      // As built, the figure is the static diagram, so it keeps the diagram's own
+      // heading and caption. The loader shows the entry's only with the sandbox.
+      if (text(/<span class="figure-kind">([^<]*)<\/span>/) !== 'Interactive sandbox') {
+        problems.push(`${rel}: sandbox ${figure.id} is not labelled "Interactive sandbox"`);
+      }
+      if (text(/<strong id="[^"]*-title">([^<]*)<\/strong>/) === figure.title) {
+        problems.push(`${rel}: sandbox ${figure.id} is built with the sandbox's title, not the diagram's`);
+      }
+      if (text(/<figcaption\b[^>]*>([^<]*)<\/figcaption>/) === figure.description) {
+        problems.push(`${rel}: sandbox ${figure.id} is built with the sandbox's description, not the diagram's caption`);
+      }
+    }
+  } else if (SANDBOX_ASSET_REF.test(html)) {
+    // Only a src or href loads anything: a page may mention the path in prose or code.
+    problems.push(`${rel}: has no sandbox but references /assets/sandbox/ or /assets/vendor/`);
+  }
+}
+
+for (const { id } of loadSandboxes(path.resolve(__dirname, '..')).values()) {
+  const found = sandboxFigures.get(id) || [];
+  if (found.length !== 1) problems.push(`sandbox ${id}: expected exactly one built figure, found ${found.length}${found.length ? ` (${found.join(', ')})` : ''}`);
 }
 
 for (const file of readdirSync(CHALLENGES).filter((f) => f.endsWith('.json'))) {
@@ -425,7 +475,31 @@ for (const js of readdirSync(path.join(SITE, 'assets')).filter((f) => f.endsWith
   try { new Function(src); } catch (err) { problems.push(`assets/${js}: does not parse — ${err.message}`); }
 }
 
-console.log(`pages ${pages.length} · links ${links} · assets ${assets} · anchors ${anchors} · scripts ${scripts}`);
+// the sandbox and three.js modules are ES modules, so they get the module parser
+const modulesDir = (sub) => {
+  const root = path.join(SITE, 'assets', sub);
+  if (!existsSync(root)) return [];
+  const found = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(file);
+      else if (entry.name.endsWith('.js')) found.push(file);
+    }
+  };
+  walk(root);
+  return found;
+};
+for (const file of [...modulesDir('sandbox'), ...modulesDir('vendor')]) {
+  try {
+    transformSync(readFileSync(file, 'utf8'), { format: 'esm' });
+  } catch (err) {
+    const message = (err.errors?.[0]?.text || err.message).split('\n')[0];
+    problems.push(`${path.relative(SITE, file).split(path.sep).join('/')}: does not parse as a module — ${message}`);
+  }
+}
+
+console.log(`pages ${pages.length} · links ${links} · assets ${assets} · anchors ${anchors} · scripts ${scripts} · sandboxes ${sandboxCount}`);
 if (problems.length) {
   console.error(`\n${problems.length} problem(s):`);
   for (const p of problems.slice(0, 40)) console.error('  ' + p);

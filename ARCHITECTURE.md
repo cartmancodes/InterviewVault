@@ -50,8 +50,8 @@ Three properties fall out of this shape and are worth preserving:
 | Documents | 127 across 10 collections |
 | Pre-rendered diagrams | 636 unique |
 | Authored challenge files | 42 (28 interview answers + 9 Deep Notes + 5 deep dives) |
-| Build + client source | ~4,420 lines (`tools/`) |
-| Runtime dependencies | none — 3 build-time (`marked`, `mermaid`, `puppeteer`) |
+| Build + client source | ~9,300 lines (`tools/` source files — `.mjs`, `.js`, `.css`, `.html`, `.py` — tests excluded) |
+| Runtime dependencies | none — 5 build-time (`marked`, `mermaid`, `puppeteer`, `esbuild`, `three`) |
 
 The document and diagram counts are the two the build prints on every run
 (`built 123 pages`, `619 unique diagrams`), so they are worth re-reading off a
@@ -97,14 +97,18 @@ wrangler.toml                 Cloudflare Worker static-asset config
 
 ## 3. The build pipeline
 
-Six stages. CI runs all six; a non-zero exit at any stage blocks the deploy.
+CI runs the eight commands below, in this order (the sandbox ones are described in
+§11). A non-zero exit at any step blocks the deploy.
 
 ```bash
 node tools/check-dsa.mjs
 python3 tools/check-python.py
 node tools/check-motion.mjs
+node --test tools/sandbox.test.mjs
 cd tools && node render-diagrams.mjs && node build-site.mjs && cd ..
 node tools/check-site.mjs
+node --test tools/sandbox-browser.test.mjs
+node tools/check-sandbox.mjs
 ```
 
 ### Stage 0a — `check-dsa.mjs`
@@ -606,7 +610,7 @@ otherwise stretch the column and push the whole page into horizontal scroll.
 
 **build job** — checkout → Node 20 with `tools/package-lock.json` npm cache →
 `npm ci` → install Chrome for Puppeteer → **restore the diagram cache** →
-the six gates → upload `site/` as an artifact.
+the eight gates in §3 → upload `site/` as an artifact.
 
 The diagram cache is keyed on `hashFiles('LLD/**/*.md', 'DSA/**/*.md')` with a
 `diagrams-` restore prefix, so an exact hit skips rendering entirely and a partial
@@ -700,3 +704,345 @@ follow automatically.
 **Change the design** — everything visual is `tools/template/site.css`. It is copied
 verbatim into `site/assets/`, so a CSS-only change needs `build-site.mjs` but not a
 re-render of diagrams.
+
+---
+
+## 11. Sandbox figures
+
+A sandbox figure is an ordinary diagram that, in a browser that can draw it, is
+replaced by a three.js scene the reader can change. The build recognises the diagram
+by its image path and wraps it, and no page contains sandbox markup. If anything
+fails, the static diagram is still in the page.
+
+**Registry.** `content/visuals/sandboxes.json` is a list of entries with `id`,
+`scene`, `asset`, `title`, `description` and an optional `preset`. `asset` is the
+repository path of the image the entry replaces, the same key `walkthroughs.json`
+uses, so a given asset is in one registry or the other, never both. `preset` goes to the
+scene's model, which refuses a field it does not know. `tools/sandbox-registry.mjs`
+validates the file at build time: every field present, ids lowercase and unique, scene
+names held to the same pattern (they become part of a module URL), one entry per asset,
+an asset that is not also a walkthrough, and a scene file and an asset that exist. A bad
+entry stops the build, with an error that names the file and the entry's position.
+
+**How a page gets a sandbox.** There are two ways, and both are only an entry in the
+registry:
+
+- *A swap.* The page already has an image that shows the same thing the scene shows,
+  and the prose beside it stays true of a figure the reader can change. The entry's
+  `asset` is that image. The page's markdown does not change.
+- *A generated figure.* The page has no such image, or its prose reads specific values
+  off the image it has. The entry's `asset` is `content/visuals/sandbox-<id>.svg`,
+  written from the model (see Generated static figures below), and the page gains one
+  image line pointing at it. Nothing else on the page changes. The line's path is relative
+  to the document and climbs to `content/visuals/`, for example
+  `../../../content/visuals/sandbox-<id>.svg` from `LLD/SystemDesign/DeepDives/`: the one
+  exception to images living beside the doc in `assets/`.
+
+**Scenes.** Each scene is `<name>.js` with its model `<name>.model.js`, under
+`tools/template/sandbox/scenes/`:
+
+| Scene | The reader changes | Floor |
+|---|---|---|
+| `hash-ring` | the number of databases, nodes or servers, the keys, and the virtual nodes each has | polar |
+| `shard-load` | the shard or partition key, the number of shards, how much traffic one key takes, and how finely that key is split | grid |
+| `count-min` | the width and depth of a count-min sketch and the events counted, and which of the top five items to estimate | grid |
+| `hnsw` | how widely the search looks on the bottom layer, whether the upper layers are used, the vectors, and the query | grid |
+
+**What the build emits.** `tools/sandbox-assets.mjs` copies `tools/template/sandbox/`
+(the loader, the kit, the scenes and the stylesheet) to `site/assets/sandbox/<hash>/`
+and bundles three.js into one minified module, `site/assets/vendor/three-<version>.<hash>.min.js`.
+Both URLs are named by content: the first by the sandbox files, the second by the
+three.js version, the esbuild version, the build options and the export list, so a
+changed file always has a new URL and correctness never depends on cache headers.
+Only pages that carry a sandbox figure get the stylesheet and a
+`<script type="module" data-sandbox-loader data-three="...">`; every other page
+references nothing under `/assets/sandbox/` or `/assets/vendor/`. The figure gets
+`data-sandbox="<id>"`, the kind label "Interactive sandbox" and a JSON block holding
+`{ id, scene, title, description, preset }`. Its heading and caption stay the diagram's
+own, because the built figure is the static diagram: with no script, no WebGL, in print,
+under Save-Data and in the full-size dialog, nothing in it can be operated. While a live
+sandbox shows, the loader puts the entry's title and description in their place, and on
+`beforeprint` it puts the diagram's own back until `afterprint`, because the print rules
+in `sandbox.css` hide the sandbox and print the diagram.
+Nothing is fetched from a CDN, at build time or run time.
+
+**The three.js export list.** `tools/sandbox-three-entry.mjs` re-exports only the names
+the sandbox uses, which keeps the bundle small. Modules never import `three` by
+specifier. They receive it as the `THREE` object and write `THREE.Name`, so a test can
+read the names by text: every name used must be exported and every name exported must
+be used.
+
+**Loader states.** `loader.js` watches each `figure[data-sandbox]` and sets
+`data-sandbox-state` on it:
+
+| State | Meaning |
+|---|---|
+| `static` | the browser has no WebGL 2. The figure is left exactly as built. |
+| `waiting` | Save-Data is on. A "Load the 3D sandbox" button lets the reader choose. |
+| `loading` | within 300px of the screen, so three.js, the kit and the scene are being fetched. |
+| `ready` | mounted. A toggle swaps the sandbox and the diagram, and full size is offered only for the diagram. While the sandbox shows, the heading and caption are the entry's `title` and `description`; while the diagram shows, they are the diagram's own. A figure that is inside the full-size dialog when it becomes ready keeps the diagram there, and the toggle offers the sandbox once the dialog closes, so the live sandbox is never in the dialog. After "Load the 3D sandbox", focus goes to the toggle. |
+| `failed` | a fetch, the mount or the WebGL context failed. The scene is disposed, the diagram returns with its own heading and caption, a note says so, and the console gets a warning naming the figure and the reason. |
+
+**The scene contract.** A scene is `tools/template/sandbox/scenes/<name>.js` and exports
+`mount(host, { kit, THREE, preset, reducedMotion })`, which may be async and returns
+`{ dispose() }`. It builds objects with `THREE.*`, makes its controls with the kit, and
+keeps its rules in a separate `<name>.model.js` with no DOM and no three.js, so the
+unit tests can run it in Node. Controls change only the model. The picture reads the
+model each frame and moves toward it.
+
+**The kit.** `createKit(THREE)` in `kit.js`. The module also exports the colours scenes
+share: `BLUEPRINT` (`stage`, `line`, `grid`, `gridMinor`), `COLORS` (the ring's six
+database colours) and `ACCENT` (`#FFD808`), and `MAX_DT` (0.1), the longest step in
+seconds a frame callback is given, which the browser helpers import to measure with. The ring draws its databases in `COLORS`.
+The other scenes draw ordinary things in `BLUEPRINT.line` and use `ACCENT` only for the
+thing the reader is to watch, never as one series among several.
+
+- `kit.stage(host, { label, radius, floor, home, center })` makes the blueprint stage.
+  `radius` is the sphere the scene must fit, and the camera is orthographic so that
+  sphere projects to the same circle from every angle. `floor` is `'polar'` (the
+  default, a ring of circles and spokes) or `'grid'` (a square grid). `home` is the
+  view the stage opens on, `{ yaw, pitch }` in radians. `center` is the point the
+  camera turns about, `[x, y, z]`, the origin by default. It stays in the middle of
+  the stage from every side, so a scene draws around it: anything placed away from it
+  swings toward the edge of the stage as the view turns, and can leave it. A tall
+  scene raises `center` to its own middle, as `hnsw` does. The camera turns by a
+  primary-button drag and by arrow keys, and Home or a double-click returns it to
+  `home` the short way round. A hint under the stage says so. It returns `{ el,
+  scene, reducedMotion, label(text, className, getPosition), onFrame(fn), invalidate(),
+  dispose() }`. `onFrame(fn)` calls `fn(dt)` each drawn frame, with `dt` in seconds
+  capped at `MAX_DT`, and a `true` return asks for another frame. The render loop draws
+  only while something moves or is dragged, and stops when the figure is off-screen or
+  the tab is hidden. It writes `data-settled` on the stage element on every frame:
+  `'true'` when nothing is pending and no frame is scheduled. The gates read it.
+- `kit.solid(color)` and `kit.outline(geometry)` make materials and edge lines the kit
+  disposes for you.
+- `kit.controls(host)` makes the panel under the stage. Every control is a native
+  element with a visible label, and scenes find them by `data-control="<name>"` or
+  `data-action="<action>"`:
+  - `button(text, { action, primary })`.
+  - `stops({ name, label, stops, value, valueText, format })` is a slider over fixed
+    stops. `valueText(stop)` is what a screen reader hears and `format(stop)` (default
+    `String`) is what the output beside it shows. It returns `{ input, value, set(stop),
+    onChange(fn), disable(disabled) }`, where `disable` takes a boolean.
+  - `choice({ name, label, options, value })` is a fieldset of radios, `options` being
+    `{ value, label }` pairs. It returns `{ inputs, value, set(value), onChange(fn),
+    disable(values), replace(options, value) }`. `disable` takes the list of values to
+    disable and enables the rest. `replace` swaps in new radios in the same group and
+    keeps the listeners and the reader's focus on the checked radio; it clears any
+    disabled state, so call `disable` again after it.
+  - `toggle({ name, label, checked })` is a labelled checkbox. It returns `{ input,
+    checked, set(on), onChange(fn) }`.
+  - `group(label)` returns an empty labelled group the scene fills with its own buttons.
+  - `tally()` returns `{ set(rows) }`, drawing one bar per `{ color, text, fraction }`.
+  - `status()` returns `{ set({ strong, rest }) }`, a polite, atomic live region.
+  - `note(text)` adds a paragraph.
+- `kit.dispose()` releases every live stage and everything the kit made, including a
+  stage a scene created before it threw.
+
+**Seeded choices.** `seeded.js` holds what every model draws from, with no DOM and no
+three.js: `hash32(text)` (a 32-bit hash that sends names differing by one character far
+apart), `stream(seed)` (a repeatable sequence of numbers in [0, 1) seeded from text) and
+`pick(next, weights)` (an index chosen in proportion to the weights). The same text
+always gives the same numbers, so a scene starts the same way on every visit.
+
+**The model contract.** Every `<name>.model.js` has no DOM and no three.js, and exports:
+
+- `create(preset)`, which returns the state. It refuses any preset field it does not
+  know, and any value outside its limits, with a `RangeError`. A scene that is given
+  such a preset therefore fails to mount and the figure falls back to its diagram.
+- `LIMITS`, the stops and bounds the controls and the tests share.
+- `SEED`, the seed a start state is drawn from, and `headline(seed, preset)`, the one
+  number calibration measures (the busiest shard's share, the top item's overcount,
+  recall).
+- `describe(state)`, which returns `{ strong, rest }`, the status line, and
+  `tallyRows(state)`, which returns the tally rows. Every number a reader sees is
+  computed from the state; no result text is fixed.
+
+The hash ring's model predates this contract and differs in three ways. It exports
+`createRing` (also as `create`), takes its key positions from `KEY_SEED` and a
+`keySeed` preset field, and has no `SEED` or `headline`: it is calibrated by
+`tools/calibrate-hash-ring.mjs`.
+
+**Calibration.** A start state must be typical, never flattering. `calibrate(scene,
+preset)` in `tools/calibrate-sandbox.mjs` measures `headline` for `seed-0` to
+`seed-999`, takes the first and third quartiles, and `chooseSeed(scene, preset)`
+returns the lowest-index seed whose value lies inside them (`calibrate` also returns
+the value and the quartiles). An entry's preset is a different start state, so it is
+calibrated by itself: `node tools/calibrate-sandbox.mjs <scene> [entry-id]` reads that
+entry's preset from the registry. A scene's `SEED` is the seed for its default preset;
+an entry carries its own `seed` in `preset` only where `SEED` is not typical for that
+entry, and then it is the seed the rule picks. Each scene's test file holds a
+"start state is typical" test that checks this for every shipped entry, so a changed
+model that moves a start state out of the middle half fails the unit gate. The seed is
+never changed to make a result look better.
+
+**Generated static figures.** A page that has no image showing what the sandbox shows
+gets one generated from the model. `tools/sandbox-posters.mjs` writes
+`content/visuals/sandbox-<entry id>.svg` for every entry whose `asset` is exactly that
+path: the entry's start state drawn flat in the stage's colours, with a one-line
+`<title>` that names what it shows and a `<desc>` that carries the tally rows and the start
+sentences, less the closing prompt to use the controls. `POSTERS` maps a scene to its drawing function
+(`shard-load` and `count-min` have one) and `posterFor(entry)` returns the SVG, or
+`null` for an entry that swaps an existing image, or throws for a scene with no
+function. The writer reads `sandboxes.json` directly, because the files it writes are
+what the registry check requires to exist. The same input gives the same bytes. The
+unit test "every generated figure matches its model" in `sandbox.test.mjs` holds each
+file to its model: the file equals `posterFor(entry)`, every `sandbox-*.svg` belongs to
+an entry, the description holds the tally rows, every number in the figure's text is in
+the model's start state, and the figure's elements sit where the scene's check in
+`FIGURE_CHECKS` says. The test lists the generated entry ids, so a new generated figure
+is added to that list, and to `FIGURE_CHECKS` for a new scene. Regenerate the files
+after any change to a model, a preset or a drawing function.
+
+**Dev harness.** `cd tools && npm run sandbox:dev -- [scene [entry-id]]` (that is
+`node sandbox-dev.mjs [scene [entry-id]]`) serves a local page on port 8900 that runs
+the real loader, figure chrome and themes against a scene. With an entry id it uses
+that entry's preset from `sandboxes.json`; without one it uses `{}`. An unknown id, or an
+id for another scene, exits with an error naming it. Scenes under
+`tools/sandbox-fixtures/scenes/` load there too.
+
+**Gates.** Two beyond the unit tests, both in Puppeteer's Chrome. The browser test
+serves `tools/template` through the dev harness and needs no build; the sandbox check
+drives the built site, so it runs after `build-site.mjs`.
+
+- `tools/sandbox-browser.test.mjs` (`node --test`) drives the loader in Chrome against
+  fixture scenes and against each real scene: lazy loading, the toggle and the heading
+  and caption it swaps, the full-size dialog during a slow load, no WebGL, Save-Data,
+  failed fetches, a throwing scene, a lost context, scroll anchoring, motion that
+  stops, the view controls, reduced motion, themes and a 360px phone. For each scene
+  it also checks the controls, the numbers and sentences on the page against the
+  model, the limits that disable a control, that a change settles in time and jumps
+  under reduced motion, and that the stage is really drawn.
+- `tools/check-sandbox.mjs` opens every built page that carries a sandbox and uses
+  each figure as a reader would. It knows nothing about any one scene: what a drawn
+  stage holds and what a reader does come from the scene's driver,
+  `tools/sandbox-drivers/<scene>.mjs`, which exports `drawn(preset)` and `steps`.
+  - `drawn(preset)` returns `{ line, colours }`. The check screenshots the canvas with
+    the HTML labels hidden, decodes the PNG with `node:zlib`, and needs the line colour
+    and at least one of `colours` as drawn, 200 pixels each. It checks once the figure
+    has settled, after a quarter turn of the view (16 presses of the left arrow), after
+    Home, and again after the toggle returns to the sandbox. The quarter turn is what
+    fails a scene that sits off the point its camera turns about.
+  - `steps` is a list of `{ name, act(figure, page, preset) }`, where `preset` is the
+    entry's own. Each step must change the status line. An `act` may return `false` to
+    say that the entry's preset leaves that control out, and it decides that from the
+    preset, never from what the page shows, so a control the preset asks for and the
+    page lacks fails. A figure with fewer than two steps run fails.
+  - It answers the pages' requests to Google Fonts itself, with an empty stylesheet
+    (`stubFonts`), so it does not pass or fail by whether that host is up. Every other
+    request goes through, so a missing local file is still a page error.
+  - It also fails on any page error, on a state other than `ready`, on a heading or
+    caption that does not follow the toggle, on a scene with no driver (the error names
+    the file to add), and when the figures found differ in number from the registry's
+    entries. After each step it waits for the stage to settle; the wait is a guard
+    against a stage that never settles (20 seconds), not a measure of how long
+    settling takes.
+  - `--shots <dir>` also writes `<entry id>-light.png`, `-dark.png` and `-phone.png`
+    for every figure, and prints each path. The page is opened in a 1200px-wide window
+    for light and dark and a 390 by 844 window for phone, and each image is the figure
+    element alone, not the window. It writes them only when every check passed.
+
+`tools/sandbox-browser.mjs` holds the helpers both gates and the scene drivers use:
+
+- `press(figure, selector)` clicks a control, `setStop(figure, name, index)` moves a
+  slider to a stop (`'max'` for its last), `choose(figure, name, value)` picks a radio
+  of a choice, and `setSwitch(figure, name, checked)` sets a checkbox. Each throws
+  `no <selector>` when the control is missing, so a failure names what a scene lost.
+- `waitState` waits for a figure's loader state (and fails at once on `failed` or
+  `static`). `waitSettled` waits for the stage's `data-settled` to be `'true'`.
+- `settlesWithin(page, act, seconds, { index, timeout })` runs a reader's action and
+  asserts that the stage drew at least one frame and settled within that much animation
+  time. `jumps(page, act, { index, timeout })` asserts that it drew its end state in at
+  most two frames, which is what reduced motion must do; reduced motion must be emulated
+  first. Both take one reader action per call, both throw when nothing is drawn, `index`
+  picks the figure on the page (the first is 0), and both are built on `settling`, which
+  returns `{ frames, seconds }`. They
+  measure on the animation's own clock: the sum of the `dt` the kit passed to the
+  frame callbacks, not wall time, because under software WebGL on a busy machine a
+  frame can take a second. The first frame's `dt` is counted from just before the
+  action, so `seconds` can exceed the kit's own sum by at most one capped frame. A
+  frame is recognised by the stage's `data-settled` being written, so a stage that
+  animates without going through the kit's loop is not measured, and a stall between
+  frames counts as one capped frame. The cap is the kit's own `MAX_DT`, imported.
+- `stagePixels`, `countColours`, `blend` and `notDrawn` read what the canvas drew.
+  `notDrawn` names the line colour and the driver's colours it looked for, whatever the
+  scene.
+- `launchBrowser`, `openPage`, `showFigure` and `serveDir` start Chrome with software
+  WebGL, open a page that records its errors, scroll a figure into view, and serve a
+  folder. `stubFonts`, passed as `openPage`'s `before`, answers the font hosts in
+  `FONT_HOSTS` with an empty stylesheet. It takes over the page's request interception,
+  so a test that holds requests back itself cannot use both.
+
+`tools/sandbox.test.mjs` is the unit gate. It runs the models, the build helpers, the
+registry, the export list, the generated figures and the budgets, and it imports the
+three scene test files (`sandbox-shard-load.test.mjs`, `sandbox-count-min.test.mjs`
+and `sandbox-hnsw.test.mjs`). `npm run test:sandbox` runs it and the browser test.
+
+**Budgets.** Sizes are gzip at level 9. The unit gate holds three, each measured on
+source files:
+
+| Budget | Counts | Limit |
+|---|---|---|
+| Loader | `loader.js` | 3,072 bytes |
+| Shared | `kit.js` + `sandbox.css` + `seeded.js` | 10,240 bytes |
+| Scene | one scene's `<name>.js` + `<name>.model.js`, for every scene | 12,288 bytes |
+
+It also holds the built three.js module to 204,800 bytes, and `check-site.mjs` holds
+a page with no sandbox to referencing nothing under `/assets/sandbox/` or
+`/assets/vendor/`, so such a page gains no bytes. A reader pays for the three.js
+module and one scene, not for every scene, because the loader fetches only the scene a
+figure names.
+
+### Adding a scene
+
+A new scene is a new `<name>`. A new entry for a scene that exists needs step 2 (when its
+preset is not the scene's default, because every entry's start state must be typical),
+steps 6 to 9, and the lists in `sandbox.test.mjs` described under steps 6 and 7.
+
+1. **Model and tests.** Write `scenes/<name>.model.js` to the model contract above, and
+   test it in a `sandbox-<name>.test.mjs` imported by `sandbox.test.mjs`: the rules,
+   the limits, the unknown-field `RangeError`, every sentence and tally row, and
+   a "start state is typical" test for each entry.
+2. **Calibrate.** Run `node tools/calibrate-sandbox.mjs <name>` and put the seed it names
+   in `SEED`. The `[entry-id]` form reads the entry from the registry, so it works only
+   once step 6 has added the entry: add the entry first, or come back to this step after
+   it. Where an entry's preset is not typical under `SEED`, put the seed the rule picks
+   in that entry's preset.
+3. **Scene.** Write `scenes/<name>.js` exporting `mount`, using the kit for the stage
+   and controls and `THREE.Name` for three.js. Add each new name to
+   `tools/sandbox-three-entry.mjs` and remove any no longer used: the tests check both
+   directions. Try it with `npm run sandbox:dev -- <name>`, which uses the default
+   preset; `npm run sandbox:dev -- <name> <entry-id>` needs the entry from step 6.
+4. **Driver.** Write `tools/sandbox-drivers/<name>.mjs` with `drawn` and at least three
+   `steps`, as under Gates: the unit gate requires three defined, and the built-site
+   check fails a figure on which fewer than two of them run (a step may skip itself,
+   with `false`, for a preset that leaves its control out). The unit gate also requires
+   `line` and every colour to be six-digit hex strings, and at least one registry entry
+   for the scene; it passes every one of the scene's entries' presets to `drawn`, so
+   `drawn` must hold for each. Add the scene's browser tests to `sandbox-browser.test.mjs`,
+   among them one that turns the view through a full turn and to both ends of the tilt
+   and finds the scene and its labels on the stage each time, and one that takes each
+   button to its limit from the keyboard and finds the focus on an enabled control.
+5. **Static figure, if the scene needs one.** If any of its pages has no image that shows
+   the same thing, add the scene to `POSTERS` in `tools/sandbox-posters.mjs` and to
+   `FIGURE_CHECKS` in `sandbox.test.mjs`, and add it to the pinned
+   `Object.keys(POSTERS)` list in "every generated figure matches its model" in
+   `sandbox.test.mjs`. The figure drops the start state's last sentence when it ends
+   "watch the <something>." (the prompt to use the controls), so a new scene's prompt
+   should end that way.
+6. **Registry entry.** Add the entry to `content/visuals/sandboxes.json`, one for each
+   place the figure appears. Its `asset` is either the image it swaps or the generated
+   figure's path. `sandbox.test.mjs` pins the registry: the test "the shipped registry
+   is valid and names its figures, in order" lists every entry, so add the new one
+   there, and the hash ring's start-state test counts its entries.
+7. **Image line, only for a generated figure.** Run `node tools/sandbox-posters.mjs`,
+   then add one image line to the page, pointing at `content/visuals/sandbox-<id>.svg`
+   by a path relative to the document (`../../../content/visuals/sandbox-<id>.svg` from
+   `LLD/SystemDesign/DeepDives/`), where the prose discusses what the figure shows. Change nothing else on the page.
+   Add the entry's id to the list of generated figures in "every generated figure
+   matches its model" in `sandbox.test.mjs`. A swap needs no markdown edit and no
+   entry in that list.
+8. **Gates.** Run the eight commands in §3. The unit gate checks the budgets, so a scene
+   over its limit fails there.
+9. **Screenshots.** After the build, run `node tools/check-sandbox.mjs --shots <dir>` and
+   look at the light, dark and phone images of the new figures.

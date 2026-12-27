@@ -139,7 +139,30 @@ the checker.
 - Images live beside the doc in `assets/` and are referenced relatively:
   `![Caption](assets/thing.svg)`. The build copies them and rewrites the path.
 
-## 7. Practice challenges (`LLD/questions/`, Deep Notes, and selected deep dives)
+## 7. Sandbox figures
+
+A sandbox figure is a diagram that, in a browser that can draw it, is replaced by a
+three.js scene the reader can change; the static diagram stays in the page for everyone
+else. A page gets one through an entry in `content/visuals/sandboxes.json`, keyed by the
+image's full repo path, and never through hand-written HTML.
+
+- **Swap** an image the page already has, when it shows the same thing the scene shows
+  and the prose beside it stays true of a figure the reader can change. The entry's
+  `asset` is that image, and the markdown does not change.
+- **Otherwise add one image line**, pointing at a generated figure
+  `content/visuals/sandbox-<entry id>.svg` (written by `node tools/sandbox-posters.mjs`),
+  where the prose discusses what it shows. Change nothing else on the page. This is the
+  one exception to "images live beside the doc in `assets/`": the path is relative to the
+  document and climbs to `content/visuals/`, for example
+  `![…](../../../content/visuals/sandbox-<entry id>.svg)` from `LLD/SystemDesign/DeepDives/`
+  or `![…](../../content/visuals/sandbox-<entry id>.svg)` from `LLD/questions/`.
+- An asset is in `sandboxes.json` or in `walkthroughs.json`, never both; the build
+  fails if it is in both.
+
+`ARCHITECTURE.md` §11 has the rest: the scenes, the entry format, the generated figures,
+and the steps for adding a scene.
+
+## 8. Practice challenges (`LLD/questions/`, Deep Notes, and selected deep dives)
 
 Two sources, merged at build time; authored checkpoints override extracted ones with the
 same `id`.
@@ -172,7 +195,7 @@ same `id`.
 lower one. Ground every question in the doc's real content; invented numbers are worse
 than no challenge. Keep intensity low: the reward is an honest score, not confetti.
 
-## 8. Build and verify
+## 9. Build and verify
 
 Run all four before calling it done. CI runs the same set, and any failure blocks deploy.
 
@@ -187,7 +210,7 @@ Preview: `cd site && python3 -m http.server 8899`.
 
 Only new or changed diagrams re-render; the rest come from the content-hash cache.
 
-## 9. Before finishing
+## 10. Before finishing
 
 - [ ] File is in the right collection folder; slug reads well
 - [ ] No hand-written Table of Contents section
