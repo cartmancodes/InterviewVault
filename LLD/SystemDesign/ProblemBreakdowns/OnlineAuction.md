@@ -394,28 +394,22 @@ The server holds the request open instead of responding immediately. When a new 
 
 The client side implementation typically looks something like this:
 
-```javascript
-async function pollMaxBid(auctionId) {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 30000);
+```python
+import requests
 
-  try {
-    const response = await fetch(`/api/auctions/${auctionId}/max-bid`, {
-      signal: controller.signal
-    });
-    clearTimeout(timeoutId);
+def poll_max_bid(auction_id):
+    while True:
+        try:
+            # Give up on this request after 30 seconds if the server has not answered
+            response = requests.get(
+                f"https://api.example.com/api/auctions/{auction_id}/max-bid", timeout=30)
 
-    if (response.ok) {
-      const { maxBid } = await response.json();
-      updateUI(maxBid);
-    }
-  } catch (error) {
-    // Handle timeout or network error
-  }
+            if response.ok:
+                update_ui(response.json()["maxBid"])
+        except requests.RequestException:
+            pass  # Handle timeout or network error
 
-  // Immediately start the next long poll
-  pollMaxBid(auctionId);
-}
+        # The loop immediately starts the next long poll
 ```
 
 On the server side, we maintain a map of pending requests for each auction. When a new bid is accepted, we respond to all waiting requests for that auction with the new maximum bid.
@@ -430,15 +424,17 @@ Lastly, scaling becomes a challenge since each server needs to maintain its own 
 
 When a user views an auction, their browser establishes a single SSE connection. The server can then push new maximum bid values through this connection whenever they change. This creates a true real-time experience while being more efficient than both regular polling and long polling.
 
-The client-side implementation is remarkably simple:
+The client-side implementation is remarkably simple. A browser does it with one `EventSource` object, and the Python client below reads the same stream:
 
-```javascript
-const eventSource = new EventSource(`/api/auctions/${auctionId}/bid-stream`);
+```python
+import json
+import requests
 
-eventSource.onmessage = (event) => {
-  const { maxBid } = JSON.parse(event.data);
-  updateUI(maxBid);
-};
+url = f"https://api.example.com/api/auctions/{auction_id}/bid-stream"
+with requests.get(url, stream=True, headers={"Accept": "text/event-stream"}) as response:
+    for line in response.iter_lines():
+        if line.startswith(b"data: "):
+            update_ui(json.loads(line[len(b"data: "):])["maxBid"])
 ```
 
 On the server side, we maintain a set of active SSE connections for each auction. When a new bid is accepted, we push the updated maximum bid to all connected clients for that auction. The server implementation might look something like this:

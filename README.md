@@ -81,7 +81,7 @@ Every push and pull request runs the same eight checks you can run locally:
 
 ```bash
 node tools/check-dsa.mjs        # DSA structure, links and non-legacy C++17 samples
-python3 tools/check-python.py    # every ```python block parses
+python3 tools/check-python.py    # every ```python block parses, and none is JavaScript
 node tools/check-motion.mjs      # every looping landing-page animation can be paused
 node --test tools/sandbox.test.mjs   # sandbox models, build helpers, registry and budgets
 cd tools && node render-diagrams.mjs   # every mermaid block renders
