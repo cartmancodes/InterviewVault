@@ -75,7 +75,7 @@ content/challenges/<slug>.json    hand-authored practice checkpoints
 tools/
   check-dsa.mjs               gate: DSA chapter contract, links, C++17 syntax
   check-dsa.test.mjs          unit tests for that gate
-  check-python.py             gate: every ```python block parses
+  check-python.py             gate: every ```python block parses, no JavaScript
   check-motion.mjs            gate: every looping landing-page animation binds
                               --amb, so the motion pause button is not a lie
   dsa-config.mjs              DSA study metadata: order, pattern, difficulty
@@ -136,8 +136,13 @@ Walks `LLD/**` and `DSA/**`, extracts every ` ```python ` block with a regex, an
 runs `ast.parse` on each. Reports `path:line` plus the offending source line on
 failure. It is a syntax gate only — nothing is imported or executed.
 
-This exists because the vault's server-side code is Python by convention, and a
-code block that does not parse is a doc bug that no other gate would catch.
+It also fails on any fence tagged `javascript`, `js`, `jsx`, `typescript`, `ts`,
+`tsx`, `node` or `mjs` in those folders, naming the file and line, and its summary
+line counts them: `python blocks: 73 valid, 0 invalid, 0 JavaScript`.
+
+This exists because the vault's explanation code is Python by convention, client
+examples included, and a code block that does not parse is a doc bug that no other
+gate would catch.
 
 ### Stage 0c — `check-motion.mjs`
 
@@ -651,9 +656,11 @@ Things that will bite if broken:
 2. **Commit new files promptly.** `site/` is gitignored and untracked work has been
    lost to `git clean` in this repo before. `git status --porcelain` should be empty
    when a task is finished.
-3. **Language conventions are semantic, not cosmetic.** Server-side code under
-   `LLD/` is Python and `DSA/` is C++; browser code stays `javascript`, Redis scripts
-   `lua`, SQL `sql`. Converting them makes the docs wrong.
+3. **Language conventions are semantic, not cosmetic.** Explanation code under
+   `LLD/` is Python, client examples included (a client is a Python client of the same
+   endpoint), and `DSA/` is C++. Redis scripts stay `lua` and SQL stays `sql`:
+   converting those makes the docs wrong. A JavaScript or TypeScript block under
+   either folder fails `check-python.py`.
 4. **Mermaid must parse** — a failing block fails the build (see Stage 1).
 5. **Mechanics must call `done()` exactly once**, or the checkpoint never scores.
 6. **`marked` runs after mermaid extraction**, never before.

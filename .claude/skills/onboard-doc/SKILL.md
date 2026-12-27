@@ -123,12 +123,20 @@ Also: `erDiagram` accepts only `PK` / `FK` / `UK` as key types — put anything 
 **Always tag the language.** Untagged blocks render as plain text and are invisible to
 the checker.
 
-- **Under `LLD/`, server-side code is Python.** Every ` ```python ` block must parse under
-  `ast.parse` — this is a build gate.
+- **Under `LLD/`, explanation code is Python**, client examples included. Every
+  ` ```python ` block must parse under `ast.parse` — this is a build gate.
+- **No JavaScript or TypeScript.** A block tagged `javascript`, `js`, `jsx`,
+  `typescript`, `ts`, `tsx`, `node` or `mjs` under `LLD/` or `DSA/` fails the same gate.
+  To show a client (polling, Server-Sent Events, a WebSocket, WebRTC), write a Python
+  client of the same endpoint, for example with `requests`, `websockets` or `aiortc`.
+  Where the prose names a browser API such as `EventSource`, keep the fact and say that
+  the snippet is a Python client doing the same thing.
+- **Run a snippet before you add it.** Parsing is the gate, but a snippet that parses
+  and does not run teaches the wrong thing.
 - **Under `DSA/`, code stays C++.**
-- Leave these in their real language, tagged honestly: browser code (`javascript` —
-  Python cannot run in a browser), Redis scripts (`lua`), SQL/CQL (`sql`), config
-  (`json`, `yaml`, `bash`, `http`). Converting them would make the doc wrong.
+- Leave these in their real language, tagged honestly: Redis scripts (`lua`), SQL/CQL
+  (`sql`), config (`json`, `yaml`, `bash`, `http`). Converting them would make the doc
+  wrong.
 
 ## 6. Links and images
 
@@ -200,7 +208,7 @@ than no challenge. Keep intensity low: the reward is an honest score, not confet
 Run all four before calling it done. CI runs the same set, and any failure blocks deploy.
 
 ```bash
-python3 tools/check-python.py                    # every ```python block parses
+python3 tools/check-python.py                    # every ```python block parses, no JavaScript
 cd tools && node render-diagrams.mjs             # every mermaid block renders
 node build-site.mjs && cd ..                     # markdown -> site/
 node tools/check-site.mjs                        # links, assets, anchors, client JS
@@ -215,7 +223,7 @@ Only new or changed diagrams re-render; the rest come from the content-hash cach
 - [ ] File is in the right collection folder; slug reads well
 - [ ] No hand-written Table of Contents section
 - [ ] Scope lists / Insider Tips present if it is a `questions/` doc
-- [ ] Every code fence tagged; Python parses; browser JS and Lua left alone
+- [ ] Every code fence tagged; Python parses; no JavaScript or TypeScript; Lua and SQL left alone
 - [ ] Mermaid: no `;` in text, brackets quoted
 - [ ] Cross-links resolve; images in `assets/` beside the doc
 - [ ] All four gates green

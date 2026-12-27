@@ -15,9 +15,10 @@ never be hand-edited. GitHub Actions builds and deploys it to Cloudflare Pages.
 ## Non-negotiables
 
 - **Never edit `site/`** — it is build output. Change the markdown and rebuild.
-- **Server-side code under `LLD/` is Python**; `DSA/` stays C++. Browser code stays
-  `javascript`, Redis scripts stay `lua`, SQL stays `sql` — converting them would make
-  the docs wrong.
+- **Explanation code under `LLD/` is Python**, client examples included: a client is
+  written as a Python client of the same endpoint, never as JavaScript. `DSA/` stays
+  C++. Redis scripts stay `lua` and SQL stays `sql` — converting those would make the
+  docs wrong. A JavaScript or TypeScript block under `LLD/` or `DSA/` fails the build.
 - **Mermaid**: no `;` inside label or message text; quote any label containing brackets
   or parentheses. A block that will not parse fails the build.
 - **DSA chapter structure is enforced** — every file under `DSA/` follows the heading

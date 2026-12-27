@@ -165,15 +165,18 @@ The simplest possible approach is to have the client regularly poll the server f
 
 How does it work? It's dead simple! The client makes a request to the server at a regular interval and the server responds with the current state of the world. In our chat app, we would just constantly be polling for "what messages have I not received yet?".
 
-```javascript
-async function poll() {
-  const response = await fetch('/api/updates');
-  const data = await response.json();
-  processData(data);
-}
+```python
+import time
+import requests
 
-// Poll every 2 seconds
-setInterval(poll, 2000);
+def poll():
+    response = requests.get("https://api.example.com/api/updates")
+    process_data(response.json())
+
+# Poll every 2 seconds
+while True:
+    poll()
+    time.sleep(2)
 ```
 
 - Simple to implement.
@@ -209,25 +212,25 @@ For our chat app, we would keep making a request to get the _next message_. If t
 4. Client immediately makes new request
 5. Process repeats
 
-```javascript
-// Client-side of long polling
-async function longPoll() {
-  while (true) {
-    try {
-      const response = await fetch('/api/updates');
-      const data = await response.json();
-      
-      // Handle data
-      processData(data);
-    } catch (error) {
-      // Handle error
-      console.error(error);
-      
-      // Add small delay before retrying on error
-      await new Promise(resolve => setTimeout(resolve, 1000));
-    }
-  }
-}
+```python
+import time
+import requests
+
+# Client side of long polling
+def long_poll():
+    while True:
+        try:
+            # The server answers only once it has something new to send
+            response = requests.get("https://api.example.com/api/updates", timeout=60)
+
+            # Handle data
+            process_data(response.json())
+        except requests.RequestException as error:
+            # Handle error
+            print(error)
+
+            # Add small delay before retrying on error
+            time.sleep(1)
 ```
 
 The simplicity of the approach hides an important trade-off for high-frequency updates. Since the client needs to "call back" to the server after each receipt, the approach can introduce some extra latency:
@@ -271,35 +274,46 @@ In our chat app, we would open up a request to stream messages and then each new
 3. Server sends messages when data changes or updates happen
 4. Client receives updates in real-time
 
-Modern browsers have built-in support for SSE through the `EventSource` object, making the client-side implementation straightforward.
+Modern browsers have built-in support for SSE through the `EventSource` object, making the client-side implementation straightforward. A client outside a browser is just as small: it reads one long-lived response line by line, as the Python client below does.
 
-```javascript
-// Client-side
-const eventSource = new EventSource('/api/updates');
+```python
+# Client side: one long-lived response, read line by line as it arrives
+import json
+import requests
 
-eventSource.onmessage = (event) => {
-  const data = JSON.parse(event.data);
-  updateUI(data);
-};
+with requests.get("https://api.example.com/api/updates", stream=True,
+                  headers={"Accept": "text/event-stream"}) as response:
+    for line in response.iter_lines():
+        if line.startswith(b"data: "):
+            update_ui(json.loads(line[len(b"data: "):]))
 
-// Server-side (Node.js/Express example)
-app.get('/api/updates', (req, res) => {
-  res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
-  res.setHeader('Connection', 'keep-alive');
 
-  const sendUpdate = (data) => {
-    res.write(`data: ${JSON.stringify(data)}\n\n`);
-  };
+# Server side (FastAPI example)
+import asyncio
+import json
+from fastapi import FastAPI
+from fastapi.responses import StreamingResponse
 
-  // Send updates when data changes
-  dataSource.on('update', sendUpdate);
+app = FastAPI()
 
-  // Clean up on client disconnect
-  req.on('close', () => {
-    dataSource.off('update', sendUpdate);
-  });
-});
+@app.get("/api/updates")
+async def updates():
+    queue = asyncio.Queue()
+
+    # Queue an update whenever the data changes
+    data_source.on("update", queue.put_nowait)
+
+    async def stream():
+        try:
+            while True:
+                data = await queue.get()
+                yield f"data: {json.dumps(data)}\n\n"
+        finally:
+            # Clean up on client disconnect
+            data_source.off("update", queue.put_nowait)
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache"})
 ```
 
 - Built into browsers.
@@ -343,36 +357,45 @@ Once a connection is established, both client and server can send "messages" to 
 
 For our chat app, we'd connect to a WebSocket endpoint over HTTP, sharing our authentication token via cookies. The connection would get upgraded to a WebSocket connection and then we'd be able to receive messages back to the client over the connection as they happen. Bonus: we'd also be able to send messages to other users in the chat room!
 
-```javascript
-// Client-side
-const ws = new WebSocket('ws://api.example.com/socket');
+```python
+# Client side
+import asyncio
+import json
+import websockets
 
-ws.onmessage = (event) => {
-  const data = JSON.parse(event.data);
-  handleUpdate(data);
-};
+async def listen():
+    # Iterating over connect() reconnects, after a short delay, each time the connection drops
+    async for ws in websockets.connect("ws://api.example.com/socket"):
+        try:
+            async for message in ws:
+                handle_update(json.loads(message))
+        except websockets.ConnectionClosed:
+            continue
 
-ws.onclose = () => {
-  // Implement reconnection logic
-  setTimeout(connectWebSocket, 1000);
-};
+asyncio.run(listen())
 
-// Server-side (Node.js/ws example)
-const WebSocket = require('ws');
-const wss = new WebSocket.Server({ port: 8080 });
 
-wss.on('connection', (ws) => {
-  ws.on('message', (message) => {
-    // Handle incoming messages
-    const data = JSON.parse(message);
-    processMessage(data);
-  });
+# Server side (websockets example)
+import asyncio
+import json
+import websockets
 
-  // Send updates to client
-  dataSource.on('update', (data) => {
-    ws.send(JSON.stringify(data));
-  });
-});
+async def handler(ws):
+    # Send updates to client
+    def send_update(data):
+        asyncio.create_task(ws.send(json.dumps(data)))
+
+    data_source.on("update", send_update)
+
+    # Handle incoming messages
+    async for message in ws:
+        process_message(json.loads(message))
+
+async def main():
+    async with websockets.serve(handler, "", 8080):
+        await asyncio.Future()  # run until stopped
+
+asyncio.run(main())
 ```
 
 Because the Websocket is a _persistent connection_, we need our infrastructure to support it. Some L7 load balancers support websockets, but support is generally spotty (remember that L7 load balancers aren't guaranteeing we're using the same TCP connection for each incoming request). L4 load balancers will support websockets natively since the same TCP connection is used for each request.
@@ -433,29 +456,28 @@ Ok, but how does it work?
 
 Pretty simple, apart from the acronyms and NAT traversal.
 
-```javascript
-// Simplified WebRTC setup
-async function startCall() {
-  const pc = new RTCPeerConnection();
-  
-  // Get local stream
-  const stream = await navigator.mediaDevices.getUserMedia({
-    video: true,
-    audio: true
-  });
-  
-  // Add tracks to peer connection
-  stream.getTracks().forEach(track => {
-    pc.addTrack(track, stream);
-  });
-  
-  // Create and send offer
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-  
-  // Send offer to signaling server
-  signalingServer.send(offer);
-}
+```python
+# Simplified WebRTC setup, using aiortc (the browser's RTCPeerConnection has the same methods)
+from aiortc import RTCPeerConnection
+from aiortc.contrib.media import MediaPlayer
+
+async def start_call():
+    pc = RTCPeerConnection()
+
+    # Get local stream: the camera, opened the way Linux names it
+    player = MediaPlayer("/dev/video0", format="v4l2")
+
+    # Add tracks to peer connection
+    for track in (player.video, player.audio):
+        if track:
+            pc.addTrack(track)
+
+    # Create and send offer
+    offer = await pc.createOffer()
+    await pc.setLocalDescription(offer)
+
+    # Send offer to signaling server
+    await signaling_server.send(pc.localDescription)
 ```
 
 WebRTC is the most complex and heavyweight of the options we've discussed. It's overkill for most real-time update use cases, but it's a great tool for scenarios like video/audio calls, screen sharing, and gaming.
