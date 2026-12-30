@@ -4,6 +4,7 @@ import { create, describe, tallyRows, prompt, headline, LIMITS, SEED } from './t
 import { stream } from './template/sandbox/seeded.js';
 import { COLORS, ACCENT } from './template/sandbox/kit.js';
 import { chooseSeed, calibrate } from './calibrate-sandbox.mjs';
+import { entriesAreTypical } from './sandbox-typical.mjs';
 
 const sum = list => list.reduce((a, b) => a + b, 0);
 // Digits as the reader sees them, a decimal point included: "1.5" is one number.
@@ -502,6 +503,8 @@ test('calibration over 1,000 seeds takes seconds and picks a seed in the middle 
 test('the seed is typical', async () => {
   assert.equal(SEED, await chooseSeed('lsm'));
 });
+
+test('each lsm entry\'s start state is typical', () => entriesAreTypical('lsm', { headline, SEED }));
 
 test('the start state reads as pinned', () => {
   const s = create();

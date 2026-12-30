@@ -142,5 +142,21 @@
     "title": "Search the cells yourself",
     "description": "Change the cell size and the radius, switch the neighbouring cells off, and move the search point.",
     "preset": { "neighbours": false, "spot": "border", "radius": 1, "seed": "seed-1" }
+  },
+  {
+    "id": "lsm-deep-notes",
+    "scene": "lsm",
+    "asset": "content/visuals/sandbox-lsm-deep-notes.svg",
+    "title": "Fill the tree yourself",
+    "description": "Write keys, read one back, change the memtable size and switch compaction off.",
+    "preset": {}
+  },
+  {
+    "id": "lsm-database-indexing",
+    "scene": "lsm",
+    "asset": "LLD/SystemDesign/CoreConcepts/assets/jrlp5dG9G_Yx.2y5dforf83vye.svg",
+    "title": "Fill the tree yourself",
+    "description": "Write keys, read one back, change the memtable size and switch compaction off.",
+    "preset": { "compaction": false }
   }
 ]

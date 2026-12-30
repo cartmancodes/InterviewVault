@@ -12,6 +12,7 @@ import { BLUEPRINT, ACCENT } from './template/sandbox/kit.js';
 import * as shardLoad from './template/sandbox/scenes/shard-load.model.js';
 import * as countMin from './template/sandbox/scenes/count-min.model.js';
 import * as geoCells from './template/sandbox/scenes/geo-cells.model.js';
+import * as lsm from './template/sandbox/scenes/lsm.model.js';
 import { counted } from './template/sandbox/model.js';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -189,7 +190,47 @@ function geoCellsPoster(entry) {
     + `<g font-family="${FONT}">${parts.join('')}</g></svg>\n`;
 }
 
-export const POSTERS = { 'shard-load': shardLoadPoster, 'count-min': countMinPoster, 'geo-cells': geoCellsPoster };
+// The tree laid flat, one row to a line: the memtable first, an outline as tall as the keys it
+// flushes at with a bar inside as tall as the keys it holds; then each level, level 0 first, its
+// files as bars as tall as their keys, oldest on the left, each with its count above. Every bar is on
+// one scale, which the figure states. Then the status.
+function lsmPoster(entry) {
+  const s = lsm.create(entry.preset), said = lsm.describe(s), rows = lsm.tallyRows(s).map(row => row.text);
+  const still = unprompted(lsm, s), summary = lines([said.strong, ...still.split(/(?<=\.) /)], 66);
+  const levels = s.levels(), held = s.memtableKeys().length, full = Math.max(s.memtable, ...levels.flat().map(f => f.keys));
+  const W = 720, left = 150, span = W - 36 - left, tall = 100, lane = tall + 46, top = 112, unit = tall / full;
+  const base = k => top + lane * k + tall + 30;   // the baseline of row k: the memtable's is 0
+  const scaleAt = base(levels.length) + 46, after = scaleAt + 48, H = after + 28 * (summary.length - 1) + 30;
+  const id = `poster-${entry.id}`, wide = 56;
+  const parts = [
+    `<rect x="1" y="1" width="${W - 2}" height="${H - 2}" rx="16" fill="${BLUEPRINT.stage}" stroke="${BLUEPRINT.line}" stroke-opacity="0.35" stroke-width="2"/>`,
+    text(36, 50, 28, `An LSM tree after ${s.writes} writes`, { weight: 600 }),
+    text(36, 84, 20, 'The memtable in memory, then the files on disk, level by level.'),
+  ];
+  const row = (k, name) => parts.push(`<path d="M${left} ${base(k)}H${W - 36}" stroke="${BLUEPRINT.grid}" stroke-width="2"/>`, text(36, base(k), 19, name, { weight: 600 }));
+  row(0, 'Memtable');
+  parts.push(rect(left, base(0) - s.memtable * unit, wide, s.memtable * unit, 'none', ` stroke="${BLUEPRINT.line}" stroke-width="2"`),
+    text(left + wide / 2, base(0) - s.memtable * unit - 10, 16, `${held} of ${s.memtable} keys`, { weight: 600, anchor: 'middle' }));
+  if (held) parts.push(rect(left + 6, base(0) - held * unit, wide - 12, held * unit, BLUEPRINT.line));
+  levels.forEach((files, l) => {
+    row(l + 1, `Level ${l}`);
+    const slot = Math.min(64, span / Math.max(files.length, 1)), bar = slot * 0.7;
+    if (!files.length) parts.push(text(left, base(l + 1) - 10, 15, 'no files'));
+    files.forEach((f, i) => {
+      const x = left + slot * i + (slot - bar) / 2, height = f.keys * unit;
+      parts.push(rect(x, base(l + 1) - height, bar, height, BLUEPRINT.line),
+        text(x + bar / 2, base(l + 1) - height - 10, 16, String(f.keys), { weight: 600, anchor: 'middle' }));
+    });
+  });
+  parts.push(text(36, scaleAt, 17, `Each bar is as tall as the keys it holds, on one scale: full height is ${counted(full, 'key')}.`));
+  summary.forEach((line, i) => parts.push(text(36, after + 28 * i, 18, line)));
+  const desc = `${rows.join('. ')}. ${still} Each file is a bar as tall as the keys it holds, oldest on the left, and the memtable's outline is as tall as the keys it flushes at, all on one scale where full height is ${counted(full, 'key')}.`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-labelledby="${id}-title ${id}-desc">`
+    + `<title id="${id}-title">${escape(`An LSM tree after ${s.writes} writes: the memtable flushes at ${s.memtable} keys and compaction is ${s.compaction ? 'on' : 'off'}`)}</title><desc id="${id}-desc">${escape(desc)}</desc>`
+    + `<g font-family="${FONT}">${parts.join('')}</g></svg>\n`;
+}
+
+export const POSTERS = { 'shard-load': shardLoadPoster, 'count-min': countMinPoster, 'geo-cells': geoCellsPoster, lsm: lsmPoster };
 
 // The SVG for an entry that needs a generated figure, else null.
 export function posterFor(entry) {

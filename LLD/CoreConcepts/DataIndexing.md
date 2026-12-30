@@ -496,6 +496,8 @@ graph LR
     style T4 fill:#DDF3EC
 ```
 
+![An LSM tree after 60 writes: a memtable in memory and the files it has been flushed into, level by level. Every flush adds a file a read may have to check.](../../content/visuals/sandbox-lsm-deep-notes.svg)
+
 #### LSM Tree Trade-offs
 
 | Aspect | B-Tree | LSM Tree |

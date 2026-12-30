@@ -97,6 +97,9 @@ html[data-theme="dark"] .sandbox-controls button.is-primary { border-color: var(
 .geo-value.is-hidden, .geo-missed.is-hidden { opacity: 0; }
 .geo-tag { border: 1px solid #FFD808; }
 
+/* LSM scene */
+.lsm-name.is-hidden, .lsm-scale.is-hidden { opacity: 0; }
+
 /* The full-size dialog shows the diagram only. */
 .figure-dialog :is(.sandbox-toggle, .sandbox-note) { display: none; }
 
