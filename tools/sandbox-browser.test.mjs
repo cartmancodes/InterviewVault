@@ -973,14 +973,18 @@ const centre = ({ width, height, rgba }, hex) => {
   }
   return { n, x: x / n, y: y / n };
 };
-// Labels on the stage that a reader can see: inside it, and none over another.
+// Labels on the stage that a reader can see: inside it, and none over another. A label marked
+// is-hidden is not counted, so it must really be hidden: a label, and drawn at no opacity.
 async function labelsFit(page, where) {
-  const { edge, boxes } = await page.$eval('.sandbox-stage', stage => {
+  const { edge, boxes, shows } = await page.$eval('.sandbox-stage', stage => {
     const e = stage.getBoundingClientRect();
     return { edge: { left: e.left, right: e.right, top: e.top, bottom: e.bottom },
+      shows: [...stage.querySelectorAll('.is-hidden')].filter(el => !el.classList.contains('sandbox-label') || getComputedStyle(el).opacity !== '0')
+        .map(el => `"${el.textContent}" (${el.className}, opacity ${getComputedStyle(el).opacity})`),
       boxes: [...stage.querySelectorAll('.sandbox-label')].filter(el => !el.classList.contains('is-hidden') && el.style.visibility !== 'hidden')
         .map(el => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, text: el.textContent }; }) };
   });
+  assert.deepEqual(shows, [], `${where}: marked hidden, but not a hidden label`);
   assert.ok(boxes.length > 0, `${where}: no labels`);
   for (const box of boxes) {
     assert.ok(box.left >= edge.left && box.right <= edge.right && box.top >= edge.top && box.bottom <= edge.bottom, `${where}: "${box.text}" leaves the stage`);
@@ -1575,12 +1579,16 @@ const nearColour = (pixels, x, y, hex, reach) => {
   return false;
 };
 
-// The labels on the cells, each with its centre on the canvas.
-const townLabels = page => page.$$eval('.sandbox-stage .geo-value, .sandbox-stage .geo-missed', els => {
-  const c = document.querySelector('.sandbox-stage canvas').getBoundingClientRect();
-  return els.map(el => { const r = el.getBoundingClientRect(); return { kind: el.classList.contains('geo-value') ? 'value' : 'missed', text: el.textContent,
-    hidden: el.classList.contains('is-hidden'), x: (r.left + r.right) / 2 - c.left, y: (r.top + r.bottom) / 2 - c.top, w: r.width, h: r.height }; });
-});
+// The labels on the cells, each with its centre on the canvas. One marked hidden must not show.
+async function townLabels(page) {
+  const labels = await page.$$eval('.sandbox-stage .geo-value, .sandbox-stage .geo-missed', els => {
+    const c = document.querySelector('.sandbox-stage canvas').getBoundingClientRect();
+    return els.map(el => { const r = el.getBoundingClientRect(); return { kind: el.classList.contains('geo-value') ? 'value' : 'missed', text: el.textContent,
+      hidden: el.classList.contains('is-hidden'), opacity: getComputedStyle(el).opacity, x: (r.left + r.right) / 2 - c.left, y: (r.top + r.bottom) / 2 - c.top, w: r.width, h: r.height }; });
+  });
+  for (const l of labels) assert.ok(!l.hidden || l.opacity === '0', `"${l.text}" is marked hidden but shows, at opacity ${l.opacity}`);
+  return labels;
+}
 // A count only on each cell read that holds places, "N missed" only on each cell holding missed
 // places, and each label just clear of its own bar's top on the page: 3 px above it, or 3 px to
 // its left or right, level with the top's middle or its lowest corner.
@@ -2093,14 +2101,20 @@ async function treeMatches(page, model, where) {
   return sampled;
 }
 
-// The labels on the stage a reader can see, each with its box on the canvas.
-const treeLabels = page => page.$$eval('.sandbox-stage .lsm-name, .sandbox-stage .lsm-scale', els => {
-  const c = document.querySelector('.sandbox-stage canvas').getBoundingClientRect();
-  return els.filter(el => !el.classList.contains('is-hidden') && el.style.visibility !== 'hidden').map(el => {
-    const r = el.getBoundingClientRect();
-    return { text: el.textContent, left: r.left - c.left, right: r.right - c.left, top: r.top - c.top, bottom: r.bottom - c.top };
+// The labels on the stage a reader can see, each with its box on the canvas. One marked hidden
+// must not show.
+async function treeLabels(page) {
+  const labels = await page.$$eval('.sandbox-stage .lsm-name, .sandbox-stage .lsm-scale', els => {
+    const c = document.querySelector('.sandbox-stage canvas').getBoundingClientRect();
+    return els.filter(el => el.style.visibility !== 'hidden').map(el => {
+      const r = el.getBoundingClientRect();
+      return { text: el.textContent, hidden: el.classList.contains('is-hidden'), opacity: getComputedStyle(el).opacity,
+        left: r.left - c.left, right: r.right - c.left, top: r.top - c.top, bottom: r.bottom - c.top };
+    });
   });
-});
+  for (const l of labels) assert.ok(!l.hidden || l.opacity === '0', `"${l.text}" is marked hidden but shows, at opacity ${l.opacity}`);
+  return labels.filter(l => !l.hidden).map(({ hidden, opacity, ...box }) => box);
+}
 const meets = (a, k) => a.left < k.right && k.left < a.right && a.top < k.bottom && k.top < a.bottom;
 // No label lies on a block or the memtable's outline, and each sits beside what it names: "Memtable"
 // level with the middle of the outline just to one side of it, or just in front; "Level n" level

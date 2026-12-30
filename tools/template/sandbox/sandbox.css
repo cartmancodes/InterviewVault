@@ -78,6 +78,8 @@ html[data-theme="dark"] .sandbox-controls button.is-primary { border-color: var(
 
 /* A label on a plate of the stage blue, so it stays readable over what is drawn behind it */
 .sandbox-plate { padding: 2px 4px; border-radius: 3px; background: rgb(28 76 134 / .85); }
+/* A label a scene drops for want of room */
+.sandbox-label.is-hidden { opacity: 0; }
 
 /* Hash ring scene */
 .ring-tick { font-weight: 500; }
@@ -86,7 +88,6 @@ html[data-theme="dark"] .sandbox-controls button.is-primary { border-color: var(
 
 /* Count-min scene */
 .cm-value { font-weight: 500; }
-.cm-value.is-hidden { opacity: 0; }
 .cm-estimate { border: 1px solid #FFD808; }
 
 /* HNSW scene */
@@ -94,11 +95,7 @@ html[data-theme="dark"] .sandbox-controls button.is-primary { border-color: var(
 
 /* Geo-cells scene */
 .geo-value, .geo-missed { font-weight: 500; }
-.geo-value.is-hidden, .geo-missed.is-hidden { opacity: 0; }
 .geo-tag { border: 1px solid #FFD808; }
-
-/* LSM scene */
-.lsm-name.is-hidden, .lsm-scale.is-hidden { opacity: 0; }
 
 /* The full-size dialog shows the diagram only. */
 .figure-dialog :is(.sandbox-toggle, .sandbox-note) { display: none; }
