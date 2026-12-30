@@ -806,7 +806,7 @@ test('a generated figure drops exactly its model\'s prompt', async () => {
 // The prompt closes the start sentences and only those: once the reader has changed
 // something, the status no longer asks them to.
 test('every contract model\'s prompt closes its start sentences, and only those', async () => {
-  const act = { 'shard-load': s => s.send(), 'count-min': s => s.count(), hnsw: s => s.nextQuery() };
+  const act = { 'shard-load': s => s.send(), 'count-min': s => s.count(), hnsw: s => s.nextQuery(), 'geo-cells': s => s.moveSpot() };
   for (const [scene, change] of Object.entries(act)) {
     const model = await import(`./template/sandbox/scenes/${scene}.model.js`);
     const s = model.create();
@@ -882,3 +882,4 @@ test('calibration is measured once per scene and preset', async () => {
 import './sandbox-shard-load.test.mjs';
 import './sandbox-count-min.test.mjs';
 import './sandbox-hnsw.test.mjs';
+import './sandbox-geo-cells.test.mjs';
