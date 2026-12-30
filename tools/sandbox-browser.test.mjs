@@ -1,7 +1,7 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startHarness, ALT } from './sandbox-dev.mjs';
-import { launchBrowser, openPage, showFigure, waitState, waitSettled, settling, settlesWithin, jumps } from './sandbox-browser.mjs';
+import { launchBrowser, openPage, showFigure, waitState, waitSettled, settling, settlesWithin, jumps, JUMP_FRAMES } from './sandbox-browser.mjs';
 
 let browser;
 before(async () => { browser = await launchBrowser(); });
@@ -1830,6 +1830,7 @@ test('fast repeated input on geo-cells ends on the model\'s state and settles wi
   model.moveSpot(); model.moveSpot(); model.setRadius(1); model.setNeighbours(false);
   assert.deepEqual(await shown(page), townSaid(model));
   assert.deepEqual(await townControls(page), townExpected(model));
+  await cellLabelsMatch(page, model, 'after the burst');
   await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
   await jumps(page, () => page.click('[data-action="move"]'));
   model.moveSpot();
@@ -1931,7 +1932,11 @@ test('geo-cells fits a 360 px phone', () => townPage('yelp', async (page, figure
   await labelsFit(page, 'the largest cells');
   await stopAt(figure, 'cell', 'max');
   await stopAt(figure, 'radius', 'max');
-  while ((await page.$eval('.sandbox-status strong', el => el.textContent)) !== 'Search point moved: it is now at the edge of town.') await page.click('[data-action="move"]');
+  const edge = 'Search point moved: it is now at the edge of town.';
+  for (let moves = 0, said; (said = await page.$eval('.sandbox-status strong', el => el.textContent)) !== edge; moves++) {
+    assert.ok(moves < GEO.spots.length, `the search point did not reach the edge of town in ${moves} moves: the status last said "${said}"`);
+    await page.click('[data-action="move"]');
+  }
   await waitSettled(page);
   assert.equal(atEdges(await wholeStage(page), [BLUEPRINT.line, ACCENT]), 0, 'the map reaches the edge of the stage at the finest cells');
   await labelsFit(page, 'the finest cells');
@@ -2118,12 +2123,25 @@ async function treeLabels(page) {
 const meets = (a, k) => a.left < k.right && k.left < a.right && a.top < k.bottom && k.top < a.bottom;
 // No label lies on a block or the memtable's outline, and each sits beside what it names: "Memtable"
 // level with the middle of the outline just to one side of it, or just in front; "Level n" level
-// with its row's floor just past one end of the row; the scale just above the top of its post.
+// with its row's floor just past one end of the row; the scale's words name the full height, and
+// it sits just above the top of a post at a corner of the rows (inward, centred or outward), which
+// no other label lies on. The post itself is not looked for on the canvas.
 async function treeLabelsBeside(page, model, where) {
   const [width, height] = await page.$eval('.sandbox-stage canvas', c => [c.getBoundingClientRect().width, c.getBoundingClientRect().height]);
   const view = treeView(width, height), { blocks, outline } = treeBlocks(model);
   const marks = [...blocks.filter(b => b.h > 0).map(b => around(corners(view, b))), around(corners(view, outline))];
   const labels = await treeLabels(page);
+  const back = TREE.rowZ(Math.max(model.levels().length, 1) - 1) - TREE.LANE / 2, edge = TREE.ROW / 2 + TREE.END, front = TREE.FRONT + TREE.DEEP / 2 + TREE.RIM;
+  const posts = [[-edge, back], [edge, back], [-edge, front], [edge, front]].map(([x, z]) => [view.at(x, TREE.TALL, z), view.at(x, 0, z)]);
+  for (const l of labels.filter(l => /^full height/.test(l.text))) {
+    const ew = (l.right - l.left) / 2, eh = (l.bottom - l.top) / 2, x = l.left + ew, y = l.top + eh;
+    const post = posts.find(([[px, py]]) => Math.abs(y - (py - eh - 3)) <= 2 && [-1, 0, 1].some(k => Math.abs(x - (px + k * (ew + 2))) <= 2));
+    assert.ok(post, `${where}: "${l.text}" is not just above the top of a post`);
+    const [[px, top], [, foot]] = post;
+    for (const o of labels.filter(o => o !== l)) {
+      assert.ok(!(o.left < px && px < o.right && o.top < foot && top < o.bottom), `${where}: "${o.text}" lies on the scale's post`);
+    }
+  }
   for (const l of labels) {
     assert.ok(!marks.some(m => meets(l, m)), `${where}: "${l.text}" lies on a block or the outline`);
     const mid = (l.top + l.bottom) / 2, beside = (box, gap = 10) => (l.right <= box.left && box.left - l.right <= gap) || (l.left >= box.right && l.left - box.right <= gap);
@@ -2176,8 +2194,12 @@ test('each lsm control changes the model and the status', () => treePage('notes'
     await treeMatches(page, model, where);
   };
   // A write that flushes, then one that also merges: the blocks end where the model puts them.
-  await check(() => page.click('[data-action="write"]'), () => model.write(), 'write 1');
+  // With motion on, the flushed file moves to its place over many frames before it stops.
+  await page.$eval('.sandbox-stage', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  let took;
+  await check(async () => { took = await settlesWithin(page, () => page.click('[data-action="write"]'), 2); }, () => model.write(), 'write 1');
   assert.ok(model.last.flushed > 0, 'the first write flushed nothing');
+  assert.ok(took.frames > JUMP_FRAMES, `the flush jumped instead of moving: ${took.frames} frames`);
   await drawnAs('after a flush');
   while (!model.last.merged) await check(() => page.click('[data-action="write"]'), () => model.write(), `write to ${model.writes + LSM.batch}`);
   await drawnAs('after a merge');
@@ -2373,7 +2395,10 @@ test('lsm fits a 360 px phone', () => treePage('notes', async (page, figure, mod
   assert.equal(atEdges(await wholeStage(page), [BLUEPRINT.line, ACCENT]), 0, 'the tree reaches the edge of the stage at the start');
   // The deepest tree there can be, then the most files on one level.
   await stopAt(figure, 'memtable', 0);
-  while (!(await page.$eval('[data-action="write"]', b => b.disabled))) await page.click('[data-action="write"]');
+  for (let writes = 0; !(await page.$eval('[data-action="write"]', b => b.disabled)); writes++) {
+    assert.ok(writes < LSM.maxWrites / LSM.batch, `Write was still enabled after ${writes} presses: the status last said "${await page.$eval('.sandbox-status strong', el => el.textContent)}"`);
+    await page.click('[data-action="write"]');
+  }
   for (const on of [true, false]) {
     await setSwitch(figure, 'compaction', on);
     await waitSettled(page);

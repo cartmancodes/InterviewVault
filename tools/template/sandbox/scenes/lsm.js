@@ -130,6 +130,21 @@ export function mount(host, { kit, THREE, preset }) {
       el.classList.toggle('is-hidden', !spot);
       if (spot) { spots.get(label).set(spot[0] / w * 2 - 1, 1 - spot[1] / h * 2, 0).unproject(cam); chosen?.(spot); }
     };
+    // The scale first: a post as tall as full height at a corner of the rows, named just above its
+    // top. The corners are tried from the reader's left, the name running inward, centred, then
+    // outward. The post stands only with its name, and the other names keep off it.
+    const back = rowZ(Math.max(levels, 1) - 1) - LANE / 2, edge = ROW / 2 + END, front = FRONT + DEEP / 2 + RIM;
+    const posts = [[-edge, back], [edge, back], [-edge, front], [edge, front]].map(([x, z]) => [x, z, ...onPage(x, TALL, z)]).sort((a, b) => a[2] - b[2]);
+    let stood = null;
+    place(scale, (ew, eh) => posts.flatMap(p => {
+      const inward = p[2] < w / 2 ? 1 : -1;
+      return [inward, 0, -inward].map(k => Object.assign([p[2] + k * (ew + 2), p[3] - eh - 3], { p }));
+    }), spot => { stood = spot.p; });
+    post.visible = !!stood;
+    if (stood) {
+      post.position.set(stood[0], 0, stood[1]);
+      marks.push(boxOf(stood[0], stood[1], 0, 0, TALL));
+    }
     // The memtable's name, level with the middle of its outline on either side, or in front of it.
     const [outer] = marks, middle = (outer.top + outer.bottom) / 2;
     place(memName, (ew, eh) => [[outer.left - ew - GAP, middle], [outer.right + ew + GAP, middle], [(outer.left + outer.right) / 2, outer.bottom + eh + GAP]]);
@@ -139,16 +154,6 @@ export function mount(host, { kit, THREE, preset }) {
       const ends = [-1, 1].map(s => around([-1, 1].map(b => onPage(s * (ROW / 2 + END), 0, rowZ(l) + b * LANE / 2)))).sort((a, b) => a.left - b.left);
       place(row.name, ew => ends.map((e, k) => [k ? e.right + ew + GAP : e.left - ew - GAP, (e.top + e.bottom) / 2]));
     });
-    // The scale: a post as tall as full height at a corner of the rows, named just above its top.
-    // The corners are tried from the reader's left, the name running inward, centred, then outward.
-    const back = rowZ(Math.max(levels, 1) - 1) - LANE / 2, edge = ROW / 2 + END, front = FRONT + DEEP / 2 + RIM;
-    const posts = [[-edge, back], [edge, back], [-edge, front], [edge, front]].map(([x, z]) => [x, z, ...onPage(x, TALL, z)]).sort((a, b) => a[2] - b[2]);
-    let stood = posts[0];
-    place(scale, (ew, eh) => posts.flatMap(p => {
-      const inward = p[2] < w / 2 ? 1 : -1;
-      return [inward, 0, -inward].map(k => Object.assign([p[2] + k * (ew + 2), p[3] - eh - 3], { p }));
-    }), spot => { stood = spot.p; });
-    post.position.set(stood[0], 0, stood[1]);
   }
 
   stage.onFrame(dt => {
