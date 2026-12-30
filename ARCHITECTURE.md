@@ -754,9 +754,18 @@ registry:
 | `shard-load` | the shard or partition key, the number of shards, how much traffic one key takes, and how finely that key is split | grid |
 | `count-min` | the width and depth of a count-min sketch and the events counted, and which of the top five items to estimate | grid |
 | `hnsw` | how widely the search looks on the bottom layer, whether the upper layers are used, the vectors, and the query | grid |
+| `geo-cells` | the cell size, the search radius, whether the eight neighbouring cells are read, and where the search point is | grid |
+| `lsm` | the keys written, the memtable size, whether compaction runs, and which key is read | grid |
+
+A page may carry more than one scene. `/concepts/database-indexing/` carries a `geo-cells`
+figure and an `lsm` figure, each mounted from its own scene module and holding its own
+controls and status line, and the browser test "two different scenes on one page each mount,
+answer their own controls and dispose alone" holds that: neither figure's control changes
+the other's status, no id is shared, and when one figure is back on its diagram or loses its
+WebGL context, the other stays drawn and working.
 
 **What the build emits.** `tools/sandbox-assets.mjs` copies `tools/template/sandbox/`
-(the loader, the kit, the scenes and the stylesheet) to `site/assets/sandbox/<hash>/`
+(the loader, the kit, the model and seeded helpers, the scenes and the stylesheet) to `site/assets/sandbox/<hash>/`
 and bundles three.js into one minified module, `site/assets/vendor/three-<version>.<hash>.min.js`.
 Both URLs are named by content: the first by the sandbox files, the second by the
 three.js version, the esbuild version, the build options and the export list, so a
@@ -815,14 +824,40 @@ thing the reader is to watch, never as one series among several.
   scene raises `center` to its own middle, as `hnsw` does. The camera turns by a
   primary-button drag and by arrow keys, and Home or a double-click returns it to
   `home` the short way round. A hint under the stage says so. It returns `{ el,
-  scene, reducedMotion, label(text, className, getPosition), onFrame(fn), invalidate(),
-  dispose() }`. `onFrame(fn)` calls `fn(dt)` each drawn frame, with `dt` in seconds
+  scene, reducedMotion, perUnit(), easing(rate), pad({ opacity }), label(text, className,
+  getPosition), onFrame(fn), invalidate(), dispose() }`. `onFrame(fn)` calls `fn(dt)` each drawn frame, with `dt` in seconds
   capped at `MAX_DT`, and a `true` return asks for another frame. The render loop draws
   only while something moves or is dragged, and stops when the figure is off-screen or
   the tab is hidden. It writes `data-settled` on the stage element on every frame:
   `'true'` when nothing is pending and no frame is scheduled. The gates read it.
+  - `stage.perUnit()` is the CSS pixels in one world unit now: the stage frames `radius`,
+    so a 4:3 view is `radius * 8 / 3` units across and the answer is the stage's width
+    over that. Scenes call it again whenever they size something in pixels, because the
+    stage's width changes with the window.
+  - `stage.easing(rate)` returns `{ moving, begin(snap), to(value, goal, dt, near) }`, which
+    eases values toward their goals at `rate` per second. Call `begin(snap)` at the top of a
+    frame: it clears `moving`, and with `snap` true every `to` returns its goal at once,
+    which is how a scene jumps under reduced motion (`begin(snap || stage.reducedMotion)`).
+    `to` returns the goal when it is within `near` (0.002 by default) and otherwise one
+    step nearer, and sets `moving` to true, which the frame callback returns to ask for
+    another frame.
+  - `stage.pad({ opacity })` adds a unit square on the floor, a pale fill with an outline,
+    and returns `{ fill, edge }` for the scene to scale and place. Every pad on a stage
+    shares one shape and one outline, and one fill per opacity, so a scene with many pads
+    makes a handful of resources. A scene that wants a pad's fill to differ gives that pad's
+    `fill` a material of its own, made with `kit.own`.
+  - A label that sits over drawn objects takes the class `sandbox-plate` beside its own
+    (`stage.label(text, 'sandbox-plate geo-tag', getPosition)`). The stylesheet gives it a
+    plate of the stage blue at 85% opacity, so its text stays readable over what is behind
+    it, and a scene's own class adds only what is particular to that label.
 - `kit.solid(color)` and `kit.outline(geometry)` make materials and edge lines the kit
   disposes for you.
+- `kit.own(resource)` hands the kit a geometry, a material or a mesh the scene made itself,
+  and returns it. The kit disposes it with the stage that holds it in its scene, or, if no
+  stage held it, in `kit.dispose()`. A scene therefore keeps no dispose list of its own, and
+  one that throws part-way through `mount` still leaks nothing. The unit gate fails a scene
+  that keeps its own list, easing or pixel scale (`const made`, the easing step, or
+  `clientWidth /` in its source).
 - `kit.controls(host)` makes the panel under the stage. Every control is a native
   element with a visible label, and scenes find them by `data-control="<name>"` or
   `data-action="<action>"`:
@@ -843,8 +878,29 @@ thing the reader is to watch, never as one series among several.
   - `tally()` returns `{ set(rows) }`, drawing one bar per `{ color, text, fraction }`.
   - `status()` returns `{ set({ strong, rest }) }`, a polite, atomic live region.
   - `note(text)` adds a paragraph.
+  - `limit(button, full, fallback)` is what a button at its limit does: it disables the
+    button when `full` is true, and enables it when not. If the button had the keyboard,
+    the keyboard moves to `fallback` (an enabled control, usually Reset) first, so focus is
+    never left on a dead button. Scenes call it after every change, for example
+    `controls.limit(write, load.writes >= LIMITS.maxWrites, reset)`.
 - `kit.dispose()` releases every live stage and everything the kit made, including a
   stage a scene created before it threw.
+
+**Model helpers.** `model.js` holds what every model's sentences and checks share, with no
+DOM and no three.js, and a model imports it as `'../model.js'`:
+
+- `counted(n, word)` returns `"1 file"`, `"3 files"` and `"0 files"`: the count and the word
+  with an `s` unless the count is 1. `capital(word)` upper-cases the first letter.
+- `within(stops, value, name)` throws a `RangeError` (`<name> must be one of <stops>`) unless
+  `value` is one of `stops`.
+- `checkPreset(scene, preset, fields)` throws a `RangeError` unless `preset` is a plain
+  object (`<scene> preset must be a plain object`) holding only names in `fields` (`unknown
+  <scene> preset field: <names>`).
+
+A model keeps no copy of these. The unit gate fails a contract model whose source declares
+its own `counted`, `capital`, `within` or `plain`, or that does not import `model.js`
+(the test "every contract model takes its helpers from model.js"). The
+hash ring's model takes `counted` from it and re-exports it.
 
 **Seeded choices.** `seeded.js` holds what every model draws from, with no DOM and no
 three.js: `hash32(text)` (a 32-bit hash that sends names differing by one character far
@@ -864,11 +920,17 @@ always gives the same numbers, so a scene starts the same way on every visit.
 - `describe(state)`, which returns `{ strong, rest }`, the status line, and
   `tallyRows(state)`, which returns the tally rows. Every number a reader sees is
   computed from the state; no result text is fixed.
+- `prompt(state)`, which returns the closing sentence that asks the reader to use the
+  controls, or `''`. It returns the sentence only for the start state, that is before the
+  reader has changed anything and again after Reset, and then `describe(state).rest` ends
+  with it, after a space. It offers only what the controls can do in that state: `lsm`
+  offers a read only once something is written, and no write at the write limit. A figure
+  cannot be used, so a generated figure strips exactly this sentence (see below).
 
 The hash ring's model predates this contract and differs in three ways. It exports
 `createRing` (also as `create`), takes its key positions from `KEY_SEED` and a
-`keySeed` preset field, and has no `SEED` or `headline`: it is calibrated by
-`tools/calibrate-hash-ring.mjs`.
+`keySeed` preset field, and has no `SEED`, `headline` or `prompt`: it is calibrated by
+`tools/calibrate-hash-ring.mjs`, and it has no generated figure, so it needs no prompt.
 
 **Calibration.** A start state must be typical, never flattering. `calibrate(scene,
 preset)` in `tools/calibrate-sandbox.mjs` measures `headline` for `seed-0` to
@@ -880,16 +942,25 @@ entry's preset from the registry. A scene's `SEED` is the seed for its default p
 an entry carries its own `seed` in `preset` only where `SEED` is not typical for that
 entry, and then it is the seed the rule picks. Each scene's test file holds a
 "start state is typical" test that checks this for every shipped entry, so a changed
-model that moves a start state out of the middle half fails the unit gate. The seed is
-never changed to make a result look better.
+model that moves a start state out of the middle half fails the unit gate. The check
+itself is `entriesAreTypical(scene, { headline, SEED })` in `tools/sandbox-typical.mjs`,
+which every contract scene's test file calls rather than copy: for each registry entry of
+the scene it calibrates the entry's preset less its `seed`, requires the entry's start state
+to lie in the middle half, and requires an entry that carries a `seed` to need one (the
+scene's `SEED` is outside the middle half for that preset) and to carry exactly the seed
+`chooseSeed` returns. The seed is never changed to make a result look better.
 
 **Generated static figures.** A page that has no image showing what the sandbox shows
 gets one generated from the model. `tools/sandbox-posters.mjs` writes
 `content/visuals/sandbox-<entry id>.svg` for every entry whose `asset` is exactly that
 path: the entry's start state drawn flat in the stage's colours, with a one-line
 `<title>` that names what it shows and a `<desc>` that carries the tally rows and the start
-sentences, less the closing prompt to use the controls. `POSTERS` maps a scene to its drawing function
-(`shard-load` and `count-min` have one) and `posterFor(entry)` returns the SVG, or
+sentences, less the closing prompt to use the controls. The figure strips exactly the
+model's own `prompt(state)` from the end of `describe(state).rest`, never a sentence
+matched by its wording, and the writer throws if the start sentences do not end with it.
+Every other start sentence stays, and the unit test "a generated figure drops exactly its
+model's prompt" holds both. `POSTERS` maps a scene to its drawing function
+(`shard-load`, `count-min`, `geo-cells` and `lsm` have one) and `posterFor(entry)` returns the SVG, or
 `null` for an entry that swaps an existing image, or throws for a scene with no
 function. The writer reads `sandboxes.json` directly, because the files it writes are
 what the registry check requires to exist. The same input gives the same bytes. The
@@ -929,7 +1000,16 @@ drives the built site, so it runs after `build-site.mjs`.
     and at least one of `colours` as drawn, 200 pixels each. It checks once the figure
     has settled, after a quarter turn of the view (16 presses of the left arrow), after
     Home, and again after the toggle returns to the sandbox. The quarter turn is what
-    fails a scene that sits off the point its camera turns about.
+    fails a scene that sits off the point its camera turns about. The first photograph is of
+    the entry's start state and the others are of the state the steps leave, so what `drawn`
+    lists must include one that is on the canvas in both, within 6 on each channel. A colour a scene draws only
+    after a reader acts is not listed: `lsm` draws its accent on the places the last read checked,
+    and no read has happened at the start, so it lists the level pads instead. A colour a
+    scene draws at an opacity is listed as it lands on the stage, as `lsm`'s
+    `blend('#FFFFFF', BLUEPRINT.stage, PAD)` is, never as the material's own colour. What a
+    start state holds can depend on the preset, so `drawn` receives the entry's own, and
+    the unit gate asks it of every entry. `geo-cells` lists the accent, since every preset
+    reads at least one cell at the start.
   - `steps` is a list of `{ name, act(figure, page, preset) }`, where `preset` is the
     entry's own. Each step must change the status line. An `act` may return `false` to
     say that the entry's preset leaves that control out, and it decides that from the
@@ -980,18 +1060,27 @@ drives the built site, so it runs after `build-site.mjs`.
   `FONT_HOSTS` with an empty stylesheet. It takes over the page's request interception,
   so a test that holds requests back itself cannot use both.
 
-`tools/sandbox.test.mjs` is the unit gate. It runs the models, the build helpers, the
-registry, the export list, the generated figures and the budgets, and it imports the
-three scene test files (`sandbox-shard-load.test.mjs`, `sandbox-count-min.test.mjs`
-and `sandbox-hnsw.test.mjs`). `npm run test:sandbox` runs it and the browser test.
+An edge check in `sandbox-browser.test.mjs` (that no bar, stack or block reaches the stage's
+edge) reads the stage through `wholeStage(page)` in a window the stage fits in, `WHOLE` (1200
+by 1000). `stagePixels` photographs only what the window shows, so on a stage the window cuts
+off the edge of the photograph is a cut through the drawing and whether it lands on a line
+depends on the stage's width to the pixel. `wholeStage` fails by name when the photograph is
+not the whole canvas, so such a test never passes or fails by the size of the window.
 
-**Budgets.** Sizes are gzip at level 9. The unit gate holds three, each measured on
-source files:
+`tools/sandbox.test.mjs` is the unit gate. It runs the models, the build helpers, the
+registry, the export list, the generated figures and the budgets, and it imports the five
+scene test files (`sandbox-shard-load.test.mjs`, `sandbox-count-min.test.mjs`,
+`sandbox-hnsw.test.mjs`, `sandbox-geo-cells.test.mjs` and `sandbox-lsm.test.mjs`). The hash
+ring's tests are in `sandbox.test.mjs` itself. `npm run test:sandbox` runs it and the browser
+test.
+
+**Budgets.** Sizes are gzip at level 9, each file compressed alone and the sizes added.
+The unit gate holds three, each measured on source files:
 
 | Budget | Counts | Limit |
 |---|---|---|
 | Loader | `loader.js` | 3,072 bytes |
-| Shared | `kit.js` + `sandbox.css` + `seeded.js` | 10,240 bytes |
+| Shared | `kit.js` + `sandbox.css` + `seeded.js` + `model.js` | 10,240 bytes |
 | Scene | one scene's `<name>.js` + `<name>.model.js`, for every scene | 12,288 bytes |
 
 It also holds the built three.js module to 204,800 bytes, and `check-site.mjs` holds
@@ -1008,8 +1097,14 @@ steps 6 to 9, and the lists in `sandbox.test.mjs` described under steps 6 and 7.
 
 1. **Model and tests.** Write `scenes/<name>.model.js` to the model contract above, and
    test it in a `sandbox-<name>.test.mjs` imported by `sandbox.test.mjs`: the rules,
-   the limits, the unknown-field `RangeError`, every sentence and tally row, and
-   a "start state is typical" test for each entry.
+   the limits, the unknown-field `RangeError`, every sentence and tally row, the prompt
+   (present at the start and after Reset, empty after any change), and a "start state is
+   typical" test for each entry, which calls `entriesAreTypical` from
+   `tools/sandbox-typical.mjs`. Take `counted`, `capital`, `within` and `checkPreset` from
+   `model.js`, and add the scene's name to the lists in the tests "every contract model
+   takes its helpers from model.js" and "every contract model's prompt closes its start
+   sentences, and only those" in `sandbox.test.mjs` (the second names the model call that
+   changes the state).
 2. **Calibrate.** Run `node tools/calibrate-sandbox.mjs <name>` and put the seed it names
    in `SEED`. The `[entry-id]` form reads the entry from the registry, so it works only
    once step 6 has added the entry: add the entry first, or come back to this step after
@@ -1018,8 +1113,11 @@ steps 6 to 9, and the lists in `sandbox.test.mjs` described under steps 6 and 7.
 3. **Scene.** Write `scenes/<name>.js` exporting `mount`, using the kit for the stage
    and controls and `THREE.Name` for three.js. Add each new name to
    `tools/sandbox-three-entry.mjs` and remove any no longer used: the tests check both
-   directions. Try it with `npm run sandbox:dev -- <name>`, which uses the default
-   preset; `npm run sandbox:dev -- <name> <entry-id>` needs the entry from step 6.
+   directions. Take `stage.perUnit`, `stage.easing`, `stage.pad` and `kit.own` rather than
+   writing the pixel scale, the easing, the floor squares or a dispose list again, and put
+   `controls.limit` on every button that has a limit. Try it with
+   `npm run sandbox:dev -- <name>`, which uses the default preset;
+   `npm run sandbox:dev -- <name> <entry-id>` needs the entry from step 6.
 4. **Driver.** Write `tools/sandbox-drivers/<name>.mjs` with `drawn` and at least three
    `steps`, as under Gates: the unit gate requires three defined, and the built-site
    check fails a figure on which fewer than two of them run (a step may skip itself,
@@ -1029,14 +1127,15 @@ steps 6 to 9, and the lists in `sandbox.test.mjs` described under steps 6 and 7.
    `drawn` must hold for each. Add the scene's browser tests to `sandbox-browser.test.mjs`,
    among them one that turns the view through a full turn and to both ends of the tilt
    and finds the scene and its labels on the stage each time, and one that takes each
-   button to its limit from the keyboard and finds the focus on an enabled control.
+   button to its limit from the keyboard and finds the focus on an enabled control. A test
+   of the stage's edges reads it through `wholeStage(page)` in a `WHOLE` window.
 5. **Static figure, if the scene needs one.** If any of its pages has no image that shows
    the same thing, add the scene to `POSTERS` in `tools/sandbox-posters.mjs` and to
    `FIGURE_CHECKS` in `sandbox.test.mjs`, and add it to the pinned
    `Object.keys(POSTERS)` list in "every generated figure matches its model" in
-   `sandbox.test.mjs`. The figure drops the start state's last sentence when it ends
-   "watch the <something>." (the prompt to use the controls), so a new scene's prompt
-   should end that way.
+   `sandbox.test.mjs`. The figure drops exactly what the model's `prompt(state)` returns
+   from the end of the start sentences, so a new scene's `describe(state).rest` must end with
+   its prompt at the start state. The prompt's wording is free.
 6. **Registry entry.** Add the entry to `content/visuals/sandboxes.json`, one for each
    place the figure appears. Its `asset` is either the image it swaps or the generated
    figure's path. `sandbox.test.mjs` pins the registry: the test "the shipped registry
