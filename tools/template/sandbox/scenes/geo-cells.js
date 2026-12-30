@@ -21,6 +21,9 @@ const RATE = 12;            // easing per second
 const LABELLED = 8;         // labels on the cells only while a side has at most this many cells
 const ARC = 96;             // pieces of the radius circle
 const MOST = (LIMITS.side / LIMITS.cellStops.at(-1)) ** 2;
+// The most cells that can hold missed places: a missed place is inside the radius, so its cell is
+// one that the square round the largest circle meets at the finest cut.
+export const MISSABLE = (Math.ceil(2 * LIMITS.radiusStops.at(-1) / LIMITS.cellStops.at(-1)) + 1) ** 2;
 // Marker sizes: [CSS pixels, world units], whichever is larger, so a phone still shows them.
 // EDGE is the pin's dark edge, FOOT the gap its stalk leaves above the point, so the cell under
 // the point still shows when it is only a few pixels across, and OUTLINE the accent edges round a
@@ -70,7 +73,7 @@ export function mount(host, { kit, THREE, preset }) {
 
   // ---- the cells holding missed places: the twelve edges of each one's bar, as accent beams ----
   const piece = () => new THREE.BoxGeometry(1, 1, 1);
-  const edges = many(piece(), 12 * MOST, flat(ACCENT));
+  const edges = many(piece(), 12 * MISSABLE, flat(ACCENT));
 
   // ---- the search: a pin at the point and the radius as a circle on the floor. Both are drawn on
   // top, pale inside a dark edge, so they show over the accent, the pale bars and the floor alike:
@@ -92,8 +95,10 @@ export function mount(host, { kit, THREE, preset }) {
   const corners = [-1, 1].flatMap(a => [-1, 1].map(b => new THREE.Vector3(a * SIDE / 2, 0, b * SIDE / 2)));
   pole.frustumCulled = false;   // it must be drawn every frame: it also finds the reader's direction
   let cam = null;
+  const drawnFrom = new THREE.Vector3();   // where the camera stood for the last frame drawn
   pole.onBeforeRender = (renderer, scene, camera) => {   // three.js reads the matrix after this
     cam = camera;
+    drawnFrom.copy(camera.position);
     camera.getWorldDirection(eye).negate();
     facing();
     pole.position.copy(corners.reduce((a, b) => (b.dot(right) < a.dot(right) ? b : a)));
@@ -237,10 +242,13 @@ export function mount(host, { kit, THREE, preset }) {
 
   stage.onFrame(dt => {
     declutter();
+    // declutter sorted the labels for the view last drawn. A view that has turned since (in one
+    // frame, under reduced motion) gets one more frame, so they are sorted for where it ended.
+    const turned = !!cam && !cam.position.equals(drawnFrom);
     const fresh = seen !== load.version, resized = px !== perUnit();
     px = perUnit();
     if (fresh) rebuild();
-    if (!fresh && !busy && !resized) return false;   // only the view may have turned
+    if (!fresh && !busy && !resized) return turned;   // only the view may have turned
     ease.begin(snap || stage.reducedMotion);
     const w = across();
     for (let i = 0; i < n * n; i++) {

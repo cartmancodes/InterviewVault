@@ -5,6 +5,8 @@ import { stream } from './template/sandbox/seeded.js';
 import { COLORS, ACCENT } from './template/sandbox/kit.js';
 import { chooseSeed, calibrate } from './calibrate-sandbox.mjs';
 import { entriesAreTypical } from './sandbox-typical.mjs';
+import * as TOWN from './template/sandbox/scenes/geo-cells.js';
+import fs from 'node:fs';
 
 const sum = list => list.reduce((a, b) => a + b, 0);
 // Digits as the reader sees them, a decimal point included: "0.5" is one number.
@@ -160,6 +162,31 @@ test('missedCells counts the missed places in each cell, in ascending cell order
   assert.equal(sum(border.missedCells().map(c => c.missed)), 7);
   assert.deepEqual(create({ ...BORDER, radius: 1, seed: 'seed-1', neighbours: true }).missedCells(), []);
   assert.deepEqual(create().missedCells(), [], 'the default start misses nothing');
+});
+
+// The scene draws the outlines of the cells holding missed places from a fixed pool, sized to
+// MISSABLE: the cells a circle of the largest radius can touch at the finest cell size. A missed
+// place lies inside the radius, so its cell is one the circle's bounding square meets, whatever
+// the seed; the sweep holds that, and the count, for the seeds the registry ships.
+test('the cells holding missed places never outnumber the outlines the scene can draw', () => {
+  const R = LIMITS.radiusStops.at(-1), fine = LIMITS.cellStops.at(-1), { MISSABLE } = TOWN;
+  assert.equal(MISSABLE, (Math.ceil(2 * R / fine) + 1) ** 2);
+  assert.ok(MISSABLE < (LIMITS.side / fine) ** 2, 'the bound is smaller than every cell of the finest cut');
+  const registry = JSON.parse(fs.readFileSync(new URL('../content/visuals/sandboxes.json', import.meta.url), 'utf8'));
+  const shipped = [...new Set(registry.filter(e => e.scene === 'geo-cells').map(e => e.preset.seed ?? SEED))];
+  assert.deepEqual(shipped, [SEED, 'seed-1']);
+  let most = 0;
+  for (const seed of shipped) for (const p of settings()) {
+    const s = at(p, seed), missed = s.missedCells(), n = s.perSide(), c = s.cell, q = s.point(), where = `${seed} ${JSON.stringify(p)}`;
+    const span = v => [Math.max(0, Math.floor((v - s.radius) / c)), Math.min(n - 1, Math.floor((v + s.radius) / c))];
+    const [x0, x1] = span(q.x), [y0, y1] = span(q.y);
+    for (const { cell } of missed) {
+      assert.ok(cell % n >= x0 && cell % n <= x1 && Math.floor(cell / n) >= y0 && Math.floor(cell / n) <= y1, `${where}: cell ${cell} is outside the radius's square`);
+    }
+    assert.ok(missed.length <= MISSABLE, `${where}: ${missed.length} cells hold missed places, more than ${MISSABLE}`);
+    most = Math.max(most, missed.length);
+  }
+  assert.ok(most > 0, 'the sweep met no missed place');
 });
 
 test('cells read are clipped at the map\'s corner', () => {

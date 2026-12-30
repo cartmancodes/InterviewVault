@@ -1871,6 +1871,44 @@ for (const width of [1200, 360]) {
   }, { width, height: 1000 }));
 }
 
+// Under reduced motion a turn of the view jumps in one frame, and the labels must still be sorted
+// for the view it jumped to: one more frame of the same view (a resize away and back) moves,
+// shows or hides none of them.
+test('under reduced motion a geo-cells turn leaves its labels sorted for the new view', async () => {
+  for (const name of Object.keys(TOWN_ENTRIES)) {
+    await townPage(name, async page => {
+      await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+      await page.$eval('.sandbox-stage', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+      await waitSettled(page);
+      const layout = () => page.$$eval('.sandbox-stage .sandbox-label', els => {
+        const c = document.querySelector('.sandbox-stage canvas').getBoundingClientRect();
+        return els.filter(el => el.style.visibility !== 'hidden').map(el => {
+          const r = el.getBoundingClientRect();
+          return `${el.textContent}|${el.classList.contains('is-hidden') ? 'hidden' : 'shown'}|${Math.round((r.left + r.right) / 2 - c.left)},${Math.round((r.top + r.bottom) / 2 - c.top)}`;
+        });
+      });
+      // The stage sees a resize a moment later, through its observer.
+      const resized = async width => {
+        await page.$eval('.sandbox-stage', (el, w) => { el.style.width = w; }, width);
+        await new Promise(r => setTimeout(r, 300));
+        await waitSettled(page);
+      };
+      const redraw = async () => {
+        await resized(`${await page.$eval('.sandbox-stage', el => el.clientWidth - 40)}px`);
+        await resized('');
+      };
+      for (let i = 1; i <= 8; i++) {
+        await page.focus('.sandbox-stage');
+        await page.keyboard.press('ArrowLeft');
+        await waitSettled(page);
+        const turned = await layout();
+        await redraw();
+        assert.deepEqual(await layout(), turned, `${TOWN_ENTRIES[name]}, ArrowLeft ${i}: one more frame of the same view changed the labels`);
+      }
+    }, WHOLE);
+  }
+});
+
 test('geo-cells fits a 360 px phone', () => townPage('yelp', async (page, figure) => {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   const ratio = await page.$eval('.sandbox-stage', el => { const r = el.getBoundingClientRect(); return r.width / r.height; });
