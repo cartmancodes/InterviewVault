@@ -840,7 +840,8 @@ thing the reader is to watch, never as one series among several.
     which is how a scene jumps under reduced motion (`begin(snap || stage.reducedMotion)`).
     `to` returns the goal when it is within `near` (0.002 by default) and otherwise one
     step nearer, and sets `moving` to true, which the frame callback returns to ask for
-    another frame.
+    another frame. A scene may also set `moving` itself, for motion it steps by hand rather
+    than through `to`, as `hash-ring.js` does for a key's walk round the ring.
   - `stage.pad({ opacity })` adds a unit square on the floor, a pale fill with an outline,
     and returns `{ fill, edge }` for the scene to scale and place. Every pad on a stage
     shares one shape and one outline, and one fill per opacity, so a scene with many pads
@@ -850,14 +851,18 @@ thing the reader is to watch, never as one series among several.
     (`stage.label(text, 'sandbox-plate geo-tag', getPosition)`). The stylesheet gives it a
     plate of the stage blue at 85% opacity, so its text stays readable over what is behind
     it, and a scene's own class adds only what is particular to that label.
+  - A scene drops a label that has no room by giving it the class `is-hidden`. Every label
+    carries the class `sandbox-label`, and the one shared rule `.sandbox-label.is-hidden`
+    sets its opacity to 0, so a scene needs no rule of its own. The browser tests that skip a
+    dropped label also check that it has a computed opacity of 0.
 - `kit.solid(color)` and `kit.outline(geometry)` make materials and edge lines the kit
   disposes for you.
-- `kit.own(resource)` hands the kit a geometry, a material or a mesh the scene made itself,
-  and returns it. The kit disposes it with the stage that holds it in its scene, or, if no
-  stage held it, in `kit.dispose()`. A scene therefore keeps no dispose list of its own, and
-  one that throws part-way through `mount` still leaks nothing. The unit gate fails a scene
-  that keeps its own list, easing or pixel scale (`const made`, the easing step, or
-  `clientWidth /` in its source).
+- `kit.own(resource)` hands the kit a geometry, a material or an instanced mesh the scene
+  made itself, and returns it. The kit disposes it with the stage that holds it in its
+  scene, or, if no stage held it, in `kit.dispose()`. A scene therefore keeps no dispose
+  list of its own, and one that throws part-way through `mount` still leaks nothing. The
+  unit gate fails a scene that keeps its own list, easing or pixel scale (`const made`,
+  the easing step, or `clientWidth /` in its source).
 - `kit.controls(host)` makes the panel under the stage. Every control is a native
   element with a visible label, and scenes find them by `data-control="<name>"` or
   `data-action="<action>"`:

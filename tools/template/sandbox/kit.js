@@ -30,7 +30,7 @@ function h(tag, className, text) {
 
 export function createKit(THREE) {
   const stages = new Set();   // live stages, so kit.dispose() can reach a stage a failed scene never returned
-  const owned = new Set();    // geometries, materials and meshes made by the kit or handed to kit.own
+  const owned = new Set();    // geometries, materials and instanced meshes made by the kit or handed to kit.own
   const own = resource => (owned.add(resource), resource);
   const release = resource => { if (owned.delete(resource)) resource.dispose(); };
 
@@ -215,15 +215,15 @@ export function createKit(THREE) {
       return { fill, edge };
     }
 
-    // Eases values toward their goals at `rate` per second. Call begin() at the top of a frame:
+    // Eases values toward their goals at `rate` per second. Call begin(snap) at the top of a frame:
     // it clears `moving`, which to() sets while any value is still on its way.
     function easing(rate) {
-      let snap = false;
+      let jump = false;
       const ease = {
         moving: false,
-        begin(now) { snap = now; ease.moving = false; },
+        begin(snap) { jump = snap; ease.moving = false; },
         to(value, goal, dt, near = 0.002) {
-          if (snap || Math.abs(goal - value) < near) return goal;
+          if (jump || Math.abs(goal - value) < near) return goal;
           ease.moving = true;
           return goal + (value - goal) * Math.exp(-rate * dt);
         },
