@@ -334,7 +334,7 @@ GEOSEARCH restaurants FROMLONLAT -122.4194 37.7749 BYRADIUS 5 mi
 
 The main limitation of geohash is that locations near each other in reality might not share similar prefixes if they happen to fall on different sides of a major grid division - like two restaurants on opposite sides of a street that marks a geohash boundary. But for most applications, this edge case isn't significant enough to matter.
 
-![A search on a cell border that reads only its own cell: places a few metres away in the next cell are missed.](../../../content/visuals/sandbox-geo-cells-database-indexing.svg)
+![A search on a cell border that reads only its own cell: places inside the radius, just across the border, are missed.](../../../content/visuals/sandbox-geo-cells-database-indexing.svg)
 
 This elegance - turning a complex 2D problem into simple string prefix matching that can leverage existing B-tree implementations - is why geohash is such a popular choice. It's easy to understand, implement, and use with existing database systems that already know how to handle strings efficiently.
 

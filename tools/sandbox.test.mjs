@@ -470,16 +470,23 @@ test('the shipped registry is valid and names its figures, in order', () => {
   assert.deepEqual(words['hnsw-vector-databases'], ['Search the layers yourself',
     'Change how widely the search looks, switch the upper layers off, add vectors, and see how many true neighbours each search finds.']);
   assert.deepEqual([...map.values()].filter(e => e.scene === 'hnsw').map(e => e.asset), ['LLD/SystemDesign/DeepDives/assets/JqaHLdNkHTqE.43lcocqfv44v7.svg']);
+  // A caption offers a switch the other way from where the entry's start state has it, never the
+  // way it already is.
+  const startOf = id => [...map.values()].find(e => e.id === id).preset;
   // Each page's geohash image shows how a geohash is built, so each gets a generated figure.
   for (const id of ['geo-cells-yelp', 'geo-cells-proximity-search', 'geo-cells-database-indexing']) {
-    assert.deepEqual(words[id], ['Search the cells yourself', 'Change the cell size and the radius, switch the neighbouring cells off, and move the search point.'], id);
+    const on = createTown(startOf(id)).neighbours;
+    assert.deepEqual(words[id], ['Search the cells yourself', `Change the cell size and the radius, switch the neighbouring cells ${on ? 'off' : 'on'}, and move the search point.`], id);
     assert.equal(map.get(`content/visuals/sandbox-${id}.svg`)?.id, id, `${id} is a generated figure`);
   }
+  assert.deepEqual(['geo-cells-yelp', 'geo-cells-proximity-search'].map(id => words[id][1].match(/cells (on|off),/)[1]), ['off', 'on']);
   // Data Indexing has no image of the tree's files, so it gets a generated figure; Database
   // Indexing's own LSM image shows a memtable flushed to SSTables, so it is swapped.
   for (const id of ['lsm-deep-notes', 'lsm-database-indexing']) {
-    assert.deepEqual(words[id], ['Fill the tree yourself', 'Write keys, read one back, change the memtable size and switch compaction off.'], id);
+    const on = createTree(startOf(id)).compaction;
+    assert.deepEqual(words[id], ['Fill the tree yourself', `Write keys, read one back, change the memtable size and switch compaction ${on ? 'off' : 'on'}.`], id);
   }
+  assert.deepEqual(['lsm-deep-notes', 'lsm-database-indexing'].map(id => words[id][1].match(/compaction (on|off)\./)[1]), ['off', 'on']);
   assert.deepEqual([...map.values()].filter(e => e.scene === 'lsm').map(e => e.asset),
     ['content/visuals/sandbox-lsm-deep-notes.svg', 'LLD/SystemDesign/CoreConcepts/assets/jrlp5dG9G_Yx.2y5dforf83vye.svg']);
 });
@@ -694,7 +701,8 @@ test('the dev harness takes its preset from a named entry, and says which id it 
 });
 
 import { posterFor, POSTERS } from './sandbox-posters.mjs';
-import { LIMITS as geoLimits } from './template/sandbox/scenes/geo-cells.model.js';
+import { LIMITS as geoLimits, create as createTown } from './template/sandbox/scenes/geo-cells.model.js';
+import { create as createTree } from './template/sandbox/scenes/lsm.model.js';
 
 const decode = text => text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
 const digits = text => (text.match(/\d+/g) ?? []).map(Number);

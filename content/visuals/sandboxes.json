@@ -132,7 +132,7 @@
     "scene": "geo-cells",
     "asset": "content/visuals/sandbox-geo-cells-proximity-search.svg",
     "title": "Search the cells yourself",
-    "description": "Change the cell size and the radius, switch the neighbouring cells off, and move the search point.",
+    "description": "Change the cell size and the radius, switch the neighbouring cells on, and move the search point.",
     "preset": { "neighbours": false, "spot": "border", "radius": 1, "seed": "seed-1" }
   },
   {
@@ -140,7 +140,7 @@
     "scene": "geo-cells",
     "asset": "content/visuals/sandbox-geo-cells-database-indexing.svg",
     "title": "Search the cells yourself",
-    "description": "Change the cell size and the radius, switch the neighbouring cells off, and move the search point.",
+    "description": "Change the cell size and the radius, switch the neighbouring cells on, and move the search point.",
     "preset": { "neighbours": false, "spot": "border", "radius": 1, "seed": "seed-1" }
   },
   {
@@ -156,7 +156,7 @@
     "scene": "lsm",
     "asset": "LLD/SystemDesign/CoreConcepts/assets/jrlp5dG9G_Yx.2y5dforf83vye.svg",
     "title": "Fill the tree yourself",
-    "description": "Write keys, read one back, change the memtable size and switch compaction off.",
+    "description": "Write keys, read one back, change the memtable size and switch compaction on.",
     "preset": { "compaction": false }
   }
 ]
