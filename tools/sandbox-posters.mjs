@@ -20,19 +20,29 @@ const text = (x, y, size, words, { weight = 400, anchor = 'start', fill = BLUEPR
   `<text x="${at(x)}" y="${at(y)}" font-size="${size}" font-weight="${weight}" text-anchor="${anchor}" fill="${fill}">${escape(words)}</text>`;
 const rect = (x, y, w, h, fill, extra = '') => `<rect x="${at(x)}" y="${at(y)}" width="${at(w)}" height="${at(h)}" fill="${fill}"${extra}/>`;
 
-// The model's start sentences, less the last, which asks the reader to use the controls:
-// whatever controls it names, it ends by asking them to watch something ("watch the stacks.").
-const withoutPrompt = rest => rest.replace(/ ?[^.]*\bwatch the \w+\.$/, '');
+// The model's start sentences, less exactly the model's own prompt, the closing sentence
+// that asks the reader to use the controls: a figure cannot be used.
+function unprompted(model, start) {
+  const { rest } = model.describe(start), ask = model.prompt(start);
+  if (!rest.endsWith(ask)) throw new Error(`the start sentences do not end with the prompt "${ask}"`);
+  return rest.slice(0, rest.length - ask.length).trimEnd();
+}
 
 // A sentence longer than a line, cut into pieces of at most `width` characters: after a
-// comma where one falls in the second half of the line, else at the last space that fits.
-function wrap(sentence, width) {
+// comma where one falls in the second half of the line, else at the last space that fits,
+// else, for a word longer than the line, at `width` itself.
+export function wrap(sentence, width) {
   const out = [];
   let rest = sentence;
   while (rest.length > width) {
     const comma = rest.lastIndexOf(', ', width - 1), cut = comma > width / 2 ? comma + 1 : rest.lastIndexOf(' ', width);
-    out.push(rest.slice(0, cut));
-    rest = rest.slice(cut + 1);
+    if (cut > 0) {
+      out.push(rest.slice(0, cut));
+      rest = rest.slice(cut + 1);
+    } else {
+      out.push(rest.slice(0, width));
+      rest = rest.slice(width);
+    }
   }
   return [...out, rest];
 }
@@ -53,10 +63,11 @@ function lines(sentences, width) {
 // 720 wide with large type, because a page column shows it at about 440 pixels.
 function shardLoadPoster(entry) {
   const s = shardLoad.create(entry.preset), said = shardLoad.describe(s), rows = shardLoad.tallyRows(s).map(row => row.text);
+  const still = unprompted(shardLoad, s);
   const { capital, plural } = shardLoad;
   const counts = s.counts(), hot = s.hotCounts(), most = Math.max(1, ...counts);
   const Items = capital(plural(s.item)), Unit = capital(s.unit), key = s.labels[s.strategy];
-  const summary = lines([said.strong, ...withoutPrompt(said.rest).split(/(?<=\.) /)], 66);
+  const summary = lines([said.strong, ...still.split(/(?<=\.) /)], 66);
   const W = 720, base = 372, tall = 200, left = 40, slot = (W - 2 * left) / s.shards, bar = Math.min(120, slot * 0.64);
   const H = 494 + 28 * (summary.length - 1) + 30;
   const id = `poster-${entry.id}`;
@@ -82,7 +93,7 @@ function shardLoadPoster(entry) {
     parts.push(`<rect x="${x}" y="428" width="20" height="20" rx="3" fill="${colour}"/>`, text(x + 30, 445, 18, words));
   });
   summary.forEach((line, i) => parts.push(text(36, 494 + 28 * i, 18, line)));
-  const desc = [...rows.map(row => `${row}.`), withoutPrompt(said.rest),
+  const desc = [...rows.map(row => `${row}.`), still,
     s.hotShare ? `The yellow part of each bar is the ${plural(s.item)} for the one hot key.` : ''].filter(Boolean).join(' ');
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-labelledby="${id}-title ${id}-desc">`
     + `<title id="${id}-title">${escape(`${Items} per ${s.unit} with ${key}`)}</title><desc id="${id}-desc">${escape(desc)}</desc>`
@@ -97,7 +108,7 @@ function countMinPoster(entry) {
   const cells = s.cells(), probed = s.cellsOf(s.probed), estimate = s.estimate(s.probed);
   const low = probed.findIndex((c, r) => cells[r][c] === estimate);
   const name = s.top().find(t => t.id === s.probed).name, Name = name[0].toUpperCase() + name.slice(1);
-  const summary = lines(withoutPrompt(said.rest).split(/(?<=\.) /), 66);
+  const still = unprompted(countMin, s), summary = lines(still.split(/(?<=\.) /), 66);
   const W = 720, left = 104, pitch = (W - 36 - left) / s.width, top = 140, step = 68, cell = 42;
   const gridEnd = top + step * (s.depth - 1) + cell;
   const legend = gridEnd + 42, heading = legend + 54, tally = heading + 34, after = tally + 28 * rows.length + 18;
@@ -126,7 +137,7 @@ function countMinPoster(entry) {
     text(36, heading, 22, `The true top ${countMin.LIMITS.top}`, { weight: 600 }));
   rows.forEach((row, i) => parts.push(text(36, tally + 28 * i, 17, row)));
   summary.forEach((line, i) => parts.push(text(36, after + 28 * i, 18, line)));
-  const desc = `${rows.join('. ')}. ${withoutPrompt(said.rest)} The yellow cells are ${name}'s counters, one in each row, and its estimate is the lowest of them.`;
+  const desc = `${rows.join('. ')}. ${still} The yellow cells are ${name}'s counters, one in each row, and its estimate is the lowest of them.`;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-labelledby="${id}-title ${id}-desc">`
     + `<title id="${id}-title">${escape(`A count-min sketch after ${s.events} events, ${s.depth} rows of ${s.width} counters`)}</title><desc id="${id}-desc">${escape(desc)}</desc>`
     + `<g font-family="${FONT}">${parts.join('')}</g></svg>\n`;

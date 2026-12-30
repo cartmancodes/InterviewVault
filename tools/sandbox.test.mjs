@@ -486,9 +486,9 @@ test('the export list holds no three.js name the sandbox does not use', () => {
   assert.deepEqual(exported.filter(name => !used.has(name)), []);
 });
 
-test('kit, stylesheet and seeded stay within budget', () => {
+test('kit, stylesheet, seeded and model stay within budget', () => {
   const shared = sandboxFiles().filter(f => path.dirname(f) === SANDBOX_SOURCE && path.basename(f) !== 'loader.js');
-  assert.deepEqual(shared.map(f => path.basename(f)).sort(), ['kit.js', 'sandbox.css', 'seeded.js']);
+  assert.deepEqual(shared.map(f => path.basename(f)).sort(), ['kit.js', 'model.js', 'sandbox.css', 'seeded.js']);
   const total = shared.reduce((sum, f) => sum + gz(f), 0);
   assert.ok(total <= 10240, `${total} bytes gzip`);
 });
@@ -784,15 +784,99 @@ test('every generated figure matches its model', async () => {
   }
   assert.equal(posterFor({ ...generated[0], asset: 'LLD/SystemDesign/CoreConcepts/assets/yGa07BWkF-vk.1vvt68f120_0m.svg' }), null);
   assert.deepEqual(Object.keys(POSTERS), ['shard-load', 'count-min']);
-  // A figure cannot be used, so it never carries the prompt that asks the reader to use the
-  // controls, whatever that prompt says for the entry's preset (swapped entries included).
-  for (const e of entries.filter(x => POSTERS[x.scene])) {
-    const svg = POSTERS[e.scene](e), model = await import(`./template/sandbox/scenes/${e.scene}.model.js`);
-    const prompt = model.describe(model.create(e.preset)).rest.split(/(?<=\.) /).at(-1);
-    assert.match(prompt, /watch the/, `${e.id}: the start state ends with no prompt`);
-    assert.ok(!decode(svg).includes(prompt) && !/watch the/.test(svg), `${e.id}: the figure keeps the prompt "${prompt}"`);
-  }
   assert.throws(() => posterFor({ id: 'x', scene: 'no-such-scene', asset: 'content/visuals/sandbox-x.svg', preset: {} }), /no-such-scene/);
+});
+
+// A figure cannot be used, so it never carries the prompt that asks the reader to use the
+// controls, whatever that prompt says for the entry's preset (swapped entries included), and
+// it keeps every other start sentence.
+test('a generated figure drops exactly its model\'s prompt', async () => {
+  const entries = JSON.parse(fs.readFileSync(new URL('../content/visuals/sandboxes.json', import.meta.url), 'utf8'));
+  for (const e of entries.filter(x => POSTERS[x.scene])) {
+    const model = await import(`./template/sandbox/scenes/${e.scene}.model.js`);
+    const start = model.create(e.preset), { rest } = model.describe(start), ask = model.prompt(start);
+    assert.ok(ask, `${e.id}: the start state has no prompt`);
+    assert.ok(rest.endsWith(ask), `${e.id}: the start sentences do not end with "${ask}"`);
+    const svg = decode(POSTERS[e.scene](e)), desc = svg.match(/<desc\b[^>]*>([^<]*)<\/desc>/)[1];
+    assert.ok(!desc.includes(ask) && !svg.includes(ask), `${e.id}: the figure keeps the prompt "${ask}"`);
+    assert.ok(desc.includes(rest.slice(0, -ask.length).trimEnd()), `${e.id}: the description lacks the start sentences before the prompt`);
+  }
+});
+
+// The prompt closes the start sentences and only those: once the reader has changed
+// something, the status no longer asks them to.
+test('every contract model\'s prompt closes its start sentences, and only those', async () => {
+  const act = { 'shard-load': s => s.send(), 'count-min': s => s.count(), hnsw: s => s.nextQuery() };
+  for (const [scene, change] of Object.entries(act)) {
+    const model = await import(`./template/sandbox/scenes/${scene}.model.js`);
+    const s = model.create();
+    assert.ok(model.prompt(s), `${scene}: no prompt at the start`);
+    assert.ok(model.describe(s).rest.endsWith(` ${model.prompt(s)}`), `${scene}: the start sentences do not end with the prompt`);
+    change(s);
+    assert.equal(model.prompt(s), '', `${scene}: a prompt after a change`);
+    s.reset();
+    assert.ok(model.describe(s).rest.endsWith(` ${model.prompt(s)}`) && model.prompt(s), `${scene}: no prompt after reset`);
+  }
+});
+
+test('wrap ends on a word longer than the line', async () => {
+  const { wrap } = await import('./sandbox-posters.mjs');
+  const sentence = `a ${'x'.repeat(50)}`, pieces = wrap(sentence, 20);
+  assert.ok(pieces.every(piece => piece.length <= 20), JSON.stringify(pieces));
+  assert.equal(pieces.join('').replace(/ /g, ''), sentence.replace(/ /g, ''));
+  // A sentence with room to break still breaks at a space.
+  assert.deepEqual(wrap('one two three four', 9), ['one two', 'three', 'four']);
+});
+
+test('model helpers: counted, capital, within and checkPreset', async () => {
+  const { counted, capital, within, checkPreset } = await import('./template/sandbox/model.js');
+  assert.equal(counted(1, 'file'), '1 file');
+  assert.equal(counted(3, 'file'), '3 files');
+  assert.equal(counted(0, 'file'), '0 files');
+  assert.equal(capital('shard'), 'Shard');
+  within([1, 2, 4], 2, 'width');
+  assert.throws(() => within([1, 2, 4], 3, 'width'), { name: 'RangeError', message: 'width must be one of 1, 2, 4' });
+  checkPreset('lsm', {}, ['a']);
+  checkPreset('lsm', { a: 1, b: 2 }, ['a', 'b']);
+  checkPreset('lsm', Object.create(null), ['a']);
+  for (const bad of [null, [], 'a', 3, new Date(0)]) {
+    assert.throws(() => checkPreset('lsm', bad, ['a']), { name: 'RangeError', message: 'lsm preset must be a plain object' }, String(bad));
+  }
+  assert.throws(() => checkPreset('lsm', { a: 1, c: 2, d: 3 }, ['a', 'b']), { name: 'RangeError', message: 'unknown lsm preset field: c, d' });
+});
+
+test('every contract model takes its helpers from model.js', async () => {
+  for (const scene of ['shard-load', 'count-min', 'hnsw']) {
+    const source = fs.readFileSync(path.join(SCENES, `${scene}.model.js`), 'utf8');
+    for (const copy of ['const counted', 'const capital', 'const within', 'const plain']) {
+      assert.ok(!source.includes(copy), `${scene}.model.js keeps its own ${copy.slice(6)}`);
+    }
+    assert.match(source, /from '\.\.\/model\.js'/, `${scene}.model.js does not import model.js`);
+  }
+  // The ring still exports counted, and it is the shared one.
+  const shared = await import('./template/sandbox/model.js');
+  assert.equal((await import('./template/sandbox/scenes/hash-ring.model.js')).counted, shared.counted);
+});
+
+test('no scene keeps its own dispose list, easing or pixel scale', () => {
+  for (const scene of sceneNames()) {
+    const source = fs.readFileSync(path.join(SCENES, `${scene}.js`), 'utf8');
+    for (const copy of ['const made', '(value - goal) * Math.exp(', 'clientWidth /']) {
+      assert.ok(!source.includes(copy), `${scene}.js keeps "${copy}"`);
+    }
+  }
+});
+
+test('calibration is measured once per scene and preset', async () => {
+  const sandbox = await import('./calibrate-sandbox.mjs');
+  const first = await sandbox.calibrate('count-min', {}), again = await sandbox.calibrate('count-min', {});
+  // The same result, handed out as a copy (see "calibrate measures a scene and preset once").
+  assert.deepEqual(again, first);
+  assert.equal(sandbox.quantile([1, 2, 3, 4], 0.5), 2.5);
+  assert.equal(sandbox.quantile([1, 2, 3, 4], 0.25), 1.75);
+  const ring = fs.readFileSync(new URL('./calibrate-hash-ring.mjs', import.meta.url), 'utf8');
+  assert.ok(!/function quantile/.test(ring), 'the ring calibration keeps its own quantile');
+  assert.match(ring, /import \{[^}]*\bquantile\b[^}]*\} from '\.\/calibrate-sandbox\.mjs'/);
 });
 
 import './sandbox-shard-load.test.mjs';

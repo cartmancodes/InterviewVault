@@ -12,7 +12,8 @@ export const POOL = 1000;
 export const seedName = i => `seed-${i}`;
 const SCENES = fileURLToPath(new URL('./template/sandbox/scenes/', import.meta.url));
 
-function quantile(sorted, q) {
+// The value a share q of the way through a sorted list, read between neighbours.
+export function quantile(sorted, q) {
   const at = (sorted.length - 1) * q, low = Math.floor(at);
   return sorted[low] + (sorted[Math.min(low + 1, sorted.length - 1)] - sorted[low]) * (at - low);
 }

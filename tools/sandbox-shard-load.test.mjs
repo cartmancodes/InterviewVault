@@ -7,6 +7,7 @@ import { create, describe, tallyRows, note, headline, LIMITS, STRATEGIES, CATEGO
 import { hash32, stream, pick } from './template/sandbox/seeded.js';
 import { COLORS, ACCENT } from './template/sandbox/kit.js';
 import { chooseSeed, calibrate } from './calibrate-sandbox.mjs';
+import { entriesAreTypical } from './sandbox-typical.mjs';
 
 const make = (preset = {}) => create({ strategies: STRATEGIES, ...preset });
 const sum = list => list.reduce((a, b) => a + b, 0);
@@ -447,22 +448,7 @@ test('a hashed key with no hot key fills the shards about evenly, and more reque
   assert.ok(ids.every(n => Math.abs(n / LIMITS.keys - 0.25) < 0.01), ids.join(', '));
 });
 
-test('each shard-load entry\'s start state is typical', async () => {
-  const entries = JSON.parse(fs.readFileSync(new URL('../content/visuals/sandboxes.json', import.meta.url), 'utf8')).filter(e => e.scene === 'shard-load');
-  assert.ok(entries.length > 0);
-  for (const { id, preset } of entries) {
-    const { seed, ...rest } = preset;
-    const { low, high } = await calibrate('shard-load', rest);
-    const value = headline(seed ?? SEED, rest);
-    assert.ok(value >= low && value <= high, `${id}: ${value} is outside [${low}, ${high}]`);
-    // an entry carries its own seed only where the scene's is not typical, and then the one the rule picks
-    if (seed !== undefined) {
-      const shared = headline(SEED, rest);
-      assert.ok(shared < low || shared > high, `${id} carries a seed it does not need`);
-      assert.equal(seed, await chooseSeed('shard-load', rest), id);
-    }
-  }
-});
+test('each shard-load entry\'s start state is typical', () => entriesAreTypical('shard-load', { headline, SEED }));
 
 test('calibrate names the middle half and the seed it picked, and refuses an unknown scene', async () => {
   const result = await calibrate('shard-load');

@@ -3,6 +3,7 @@
 // of the long run, not a lucky one. Run: node tools/calibrate-hash-ring.mjs
 import { pathToFileURL } from 'node:url';
 import { createRing, KEY_SEED } from './template/sandbox/scenes/hash-ring.model.js';
+import { quantile } from './calibrate-sandbox.mjs';
 
 export const SEEDS = Array.from({ length: 1000 }, (_, i) => `key-${i}-`);
 
@@ -18,11 +19,6 @@ export function removalCounts(keySeed, presets = SHIPPED) {
     const first = createRing({ servers, virtualNodes, noun, keySeed });
     return first.servers.map(({ id }) => createRing({ servers, virtualNodes, noun, keySeed }).removeServer(id).moved);
   });
-}
-
-function quantile(sorted, q) {
-  const at = (sorted.length - 1) * q, low = Math.floor(at);
-  return sorted[low] + (sorted[Math.min(low + 1, sorted.length - 1)] - sorted[low]) * (at - low);
 }
 
 export function calibrate(presets = SHIPPED) {

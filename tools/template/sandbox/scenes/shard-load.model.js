@@ -3,6 +3,9 @@
 // and the calibration script import it directly.
 import { COLORS, ACCENT } from '../kit.js';
 import { hash32, stream, pick } from '../seeded.js';
+import { counted, capital, within } from '../model.js';
+
+export { counted, capital };
 
 // `keys` is the id pool: large enough that hashing it puts about a quarter of the ids
 // on each of four shards, so what is left uneven is the sample, as at real scale.
@@ -22,10 +25,6 @@ export const SEED = 'seed-1';
 
 const LABELS = { hash: 'Hashed id', time: 'Time-ordered key', category: 'Category', none: 'No key' };
 const PRESET_FIELDS = ['strategy', 'strategies', 'shards', 'hotShare', 'split', 'unit', 'item', 'labels', 'seed'];
-
-const within = (stops, value, name) => {
-  if (!stops.includes(value)) throw new RangeError(`${name} must be one of ${stops.join(', ')}`);
-};
 
 // The request list for a seed, generated once: a key, a category and a roll for
 // each of the longest run's requests, after the one hot category. Changing a
@@ -113,7 +112,7 @@ class Load {
   }
 
   setStrategy(strategy) {
-    if (!this.strategies.includes(strategy)) throw new RangeError(`strategy must be one of ${this.strategies.join(', ')}`);
+    within(this.strategies, strategy, 'strategy');
     this.strategy = strategy;
     return this.changed({ kind: 'strategy' });
   }
@@ -173,9 +172,7 @@ export const headline = (seed, preset = {}) => create({ ...preset, seed }).busie
 
 // ---- reader-facing sentences -------------------------------------------------
 
-export const counted = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 export const plural = word => `${word}s`;
-export const capital = word => word[0].toUpperCase() + word.slice(1);
 const name = (s, i) => `${capital(s.unit)} ${i + 1}`;
 // A shard's share as the tally and every sentence show it: its own count as a whole percent of
 // the total, so equal counts read the same. A shard that holds anything never reads 0%.
@@ -272,11 +269,13 @@ export function describe(s) {
 
 // What to try first, naming only controls the figure has: the key choice when it offers
 // more than one key, otherwise the hot key's share, and the split when it can be used.
-const prompt = s => {
+// Asked only of the start state, so '' once the reader has changed something.
+export function prompt(s) {
+  if ((s.last?.kind ?? 'reset') !== 'reset') return '';
   if (s.strategies.length > 1) return 'Change the key and watch the stacks.';
   if (!s.hotShare) return 'Make one key hot and watch the stacks.';
   return s.strategy === 'hash' ? 'Change the hot key\'s share, or split it, and watch the stacks.' : 'Change the hot key\'s share and watch the stacks.';
-};
+}
 
 // The note under the controls. A figure shows the split only when it offers the hashed key,
 // and then says when splitting applies: only to a hot key, and only under that key.

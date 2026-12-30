@@ -3,6 +3,7 @@
 // this state and draws it, and the tests and the calibration script import it directly.
 import { COLORS, ACCENT } from '../kit.js';
 import { hash32, stream, pick } from '../seeded.js';
+import { counted, capital, within } from '../model.js';
 
 export const LIMITS = { widthStops: [4, 8, 16, 32, 64], depthStops: [1, 2, 3, 4, 5], batch: 200, maxEvents: 2000, items: 100, top: 5 };
 // Chosen to be typical, not flattering: `node tools/calibrate-sandbox.mjs count-min`
@@ -23,10 +24,6 @@ export const SCALE_STEPS = [50, 100, 200, 400, 800, 1600, 3200];
 const PRESET_FIELDS = ['width', 'depth', 'events', 'noun', 'seed'];
 // Item i turns up in proportion to 1 / (i + 1): a few items are common, most are rare.
 const WEIGHTS = Array.from({ length: LIMITS.items }, (_, i) => 1 / (i + 1));
-
-const within = (stops, value, name) => {
-  if (!stops.includes(value)) throw new RangeError(`${name} must be one of ${stops.join(', ')}`);
-};
 
 // The events for a seed, generated once: one weighted draw each, for the longest run.
 // Counting more events reveals later ones; changing the grid re-reads the same events.
@@ -181,8 +178,6 @@ export const headline = (seed, preset = {}) => create({ ...preset, seed }).top()
 
 // ---- reader-facing sentences -------------------------------------------------
 
-const counted = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-const capital = word => word[0].toUpperCase() + word.slice(1);
 const name = (s, id) => `${capital(s.noun)} ${id + 1}`;
 const howWrong = over => over === 0 ? 'exactly right' : `${over} too many`;
 
@@ -213,8 +208,11 @@ export function describe(s) {
     return sentence(s.depth === 1 ? `1 row: the estimate is that row's counter.` : `${s.depth} rows: the estimate is the lowest of ${s.depth} counters.`, ...facts(s));
   }
   if (kind === 'probe') return sentence(`Estimating ${name(s, s.probed)}.`, ...facts(s));
-  return sentence(`${counted(s.events, 'event')} counted.`, ...facts(s), 'Change the width or depth and watch the estimate.');
+  return sentence(`${counted(s.events, 'event')} counted.`, ...facts(s), prompt(s));
 }
+
+// The closing sentence that asks the reader to use the controls: only the start state has it.
+export const prompt = s => (s.last?.kind ?? 'reset') === 'reset' ? 'Change the width or depth and watch the estimate.' : '';
 
 // One row per truly frequent item. Every bar is its estimate over the largest estimate
 // of the five, and the item being estimated says so in words as well as in the accent.

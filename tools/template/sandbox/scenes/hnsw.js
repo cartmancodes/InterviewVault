@@ -4,10 +4,11 @@
 // hop and drop to the nearest vector it found on layer 0. Controls change only the model. The
 // picture is rebuilt from the model when it changes, and a new path then draws itself once.
 import { BLUEPRINT, ACCENT } from '../kit.js';
+import { counted } from '../model.js';
 import { create, describe, tallyRows, LIMITS } from './hnsw.model.js';
 
 const HOME = { yaw: -0.22, pitch: 0.33 };   // low and nearly square on, so the planes stand apart
-const RADIUS = 2, ACROSS = RADIUS * 8 / 3;   // the stage frames this radius, so a 4:3 view is this many units across
+const RADIUS = 2;           // the stage frames this radius
 const SIDE = 2.2;           // a plane's side: the unit square the vectors live in
 const RISE = 0.87;          // height from one plane to the next, just enough that no plane covers another at home
 const TOP = LIMITS.topLayer + 1, MAX = LIMITS.maxVectors, K = LIMITS.nearest;
@@ -21,22 +22,19 @@ const DRAW = 0.8;           // seconds a new path takes to draw itself
 // Marker sizes: [CSS pixels, world units], whichever is larger, so a phone still shows them.
 const DOT = [2, 0.016], FOUND = [4.5, 0.04], ROD = [1.6, 0.009], RING = [7.5, 0.06], PIN = [11, 0.08];
 
-const counted = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const named = s => `${counted(s.points().length, 'vector')} on ${counted(s.layerSizes().length, 'layer')}, one flat plane per layer with layer 0 at the bottom. The search path runs from the entry point to the nearest vector it found. The controls and totals below describe it.`;
 
 export function mount(host, { kit, THREE, preset }) {
   const load = create(preset);
   const stage = kit.stage(host, { label: named(load), radius: RADIUS, floor: 'grid', home: HOME, center: CENTER });
-  const made = [];
-  const own = resource => (made.push(resource), resource);
+  const own = kit.own, perUnit = stage.perUnit;
   const m = new THREE.Matrix4(), v = new THREE.Vector3(), w = new THREE.Vector3(), d = new THREE.Vector3();
   const side = new THREE.Vector3(), ahead = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0), X = new THREE.Vector3(1, 0, 0);
   const eye = new THREE.Vector3(0, 1, 0), right = new THREE.Vector3(), up = new THREE.Vector3(), middle = new THREE.Vector3(...CENTER);
   const back = new THREE.Color(BLUEPRINT.stage);
   const tone = (hex, share) => new THREE.Color(hex).lerp(back, 1 - share);
   const ink = [tone(BLUEPRINT.line, 1), tone(BLUEPRINT.line, DIM)], gold = [tone(ACCENT, 1), tone(ACCENT, DIM)];
-  const perUnit = () => stage.el.clientWidth / ACROSS;   // pixels per world unit
-  const toward = () => { right.set(eye.z, 0, -eye.x).normalize(); up.crossVectors(eye, right); };
+  const facing = () => { right.set(eye.z, 0, -eye.x).normalize(); up.crossVectors(eye, right); };
   const size = ([pixels, units]) => Math.max(pixels / px, units);
 
   // ---- planes: a pale square with an outline, and that layer's links as one set of lines ----
@@ -80,7 +78,7 @@ export function mount(host, { kit, THREE, preset }) {
   // Both tags sit just above their marks: under, where above would leave the stage. Where they
   // would cover each other, the query's goes to the other side of its pin.
   function placeTags() {
-    toward();
+    facing();
     const a = entryTag.el, b = queryTag.el, gap = el => el.offsetHeight / 2 + 3;
     const over = (at, el, high) => {
       const lift = (gap(el) + high) / px;
@@ -95,11 +93,11 @@ export function mount(host, { kit, THREE, preset }) {
     }
     return entryAt;
   }
-  const entryTag = stage.label('entry', 'hnsw-tag', placeTags);
-  const queryTag = stage.label('query', 'hnsw-tag', () => queryAt);
+  const entryTag = stage.label('entry', 'sandbox-plate hnsw-tag', placeTags);
+  const queryTag = stage.label('query', 'sandbox-plate hnsw-tag', () => queryAt);
   // A plane's name sits level with its middle, clear of its left side as the reader sees it.
   const nameAt = layer => () => {
-    toward();
+    facing();
     return v.set(0, layer.y, 0).addScaledVector(right, -(SIDE / 2 * (Math.abs(right.x) + Math.abs(right.z)) + (layer.label.el.offsetWidth / 2 + 8) / perUnit()));
   };
 
@@ -127,7 +125,7 @@ export function mount(host, { kit, THREE, preset }) {
       pairs.forEach((pair, i) => pair.forEach((id, j) => { spot(layer.l, pts[id]); ends.setXYZ(2 * i + j, v.x, v.y + 0.002, v.z); }));
       ends.needsUpdate = true;
       layer.links.geometry.setDrawRange(0, 2 * pairs.length);
-      if (on && !layer.label) layer.label = stage.label(`Layer ${layer.l}`, 'hnsw-layer', nameAt(layer));
+      if (on && !layer.label) layer.label = stage.label(`Layer ${layer.l}`, 'sandbox-plate hnsw-layer', nameAt(layer));
       else if (!on && layer.label) { layer.label.remove(); layer.label = null; }
     }
     slots = [];
@@ -192,9 +190,7 @@ export function mount(host, { kit, THREE, preset }) {
     act();
     tally.set(tallyRows(load));
     status.set(describe(load));
-    const full = load.points().length >= LIMITS.maxVectors;
-    if (full && document.activeElement === add) reset.focus();   // the pressed button goes dead, so keep the keyboard nearby
-    add.disabled = full;
+    controls.limit(add, load.points().length >= LIMITS.maxVectors, reset);
     stage.el.setAttribute('aria-label', named(load));
     stage.invalidate();
   }
@@ -209,9 +205,6 @@ export function mount(host, { kit, THREE, preset }) {
   change(() => {});
 
   return {
-    dispose() {
-      for (const resource of made) resource.dispose();
-      stage.dispose();
-    },
+    dispose() { stage.dispose(); },
   };
 }

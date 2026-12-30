@@ -30,7 +30,7 @@ function h(tag, className, text) {
 
 export function createKit(THREE) {
   const stages = new Set();   // live stages, so kit.dispose() can reach a stage a failed scene never returned
-  const owned = new Set();    // geometries and materials made by kit.solid and kit.outline
+  const owned = new Set();    // geometries, materials and meshes made by the kit or handed to kit.own
   const own = resource => (owned.add(resource), resource);
   const release = resource => { if (owned.delete(resource)) resource.dispose(); };
 
@@ -199,6 +199,38 @@ export function createKit(THREE) {
       event.preventDefault();
     });
 
+    // A pad is a unit square on the floor, a pale fill with an outline, that the scene scales
+    // and places. Every pad on the stage shares one shape and one fill per opacity.
+    let padShape = null, padEdges = null, padLine = null;
+    const padFills = new Map();
+    function pad({ opacity }) {
+      if (!padShape) {
+        padShape = own(new THREE.BoxGeometry(1, 0.02, 1));
+        padEdges = own(new THREE.EdgesGeometry(padShape));
+        padLine = own(new THREE.LineBasicMaterial({ color: BLUEPRINT.line }));
+      }
+      if (!padFills.has(opacity)) padFills.set(opacity, own(new THREE.MeshBasicMaterial({ color: '#FFFFFF', transparent: true, opacity, depthWrite: false })));
+      const fill = new THREE.Mesh(padShape, padFills.get(opacity)), edge = new THREE.LineSegments(padEdges, padLine);
+      scene.add(fill, edge);
+      return { fill, edge };
+    }
+
+    // Eases values toward their goals at `rate` per second. Call begin() at the top of a frame:
+    // it clears `moving`, which to() sets while any value is still on its way.
+    function easing(rate) {
+      let snap = false;
+      const ease = {
+        moving: false,
+        begin(now) { snap = now; ease.moving = false; },
+        to(value, goal, dt, near = 0.002) {
+          if (snap || Math.abs(goal - value) < near) return goal;
+          ease.moving = true;
+          return goal + (value - goal) * Math.exp(-rate * dt);
+        },
+      };
+      return ease;
+    }
+
     placeCamera();
     // Compile shaders once the scene has added its objects, before the stage is shown.
     let warm = requestAnimationFrame(() => { warm = 0; renderer.compile(scene, camera); });
@@ -206,6 +238,10 @@ export function createKit(THREE) {
       el,
       scene,
       get reducedMotion() { return motion.matches; },
+      // CSS pixels per world unit: the stage frames `radius`, so a 4:3 view is radius * 8 / 3 across.
+      perUnit: () => el.clientWidth / (radius * 8 / 3),
+      easing,
+      pad,
       label(text, className, getPosition) {
         const node = h('span', className ? `sandbox-label ${className}` : 'sandbox-label', text);
         node.style.visibility = 'hidden';
@@ -249,7 +285,7 @@ export function createKit(THREE) {
   const solid = color => own(new THREE.MeshLambertMaterial({ color }));
   const outline = geometry => new THREE.LineSegments(own(new THREE.EdgesGeometry(geometry)), own(new THREE.LineBasicMaterial({ color: BLUEPRINT.line })));
 
-  // Dispose every live stage, then anything made by solid() or outline() that no stage held.
+  // Dispose every live stage, then anything made by the kit or given to own() that no stage held.
   function dispose() {
     for (const live of [...stages]) live.dispose();
     for (const resource of [...owned]) release(resource);
@@ -386,8 +422,13 @@ export function createKit(THREE) {
       note(text) {
         return add(h('p', 'sandbox-note', text));
       },
+      // A button at its limit goes dead. If it had the keyboard, the keyboard moves to fallback first.
+      limit(button, full, fallback) {
+        if (full && document.activeElement === button) fallback.focus();
+        button.disabled = full;
+      },
     };
   }
 
-  return { stage, solid, outline, controls, dispose };
+  return { stage, solid, outline, own, controls, dispose };
 }
