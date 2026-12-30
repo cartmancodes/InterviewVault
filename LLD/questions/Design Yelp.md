@@ -274,6 +274,8 @@ graph LR
     style RES fill:#DDF3EC
 ```
 
+![A town cut into geohash-style cells: the search reads its own cell and the eight around it, then drops the candidates outside the radius.](../../content/visuals/sandbox-geo-cells-yelp.svg)
+
 1. **Coarse filter via geohash cells.** Encode each business's lat/lng as a base-32 geohash string where a shared prefix implies spatial proximity. The geohash is indexed as a string column. To search within radius, compute the geohash cell of the center point at the appropriate precision, then query that cell plus the 8 neighboring cells. This is an O(1) indexed key lookup per cell — 9 total — and eliminates the full-scan portion of the query.
 
 2. **Exact filter via Haversine distance.** The candidate set from step 1 over-fetches: geohash cells are rectangular, and cell edges extend beyond the circular radius. Apply Haversine (or PostGIS `ST_DWithin` with `geography` type) on the candidate set to eliminate false positives. This is cheap because the candidate set is already small.

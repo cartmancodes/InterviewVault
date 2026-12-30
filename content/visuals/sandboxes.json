@@ -118,5 +118,29 @@
     "title": "Search the layers yourself",
     "description": "Change how widely the search looks, switch the upper layers off, add vectors, and see how many true neighbours each search finds.",
     "preset": {}
+  },
+  {
+    "id": "geo-cells-yelp",
+    "scene": "geo-cells",
+    "asset": "content/visuals/sandbox-geo-cells-yelp.svg",
+    "title": "Search the cells yourself",
+    "description": "Change the cell size and the radius, switch the neighbouring cells off, and move the search point.",
+    "preset": {}
+  },
+  {
+    "id": "geo-cells-proximity-search",
+    "scene": "geo-cells",
+    "asset": "content/visuals/sandbox-geo-cells-proximity-search.svg",
+    "title": "Search the cells yourself",
+    "description": "Change the cell size and the radius, switch the neighbouring cells off, and move the search point.",
+    "preset": { "neighbours": false, "spot": "border", "radius": 1, "seed": "seed-1" }
+  },
+  {
+    "id": "geo-cells-database-indexing",
+    "scene": "geo-cells",
+    "asset": "content/visuals/sandbox-geo-cells-database-indexing.svg",
+    "title": "Search the cells yourself",
+    "description": "Change the cell size and the radius, switch the neighbouring cells off, and move the search point.",
+    "preset": { "neighbours": false, "spot": "border", "radius": 1, "seed": "seed-1" }
   }
 ]

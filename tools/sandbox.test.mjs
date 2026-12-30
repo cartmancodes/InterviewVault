@@ -413,6 +413,9 @@ import { loadSandboxes } from './sandbox-registry.mjs';
 
 const VIDEOS = { width: 16, depth: 4, events: 400, noun: 'video' };
 const CORE_SHARDS = { labels: { hash: 'Hash of user_id', time: 'Range on created_at', category: 'Country' } };
+// At 1 km the border spot misses about half the places inside the radius; the scene's seed is
+// not typical there, so the entries carry the one the rule picks.
+const BORDER = { neighbours: false, spot: 'border', radius: 1, seed: 'seed-1' };
 
 test('the shipped registry is valid and names its figures, in order', () => {
   const map = loadSandboxes(fileURLToPath(new URL('..', import.meta.url)));
@@ -434,6 +437,9 @@ test('the shipped registry is valid and names its figures, in order', () => {
     ['count-min-top-k-answer', 'count-min', VIDEOS],
     ['count-min-top-k-breakdown', 'count-min', VIDEOS],
     ['hnsw-vector-databases', 'hnsw', {}],
+    ['geo-cells-yelp', 'geo-cells', {}],
+    ['geo-cells-proximity-search', 'geo-cells', BORDER],
+    ['geo-cells-database-indexing', 'geo-cells', BORDER],
   ]);
   const words = Object.fromEntries([...map.values()].map(e => [e.id, [e.title, e.description]]));
   // That figure has one key, so it offers no choice of key.
@@ -462,6 +468,11 @@ test('the shipped registry is valid and names its figures, in order', () => {
   assert.deepEqual(words['hnsw-vector-databases'], ['Search the layers yourself',
     'Change how widely the search looks, switch the upper layers off, add vectors, and see how many true neighbours each search finds.']);
   assert.deepEqual([...map.values()].filter(e => e.scene === 'hnsw').map(e => e.asset), ['LLD/SystemDesign/DeepDives/assets/JqaHLdNkHTqE.43lcocqfv44v7.svg']);
+  // Each page's geohash image shows how a geohash is built, so each gets a generated figure.
+  for (const id of ['geo-cells-yelp', 'geo-cells-proximity-search', 'geo-cells-database-indexing']) {
+    assert.deepEqual(words[id], ['Search the cells yourself', 'Change the cell size and the radius, switch the neighbouring cells off, and move the search point.'], id);
+    assert.equal(map.get(`content/visuals/sandbox-${id}.svg`)?.id, id, `${id} is a generated figure`);
+  }
 });
 
 import { version as esbuildVersion } from 'esbuild';
@@ -674,6 +685,7 @@ test('the dev harness takes its preset from a named entry, and says which id it 
 });
 
 import { posterFor, POSTERS } from './sandbox-posters.mjs';
+import { LIMITS as geoLimits } from './template/sandbox/scenes/geo-cells.model.js';
 
 const decode = text => text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
 const digits = text => (text.match(/\d+/g) ?? []).map(Number);
@@ -748,6 +760,39 @@ const FIGURE_CHECKS = {
     assert.deepEqual(top.map(t => t.words), rows, `${e.id}: the top five`);
     return [...values, ...labels, ...names, ...top];
   },
+  'geo-cells'(e, svg, start) {
+    const n = start.perSide(), counts = start.counts(), most = Math.max(...counts), p = start.point();
+    // The map: one square per cell, row by row from the corner, each shaded by its count.
+    const squares = rectsOf(svg).filter(r => r.fill === BLUEPRINT.line && /fill-opacity/.test(r.extra));
+    assert.equal(squares.length, n * n, `${e.id}: one square per cell`);
+    const [left, top] = [squares[0].x, squares[0].y], side = squares[0].w, k = side * n / geoLimits.side;   // pixels per km
+    squares.forEach((r, i) => {
+      assert.deepEqual([r.x, r.y, r.w, r.h].map(v => Math.round(v)), [left + (i % n) * side, top + Math.floor(i / n) * side, side, side].map(v => Math.round(v)), `${e.id}: cell ${i} out of place`);
+      const shade = Number(r.extra.match(/fill-opacity="([\d.]+)"/)[1]);
+      assert.ok(Math.abs(shade - 0.2 * counts[i] / most) < 0.001, `${e.id}: cell ${i} is shaded ${shade} for ${counts[i]} places`);
+    });
+    // Each cell's count, inside its own square.
+    const values = textsAt(svg, 17);
+    assert.equal(values.length, n * n, `${e.id}: one number per cell`);
+    values.forEach((t, i) => {
+      const col = Math.floor((t.x - left) / side), row = Math.floor((t.y - top) / side);
+      assert.equal(row * n + col, i, `${e.id}: "${t.words}" sits in the wrong cell`);
+      assert.equal(Number(t.words), counts[i], `${e.id}: cell ${i}'s count`);
+    });
+    // The cells the search reads, and only they, are outlined in the accent (not only tinted).
+    const outlined = rectsOf(svg).filter(r => /stroke="#FFD808"/.test(r.extra) && r.x >= left && r.y >= top && r.x < left + side * n && r.y < top + side * n);
+    assert.deepEqual(outlined.map(r => Math.floor((r.y - top) / side) * n + Math.floor((r.x - left) / side)), start.read(), `${e.id}: the cells read`);
+    assert.ok(outlined.every(r => r.fill === 'none' && /stroke-width="4"/.test(r.extra)), `${e.id}: the cells read are outlined`);
+    // The search point, and the radius round it, where the model puts them.
+    const circles = [...svg.matchAll(/<circle cx="([\d.]+)" cy="([\d.]+)" r="([\d.]+)"([^>]*)\/>/g)].map(m => ({ x: Number(m[1]), y: Number(m[2]), r: Number(m[3]), extra: m[4] }));
+    const near = (a, b) => Math.abs(a - b) <= 0.1;
+    const point = circles.filter(c => /fill="#FFD808"/.test(c.extra) && near(c.x, left + p.x * k) && near(c.y, top + p.y * k));
+    assert.equal(point.length, 1, `${e.id}: the search point`);
+    const rings = circles.filter(c => /fill="none"/.test(c.extra) && near(c.x, point[0].x) && near(c.y, point[0].y));
+    assert.ok(rings.length > 0 && rings.every(c => near(c.r, start.radius * k)), `${e.id}: the ${start.radius} km radius round the point`);
+    assert.ok(rings.some(c => /stroke-dasharray/.test(c.extra)), `${e.id}: the radius is dashed, not only coloured`);
+    return values;
+  },
 };
 
 // A figure that stands in for a sandbox where the page had no image: written by
@@ -756,7 +801,8 @@ test('every generated figure matches its model', async () => {
   const root = fileURLToPath(new URL('..', import.meta.url));
   const entries = JSON.parse(fs.readFileSync(path.join(root, 'content/visuals/sandboxes.json'), 'utf8'));
   const generated = entries.filter(e => e.asset === `content/visuals/sandbox-${e.id}.svg`);
-  assert.deepEqual(generated.map(e => e.id), ['shard-load-deep-notes', 'shard-load-kafka', 'count-min-big-data', 'count-min-top-k-answer', 'count-min-top-k-breakdown']);
+  assert.deepEqual(generated.map(e => e.id), ['shard-load-deep-notes', 'shard-load-kafka', 'count-min-big-data', 'count-min-top-k-answer', 'count-min-top-k-breakdown',
+    'geo-cells-yelp', 'geo-cells-proximity-search', 'geo-cells-database-indexing']);
   assert.deepEqual(fs.readdirSync(path.join(root, 'content/visuals')).filter(f => f.startsWith('sandbox-')).sort(),
     generated.map(e => `sandbox-${e.id}.svg`).sort(), 'every sandbox-*.svg belongs to an entry');
   for (const e of generated) {
@@ -783,7 +829,7 @@ test('every generated figure matches its model', async () => {
     }
   }
   assert.equal(posterFor({ ...generated[0], asset: 'LLD/SystemDesign/CoreConcepts/assets/yGa07BWkF-vk.1vvt68f120_0m.svg' }), null);
-  assert.deepEqual(Object.keys(POSTERS), ['shard-load', 'count-min']);
+  assert.deepEqual(Object.keys(POSTERS), ['shard-load', 'count-min', 'geo-cells']);
   assert.throws(() => posterFor({ id: 'x', scene: 'no-such-scene', asset: 'content/visuals/sandbox-x.svg', preset: {} }), /no-such-scene/);
 });
 
@@ -846,7 +892,7 @@ test('model helpers: counted, capital, within and checkPreset', async () => {
 });
 
 test('every contract model takes its helpers from model.js', async () => {
-  for (const scene of ['shard-load', 'count-min', 'hnsw']) {
+  for (const scene of ['shard-load', 'count-min', 'hnsw', 'geo-cells']) {
     const source = fs.readFileSync(path.join(SCENES, `${scene}.model.js`), 'utf8');
     for (const copy of ['const counted', 'const capital', 'const within', 'const plain']) {
       assert.ok(!source.includes(copy), `${scene}.model.js keeps its own ${copy.slice(6)}`);

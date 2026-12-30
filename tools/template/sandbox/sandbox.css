@@ -92,6 +92,11 @@ html[data-theme="dark"] .sandbox-controls button.is-primary { border-color: var(
 /* HNSW scene */
 .hnsw-tag { border: 1px solid #FFD808; }
 
+/* Geo-cells scene */
+.geo-value { font-weight: 500; }
+.geo-value.is-hidden { opacity: 0; }
+.geo-tag { border: 1px solid #FFD808; }
+
 /* The full-size dialog shows the diagram only. */
 .figure-dialog :is(.sandbox-toggle, .sandbox-note) { display: none; }
 

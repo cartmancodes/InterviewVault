@@ -11,6 +11,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BLUEPRINT, ACCENT } from './template/sandbox/kit.js';
 import * as shardLoad from './template/sandbox/scenes/shard-load.model.js';
 import * as countMin from './template/sandbox/scenes/count-min.model.js';
+import * as geoCells from './template/sandbox/scenes/geo-cells.model.js';
+import { counted } from './template/sandbox/model.js';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FONT = 'IBM Plex Sans, Arial, sans-serif';
@@ -143,7 +145,46 @@ function countMinPoster(entry) {
     + `<g font-family="${FONT}">${parts.join('')}</g></svg>\n`;
 }
 
-export const POSTERS = { 'shard-load': shardLoadPoster, 'count-min': countMinPoster };
+// The town seen from above, cut into its cells: each cell shaded by the places it holds, with
+// the count in its corner; the cells the search reads outlined in yellow, so they read without
+// colour; the search point, and the radius round it as a dashed circle. Then the status.
+function geoCellsPoster(entry) {
+  const s = geoCells.create(entry.preset), said = geoCells.describe(s), rows = geoCells.tallyRows(s).map(row => row.text);
+  const still = unprompted(geoCells, s), summary = lines([said.strong, ...still.split(/(?<=\.) /)], 66);
+  const n = s.perSide(), counts = s.counts(), most = Math.max(...counts), cellsRead = s.read(), p = s.point();
+  const W = 720, map = 576, left = (W - map) / 2, top = 112, side = map / n, k = map / geoCells.LIMITS.side;
+  const legend = top + map + 44, after = legend + 52, H = after + 28 * (summary.length - 1) + 30;
+  const id = `poster-${entry.id}`, cx = left + p.x * k, cy = top + p.y * k, r = s.radius * k;
+  const corner = i => [left + (i % n) * side, top + Math.floor(i / n) * side];
+  const ring = (stroke, width, dash = '') => `<circle cx="${at(cx)}" cy="${at(cy)}" r="${at(r)}" fill="none" stroke="${stroke}" stroke-width="${width}"${dash} clip-path="url(#${id}-map)"/>`;
+  const parts = [
+    `<rect x="1" y="1" width="${W - 2}" height="${H - 2}" rx="16" fill="${BLUEPRINT.stage}" stroke="${BLUEPRINT.line}" stroke-opacity="0.35" stroke-width="2"/>`,
+    `<clipPath id="${id}-map"><rect x="${left}" y="${top}" width="${map}" height="${map}"/></clipPath>`,
+    text(36, 50, 28, `A ${s.radius} km radius search over ${s.cell} km cells`, { weight: 600 }),
+    text(36, 84, 20, 'Each cell shows how many places it holds.'),
+  ];
+  counts.forEach((count, i) => {
+    const [x, y] = corner(i);
+    parts.push(rect(x, y, side, side, BLUEPRINT.line, ` fill-opacity="${(0.2 * count / most).toFixed(3)}" stroke="${BLUEPRINT.grid}"`));
+  });
+  for (const i of cellsRead) { const [x, y] = corner(i); parts.push(rect(x + 2, y + 2, side - 4, side - 4, 'none', ` stroke="${ACCENT}" stroke-width="4"`)); }
+  parts.push(ring(BLUEPRINT.stage, 6), ring(BLUEPRINT.line, 2.5, ' stroke-dasharray="10 6"'),
+    `<circle cx="${at(cx)}" cy="${at(cy)}" r="7" fill="${ACCENT}" stroke="${BLUEPRINT.stage}" stroke-width="3"/>`);
+  // The counts last, each on a thin halo of the stage blue, so the circle never cuts one.
+  parts.push(`<g stroke="${BLUEPRINT.stage}" stroke-width="4" stroke-linejoin="round" paint-order="stroke">`,
+    ...counts.map((count, i) => { const [x, y] = corner(i); return text(x + side - 8, y + side - 10, 17, String(count), { weight: 600, anchor: 'end' }); }), '</g>');
+  // The legend: an outlined square, a dashed line and a dot, each named.
+  parts.push(`<path d="M36 ${legend - 18}h22v22h-22z" fill="none" stroke="${ACCENT}" stroke-width="4"/>`, text(68, legend, 18, 'Cells the search reads'),
+    `<path d="M292 ${legend - 7}h28" stroke="${BLUEPRINT.line}" stroke-width="2.5" stroke-dasharray="10 6"/>`, text(330, legend, 18, `The ${s.radius} km radius`),
+    `<circle cx="530" cy="${legend - 7}" r="7" fill="${ACCENT}" stroke="${BLUEPRINT.stage}" stroke-width="3"/>`, text(546, legend, 18, 'The search point'));
+  summary.forEach((line, i) => parts.push(text(36, after + 28 * i, 18, line)));
+  const desc = `${rows.join('. ')}. ${still} Each cell's number is the places it holds; the cells outlined in yellow are the ones the search reads, and the dashed circle is the radius round the search point.`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-labelledby="${id}-title ${id}-desc">`
+    + `<title id="${id}-title">${escape(`A ${s.radius} km radius search over ${s.cell} km cells that reads ${counted(cellsRead.length, 'cell')}`)}</title><desc id="${id}-desc">${escape(desc)}</desc>`
+    + `<g font-family="${FONT}">${parts.join('')}</g></svg>\n`;
+}
+
+export const POSTERS = { 'shard-load': shardLoadPoster, 'count-min': countMinPoster, 'geo-cells': geoCellsPoster };
 
 // The SVG for an entry that needs a generated figure, else null.
 export function posterFor(entry) {

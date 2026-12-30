@@ -1,5 +1,4 @@
 import test from 'node:test';
-import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { create, describe, tallyRows, prompt, headline, LIMITS, SPOTS, SEED } from './template/sandbox/scenes/geo-cells.model.js';
 import { stream } from './template/sandbox/seeded.js';
@@ -132,7 +131,7 @@ test('the border spot misses places with neighbours off and finds them with neig
   assert.equal(off.search().missed, 42, 'the model\'s own count at the calibrated seed');
   assert.ok(missed.every(id => on.search().foundIds.includes(id)), 'every place missed with neighbours off is found with them on');
   assert.equal(on.search().missed, 0);
-  // The model's own numbers: the 2 km radius reaches past the point's cell on three sides, so
+  // The model's own numbers: the 2 km radius reaches past the point's cell on four sides, so
   // 34 of the 42 lie just across the border at x = 8 and the other 8 north or south of the cell.
   const west = missed.filter(id => off.places()[id].x < 8).length;
   assert.deepEqual([west, missed.length - west], [34, 8]);
@@ -232,7 +231,7 @@ function factsOf(s) {
   const { cellsRead, candidates, inside, found, dropped, missed } = s.search(), r = s.radius;
   const read = candidates ? [cellsRead, candidates] : [cellsRead];
   const check = !candidates ? [] : !dropped ? [r] : !found ? [...(candidates > 2 ? [candidates] : []), r] : [dropped, r, found];
-  const miss = !inside ? [r] : !missed ? [inside] : missed === inside ? (inside === 1 ? [] : [inside]) : [missed, inside];
+  const miss = !inside ? [r] : !missed ? [inside] : missed === inside ? (inside <= 2 ? [] : [inside]) : [missed, inside];
   return [...read, ...check, ...miss];
 }
 
@@ -249,7 +248,7 @@ function* states(seedList) {
 }
 
 test('sentences', () => {
-  const met = { noCandidates: 0, noneInside: 0, oneCandidate: 0, onePlace: 0, oneCell: 0, noneMissed: 0, oneMissed: 0, allMissed: 0 };
+  const met = { noCandidates: 0, noneInside: 0, oneCandidate: 0, onePlace: 0, oneCell: 0, noneMissed: 0, oneMissed: 0, allMissed: 0, bothMissed: 0 };
   for (const s of states(seeds(40))) {
     const { strong, rest } = describe(s), rows = tallyRows(s), r = s.search(), text = `${strong} ${rest}`;
     const all = [text, ...rows.map(row => row.text)].join(' | ');
@@ -270,7 +269,9 @@ test('sentences', () => {
     if (r.cellsRead === 1) { met.oneCell++; assert.match(rest, /read 1 cell and/, text); }
     if (r.inside && !r.missed) { met.noneMissed++; assert.match(rest, /Nothing was missed/, text); }
     if (r.missed === 1 && r.inside > 1) { met.oneMissed++; assert.match(rest, /missed 1 of the \d+ places inside the radius: it lies in a cell the search did not read\./, text); }
-    if (r.missed && r.missed === r.inside) { met.allMissed++; assert.match(rest, /It missed (all \d+ places|the only place) inside the radius: (they lie in cells|it lies in a cell) the search did not read\./, text); }
+    if (r.missed && r.missed === r.inside) { met.allMissed++; assert.match(rest, /It missed (all \d+ places|both places|the only place) inside the radius: (they lie in cells|it lies in a cell) the search did not read\./, text); }
+    if (r.missed === 2 && r.inside === 2) { met.bothMissed++; assert.match(rest, /It missed both places inside the radius: they lie in cells the search did not read\./, text); }
+    if (r.missed > 2 && r.missed === r.inside) assert.match(rest, new RegExp(`It missed all ${r.missed} places inside the radius`), text);
     if (r.missed > 1 && r.missed < r.inside) assert.match(rest, new RegExp(`It missed ${r.missed} of the ${r.inside} places inside the radius: they lie in cells the search did not read\\.`), text);
   }
   for (const [what, count] of Object.entries(met)) assert.ok(count > 0, `the sweep met no state with ${what}`);
@@ -295,7 +296,7 @@ test('the status leads with what the reader just did', () => {
   s.setNeighbours(true);
   assert.equal(describe(s).strong, 'Neighbouring cells on: the search reads the point\'s cell and the 3 cells around it.', 'clipped at the corner');
   s.moveSpot();
-  assert.equal(describe(s).strong, 'Search point moved: it is now at the centre of town.');
+  assert.equal(describe(s).strong, 'Search point moved: it is now near the centre of town.');
   // once the reader has changed something, the status no longer asks them to
   assert.equal(prompt(s), '');
   s.reset();
@@ -340,13 +341,7 @@ test('the seed is typical', async () => {
   assert.equal(SEED, await chooseSeed('geo-cells'));
 });
 
-test('each geo-cells entry\'s start state is typical', async () => {
-  // Task 3 adds the entries; until then the default preset stands in for them
-  const { low, high } = await calibrate('geo-cells'), value = headline(SEED);
-  assert.ok(value >= low && value <= high, `${value} is outside [${low}, ${high}]`);
-  const entries = JSON.parse(fs.readFileSync(new URL('../content/visuals/sandboxes.json', import.meta.url), 'utf8')).filter(e => e.scene === 'geo-cells');
-  if (entries.length) await entriesAreTypical('geo-cells', { headline, SEED });
-});
+test('each geo-cells entry\'s start state is typical', () => entriesAreTypical('geo-cells', { headline, SEED }));
 
 test('the start state reads as pinned', () => {
   const s = create();
@@ -361,7 +356,7 @@ test('the start state reads as pinned', () => {
     ['Inside the radius: 62 of the 300 places', 62 / 300],
   ]);
   assert.deepEqual(describe(s), {
-    strong: '300 places on a 16 km square, in 64 cells of 2 km; the search point is at the centre of town.',
+    strong: '300 places on a 16 km square, in 64 cells of 2 km; the search point is near the centre of town.',
     rest: 'The search read 9 cells and fetched 134 candidates. The exact distance check dropped 72 of them, outside the 2 km radius, and kept 62. Nothing was missed: 62 places lie inside the radius, and the search found every one. Switch off the neighbouring cells, change the cell size or the radius, or move the search point, and compare the counts.',
   });
   assert.equal(headline(SEED), 72);

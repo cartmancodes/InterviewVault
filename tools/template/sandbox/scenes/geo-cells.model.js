@@ -15,12 +15,14 @@ export const SPOTS = { centre: { x: 9.25, y: 6.75 }, border: { x: 8.05, y: 6.75 
 // seed-999 and picks the lowest seed inside the middle half. Over the 1,000 seeds it ran from
 // 49 to 103 dropped, with [Q1, Q3] = [71, 82]; seed-0 drops 72. The border preset (neighbours
 // off, the point on a border) measures places missed instead: 21 to 62, with [Q1, Q3] =
-// [34, 42], and seed-0 misses 42, so it is typical there too.
+// [34, 42], and seed-0 misses 42, so it is typical there too. The shipped border entries start
+// at a 1 km radius, where the border stands out: there seed-0 misses 11, outside [6, 9], so they
+// carry seed-1, which misses 7, the seed the rule picks.
 export const SEED = 'seed-0';
 
 const PRESET_FIELDS = ['cell', 'radius', 'neighbours', 'spot', 'seed'];
 const TOWN = 0.7, SPREAD = 0.9;
-const WHERE = { centre: 'at the centre of town', border: 'just east of a cell border', edge: 'at the edge of town' };
+const WHERE = { centre: 'near the centre of town', border: 'just east of a cell border', edge: 'at the edge of town' };
 
 // Each place draws once for town or not; a town place sits at the map's middle plus, on
 // each axis, the mean of three draws less a half, scaled to 0.9 of the side, so it stays
@@ -143,7 +145,7 @@ function missLine({ inside, missed }, r) {
   if (!inside) return `No place lies inside the ${r} km radius, so there was nothing to miss.`;
   if (!missed) return `Nothing was missed: ${counted(inside, 'place')} ${inside === 1 ? 'lies' : 'lie'} inside the radius, and the search found ${inside === 1 ? 'it' : 'every one'}.`;
   const where = missed === 1 ? 'it lies in a cell' : 'they lie in cells';
-  const which = missed < inside ? `${missed} of the ${inside} places` : inside === 1 ? 'the only place' : `all ${inside} places`;
+  const which = missed < inside ? `${missed} of the ${inside} places` : inside === 1 ? 'the only place' : inside === 2 ? 'both places' : `all ${inside} places`;
   return `It missed ${which} inside the radius: ${where} the search did not read.`;
 }
 

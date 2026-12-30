@@ -1500,6 +1500,240 @@ test('hnsw controls have names and the status is announced', () => indexPage(und
   assert.deepEqual(await read(), words, 'reset did not put the controls back');
 }));
 
+// ---- the geo-cells scene, mounted with the presets its registry entries ship ----
+
+import { create as createTown, describe as sayTown, tallyRows as townRows, LIMITS as GEO } from './template/sandbox/scenes/geo-cells.model.js';
+import { drawn as townDrawn } from './sandbox-drivers/geo-cells.mjs';
+import { counted } from './template/sandbox/model.js';
+
+// The two distinct presets: the default, and the border spot with the neighbouring cells off.
+const TOWN_ENTRIES = { yelp: 'geo-cells-yelp', border: 'geo-cells-proximity-search' };
+const FINEST = { cell: GEO.cellStops.at(-1), radius: GEO.radiusStops.at(-1), spot: 'edge' };
+const townPreset = name => (typeof name === 'string' ? figureFor('geo-cells', TOWN_ENTRIES[name]).preset : name);
+async function townPage(name, run, options) {
+  const preset = townPreset(name);
+  const server = await startHarness({ figures: [{ scene: 'geo-cells', preset }] });
+  const page = await openPage(browser, server.url, options);
+  try {
+    await showFigure(page); await waitState(page, 'ready');
+    await run(page, (await page.$$('figure[data-sandbox]'))[0], createTown(preset));
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); await server.close(); }
+}
+const townSaid = model => ({ ...sayTown(model), tally: townRows(model).map(r => r.text) });
+const onMap = (page, kind) => page.$$eval(`.sandbox-stage .geo-${kind}`, els => els.filter(el => !el.classList.contains('is-hidden')).map(el => el.textContent));
+// The controls as the page shows them, and as the model says they should be.
+const townControls = page => page.evaluate(() => {
+  const host = document.querySelector('.sandbox-host');
+  const stops = name => { const i = host.querySelector(`[data-control="${name}"]`); return `${i.labels[0].textContent}|${i.getAttribute('aria-valuetext')}|${i.parentElement.querySelector('output').textContent}`; };
+  const box = host.querySelector('[data-control="neighbours"]');
+  return { cell: stops('cell'), radius: stops('radius'), neighbours: `${box.type}|${box.labels[0].textContent}|${box.checked}` };
+});
+const townExpected = model => ({
+  cell: `Precision (cell size)|${model.cell} km cells|${model.cell} km cells`,
+  radius: `Search radius|${model.radius} km|${model.radius} km`,
+  neighbours: `checkbox|Read the 8 neighbouring cells|${model.neighbours}`,
+});
+const fullHeight = model => `full height: ${counted(Math.max(...model.counts()), 'place')}`;
+
+for (const name of Object.keys(TOWN_ENTRIES)) {
+  test(`geo-cells mounts, is drawn, and stops moving (${TOWN_ENTRIES[name]})`, () => townPage(name, async (page, figure, model) => {
+    await waitSettled(page);
+    assert.deepEqual(await shown(page), townSaid(model));
+    assert.deepEqual(await townControls(page), townExpected(model));
+    assert.equal(notDrawn(await stagePixels(page), townDrawn(townPreset(name))), null);
+    assert.deepEqual(await onMap(page, 'scale'), [fullHeight(model)]);
+    assert.deepEqual(await onMap(page, 'tag'), ['search point']);
+    // At 2 km a cell is wide enough for its count on a 1,200 px stage: every place-holding cell has one.
+    const labels = await page.$$eval('.sandbox-stage .geo-value', els => els.map(el => el.textContent));
+    assert.deepEqual(sorted(labels), sorted(model.counts().filter(n => n > 0).map(String)), 'one value label per cell that holds places');
+    await labelsFit(page, 'at the start');
+    const before = await page.evaluate(() => window.__frames);
+    await new Promise(r => setTimeout(r, 600));
+    assert.equal(await page.evaluate(() => window.__frames), before, 'frames were drawn with nothing to do');
+  }, { before: countFrames }));
+}
+
+test('each geo-cells control changes the model and the status', () => townPage('yelp', async (page, figure, model) => {
+  let last = await shown(page);
+  const check = async (act, change, where) => {
+    await act(); change();
+    const now = await shown(page);
+    assert.deepEqual(now, townSaid(model), where);
+    assert.notDeepEqual(now, last, `${where}: the status did not change`);
+    assert.deepEqual(await townControls(page), townExpected(model), where);
+    last = now;
+  };
+  for (let i = 0; i < GEO.spots.length; i++) await check(() => page.click('[data-action="move"]'), () => model.moveSpot(), `move ${i + 1}`);
+  for (const [i, km] of GEO.cellStops.entries()) await check(() => stopAt(figure, 'cell', i), () => model.setCell(km), `${km} km cells`);
+  for (const [i, km] of GEO.radiusStops.entries()) await check(() => stopAt(figure, 'radius', i), () => model.setRadius(km), `${km} km radius`);
+  await check(() => setSwitch(figure, 'neighbours', false), () => model.setNeighbours(false), 'neighbours off');
+  await check(() => setSwitch(figure, 'neighbours', true), () => model.setNeighbours(true), 'neighbours on');
+  await check(() => page.click('[data-action="reset"]'), () => model.reset(), 'reset');
+  await waitSettled(page);
+  assert.deepEqual(await onMap(page, 'scale'), [fullHeight(model)]);
+}));
+
+test('the finest cells with the largest radius at the edge of town mount and settle', () => townPage(FINEST, async (page, figure, model) => {
+  await waitSettled(page);
+  assert.deepEqual(await shown(page), townSaid(model));
+  assert.equal(notDrawn(await stagePixels(page), townDrawn(FINEST)), null);
+  assert.equal(atEdges(await wholeStage(page), [BLUEPRINT.line, ACCENT]), 0, 'the map reaches the edge of the stage');
+  assert.deepEqual(await page.$$eval('.sandbox-stage .geo-value', els => els.length), 0, 'per-cell labels are dropped at the finest cells');
+  assert.deepEqual(await onMap(page, 'scale'), [fullHeight(model)]);
+  await labelsFit(page, 'the finest cells');
+  await settlesWithin(page, () => setSwitch(figure, 'neighbours', false), 2);
+  model.setNeighbours(false);
+  await settlesWithin(page, () => page.click('[data-action="move"]'), 2);
+  model.moveSpot();
+  await settlesWithin(page, () => stopAt(figure, 'cell', 0), 2);
+  model.setCell(GEO.cellStops[0]);
+  assert.deepEqual(await shown(page), townSaid(model));
+  await labelsFit(page, 'back to the largest cells');
+}, WHOLE));
+
+test('fast repeated input on geo-cells ends on the model\'s state and settles within two seconds, at once under reduced motion', () => townPage('yelp', async (page, figure, model) => {
+  await settlesWithin(page, () => page.evaluate(() => {
+    const slide = (name, index) => {
+      const input = document.querySelector(`[data-control="${name}"]`);
+      input.value = String(index); input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const press = action => document.querySelector(`[data-action="${action}"]`).click();
+    const flip = () => document.querySelector('[data-control="neighbours"]').click();
+    for (let i = 0; i < 4; i++) slide('cell', i);
+    for (let i = 0; i < 3; i++) slide('radius', i);
+    press('move'); flip(); press('move'); slide('cell', 1); flip(); press('move'); press('move'); slide('radius', 0); flip();
+  }), 2);
+  for (const km of GEO.cellStops) model.setCell(km);
+  for (const km of GEO.radiusStops) model.setRadius(km);
+  model.moveSpot(); model.setNeighbours(false); model.moveSpot(); model.setCell(2); model.setNeighbours(true);
+  model.moveSpot(); model.moveSpot(); model.setRadius(1); model.setNeighbours(false);
+  assert.deepEqual(await shown(page), townSaid(model));
+  assert.deepEqual(await townControls(page), townExpected(model));
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  await jumps(page, () => page.click('[data-action="move"]'));
+  model.moveSpot();
+  assert.deepEqual(await shown(page), townSaid(model));
+  await jumps(page, () => stopAt(figure, 'cell', 'max'));
+  model.setCell(GEO.cellStops.at(-1));
+  assert.deepEqual(await shown(page), townSaid(model));
+  await jumps(page, () => setSwitch(figure, 'neighbours', true));
+  model.setNeighbours(true);
+  assert.deepEqual(await shown(page), townSaid(model));
+}));
+
+// The map is the thing the view turns about, so no turn or tilt can carry it off the stage.
+for (const width of [1200, 360]) {
+  test(`the geo-cells map stays in view from every side and at both ends of the tilt (${width} px)`, () => townPage('yelp', async page => {
+    // The stage is read without the keyboard on it: its focus ring is the accent, at the edge.
+    const inView = async when => {
+      await page.$eval('.sandbox-stage', el => { el.blur(); el.scrollIntoView({ block: 'center', behavior: 'instant' }); });
+      await waitSettled(page);
+      const pixels = await wholeStage(page);
+      assert.equal(notDrawn(pixels, townDrawn(townPreset('yelp'))), null, when);
+      assert.equal(atEdges(pixels, [BLUEPRINT.line, ACCENT]), 0, `${when}: the map reaches the edge of the stage`);
+      const out = await page.$eval('.sandbox-stage', stage => {
+        const s = stage.getBoundingClientRect();
+        return [...stage.querySelectorAll('.sandbox-label')].filter(el => el.style.visibility !== 'hidden' && !el.classList.contains('is-hidden')).filter(el => {
+          const r = el.getBoundingClientRect();
+          return r.left < s.left || r.right > s.right || r.top < s.top || r.bottom > s.bottom;
+        }).map(el => el.textContent);
+      });
+      assert.deepEqual(out, [], `${when}: a label leaves the stage`);
+    };
+    const press = async (key, times) => {
+      await page.focus('.sandbox-stage');
+      for (let i = 0; i < times; i++) await page.keyboard.press(key);
+    };
+    await inView('at home');
+    for (let turn = 1; turn <= 4; turn++) {
+      await press('ArrowLeft', 16);
+      await inView(`after ${turn} quarter turns`);
+    }
+    for (const [key, name] of [['ArrowUp', 'the lowest tilt'], ['ArrowDown', 'the steepest tilt']]) {
+      await press(key, 20);
+      await inView(`at ${name}`);
+    }
+    await press('Home', 1);
+    await inView('home again');
+  }, { width, height: 1000 }));
+}
+
+test('geo-cells fits a 360 px phone', () => townPage('yelp', async (page, figure) => {
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  const ratio = await page.$eval('.sandbox-stage', el => { const r = el.getBoundingClientRect(); return r.width / r.height; });
+  assert.ok(Math.abs(ratio - 4 / 3) < 0.02);
+  await waitSettled(page);
+  await labelsFit(page, 'at the start');
+  assert.equal(atEdges(await wholeStage(page), [BLUEPRINT.line, ACCENT]), 0, 'the map reaches the edge of the stage at the start');
+  // The largest cells, which hold the tallest bars and the most labels that fit, then the finest
+  // cells with the largest radius at the edge of town.
+  await stopAt(figure, 'cell', 0);
+  await waitSettled(page);
+  await labelsFit(page, 'the largest cells');
+  await stopAt(figure, 'cell', 'max');
+  await stopAt(figure, 'radius', 'max');
+  while ((await page.$eval('.sandbox-status strong', el => el.textContent)) !== 'Search point moved: it is now at the edge of town.') await page.click('[data-action="move"]');
+  await waitSettled(page);
+  assert.equal(atEdges(await wholeStage(page), [BLUEPRINT.line, ACCENT]), 0, 'the map reaches the edge of the stage at the finest cells');
+  await labelsFit(page, 'the finest cells');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+}, { width: 360, height: 740 }));
+
+test('geo-cells controls have names and the status is announced', () => townPage('border', async (page, figure, model) => {
+  assert.equal(await page.$eval('.sandbox-status', el => `${el.getAttribute('aria-live')}|${el.getAttribute('aria-atomic')}`), 'polite|true');
+  const read = () => page.evaluate(() => {
+    const host = document.querySelector('.sandbox-host');
+    return {
+      order: [...host.querySelectorAll('.sandbox-controls > *')].map(el => el.dataset.action ?? el.dataset.control ?? el.querySelector('[data-control]')?.dataset.control ?? el.className),
+      buttons: [...host.querySelectorAll('button[data-action]')].map(b => `${b.dataset.action}:${b.textContent}`),
+      primary: host.querySelector('[data-action="move"]').classList.contains('is-primary'),
+      stage: host.querySelector('.sandbox-stage').getAttribute('aria-label'),
+      note: host.querySelector('.sandbox-note').textContent,
+    };
+  });
+  const words = await read();
+  assert.deepEqual(words.order, ['move', 'reset', 'cell', 'radius', 'neighbours', 'sandbox-tally', 'sandbox-status', 'sandbox-note']);
+  assert.deepEqual(words.buttons, ['move:Move the search point', 'reset:Reset']);
+  assert.ok(words.primary);
+  assert.deepEqual(await townControls(page), townExpected(model));
+  assert.equal(await page.$eval('[data-control="neighbours"]', box => box.checked), false, 'the border preset starts with the neighbouring cells off');
+  assert.equal(words.stage, `300 places on a 16 km square, cut into 64 cells of 2 km. Each bar's height is the places in its cell, on a scale where full height is ${counted(Math.max(...model.counts()), 'place')}. The cells the search reads are yellow, the search point is a pin and its radius a circle on the floor. The controls and totals below describe it.`);
+  assert.equal(words.note, 'A made-up town of 300 places, 16 km across: most are in the centre and the rest are spread thin. The grid is square so it can be seen; real geohash cells are rectangles whose size depends on latitude.');
+  // The cells read are the yellow row, and say so in words.
+  const rgb = hex => `rgb(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
+  const swatches = await page.$$eval('.sandbox-tally-row', rows => rows.map(r => [r.children[1].textContent, getComputedStyle(r.querySelector('.sandbox-swatch')).backgroundColor]));
+  assert.deepEqual(swatches.filter(([, colour]) => colour === rgb(ACCENT)).map(([text]) => text), ['Cells read: 1 of 64']);
+  await stopAt(figure, 'cell', 'max'); model.setCell(GEO.cellStops.at(-1));
+  assert.equal(await page.$eval('[data-control="cell"]', i => i.getAttribute('aria-valuetext')), '0.5 km cells');
+  assert.match(await page.$eval('.sandbox-stage', el => el.getAttribute('aria-label')), /, cut into 1024 cells of 0\.5 km\. /);
+  assert.deepEqual(await shown(page), townSaid(model));
+  await page.click('[data-action="reset"]'); model.reset();
+  assert.deepEqual(await shown(page), townSaid(model));
+  assert.deepEqual(await read(), words, 'reset did not put the controls back');
+  assert.deepEqual(await townControls(page), townExpected(model));
+}));
+
+// No geo-cells control has a limit, so none goes dead: a control pressed from the keyboard keeps it.
+test('geo-cells keeps the keyboard on an enabled control', () => townPage('yelp', async (page, figure, model) => {
+  const focused = () => page.evaluate(() => { const el = document.activeElement; return `${el?.dataset.action ?? el?.dataset.control}:${el?.disabled}`; });
+  await page.click('[data-action="move"]'); model.moveSpot();
+  await page.focus('[data-action="reset"]');
+  await page.keyboard.press('Enter'); model.reset();
+  assert.equal(await focused(), 'reset:false');
+  assert.deepEqual(await shown(page), townSaid(model));
+  await page.keyboard.press('Space'); model.reset();
+  assert.equal(await focused(), 'reset:false');
+  await page.focus('[data-action="move"]');
+  for (let i = 0; i < GEO.spots.length + 1; i++) { await page.keyboard.press('Enter'); model.moveSpot(); }
+  assert.equal(await focused(), 'move:false');
+  assert.deepEqual(await shown(page), townSaid(model));
+  await page.focus('[data-control="neighbours"]');
+  await page.keyboard.press('Space'); model.setNeighbours(!model.neighbours);
+  assert.equal(await focused(), 'neighbours:false');
+  assert.deepEqual(await shown(page), townSaid(model));
+}));
+
 // ---- the page checks and the network ------------------------------------------
 
 import { stubFonts, listen } from './sandbox-browser.mjs';
