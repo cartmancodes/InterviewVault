@@ -59,6 +59,7 @@ export function mount(host, { kit, THREE, preset }) {
   const pole = own(new THREE.BufferGeometry());
   pole.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, TALL, 0], 3));
   const post = add(new THREE.LineSegments(pole, own(new THREE.LineBasicMaterial({ color: BLUEPRINT.line }))));
+  post.visible = false;   // like the scale's name, until declutter finds the name room
 
   // ---- view state, chased toward the model every frame ----
   const mem = { id: MEM, level: -1, x: 0, z: FRONT, w: STEP * FILL, h: 0, gx: 0, gz: FRONT, gw: STEP * FILL, gh: 0 };
