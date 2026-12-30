@@ -48,7 +48,7 @@ function referenceSearch(s) {
 // Everything a reader of the state can see.
 const observe = s => ({
   cell: s.cell, radius: s.radius, neighbours: s.neighbours, spot: s.spot, places: s.places(), perSide: s.perSide(),
-  counts: s.counts(), point: s.point(), read: s.read(), search: s.search(), words: describe(s), rows: tallyRows(s),
+  counts: s.counts(), point: s.point(), read: s.read(), search: s.search(), missedCells: s.missedCells(), words: describe(s), rows: tallyRows(s),
 });
 
 // A model at a setting, reached the way a reader reaches it: from the default start.
@@ -138,6 +138,30 @@ test('the border spot misses places with neighbours off and finds them with neig
   assert.ok(missed.every(id => !off.read().includes(Math.floor(off.places()[id].y / 2) * 8 + Math.floor(off.places()[id].x / 2))), 'each missed place is in a cell not read');
 });
 
+// The scene marks missed places by cell: an outline and "N missed" on each cell that holds one.
+test('missedCells counts the missed places in each cell, in ascending cell order', () => {
+  let some = 0;
+  for (const seed of seeds(10)) for (const p of settings()) {
+    const s = at(p, seed), all = s.places(), n = s.perSide(), where = `${seed} ${JSON.stringify(p)}`;
+    const expected = new Map();
+    for (const id of referenceSearch(s).missedIds) {
+      const cell = Math.floor(all[id].y / s.cell) * n + Math.floor(all[id].x / s.cell);
+      expected.set(cell, (expected.get(cell) ?? 0) + 1);
+    }
+    const cells = s.missedCells();
+    assert.deepEqual(cells, [...expected].sort((a, b) => a[0] - b[0]).map(([cell, missed]) => ({ cell, missed })), where);
+    assert.equal(sum(cells.map(c => c.missed)), s.search().missed, `${where}: they sum to the places missed`);
+    assert.ok(cells.every(c => c.missed > 0 && !s.read().includes(c.cell) && c.missed <= s.counts()[c.cell]), `${where}: only unread cells, each holding its missed places`);
+    if (cells.length) some++;
+  }
+  assert.ok(some > 0, 'no state misses a place');
+  // The shipped border entries' start: 7 places missed, none once the neighbouring cells are on.
+  const border = create({ ...BORDER, radius: 1, seed: 'seed-1' });
+  assert.equal(sum(border.missedCells().map(c => c.missed)), 7);
+  assert.deepEqual(create({ ...BORDER, radius: 1, seed: 'seed-1', neighbours: true }).missedCells(), []);
+  assert.deepEqual(create().missedCells(), [], 'the default start misses nothing');
+});
+
 test('cells read are clipped at the map\'s corner', () => {
   const s = create({ cell: 4, spot: 'edge' });
   assert.ok(s.read().length < 9);
@@ -185,11 +209,12 @@ test('limits: bad presets throw RangeError', () => {
 
 test('the state shows only its interface', () => {
   const s = create();
-  assert.deepEqual(Object.keys(s).sort(), ['cell', 'counts', 'last', 'moveSpot', 'neighbours', 'perSide', 'places', 'point', 'radius',
+  assert.deepEqual(Object.keys(s).sort(), ['cell', 'counts', 'last', 'missedCells', 'moveSpot', 'neighbours', 'perSide', 'places', 'point', 'radius',
     'read', 'reset', 'search', 'setCell', 'setNeighbours', 'setRadius', 'spot', 'version'].sort());
   // handing out a copy: changing what a reader returned changes nothing in the model
   s.places()[0].x = 99; s.counts()[0] = 99; s.point().x = 99; s.read().length = 0;
   const r = s.search(); r.foundIds.length = 0; r.droppedIds.push(1);
+  const cells = s.missedCells(); cells.push({ cell: 0, missed: 9 });
   assert.deepEqual(observe(s), observe(create()));
 });
 

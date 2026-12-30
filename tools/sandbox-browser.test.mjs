@@ -1505,6 +1505,7 @@ test('hnsw controls have names and the status is announced', () => indexPage(und
 import { create as createTown, describe as sayTown, tallyRows as townRows, LIMITS as GEO } from './template/sandbox/scenes/geo-cells.model.js';
 import { drawn as townDrawn } from './sandbox-drivers/geo-cells.mjs';
 import { counted } from './template/sandbox/model.js';
+import { HOME as TOWN_HOME, RADIUS as TOWN_RADIUS, SIDE as TOWN_SIDE, TALL as TOWN_TALL, FILL as TOWN_FILL, CENTER as TOWN_CENTER, TOP as TOWN_TOP, HEAD as TOWN_HEAD } from './template/sandbox/scenes/geo-cells.js';
 
 // The two distinct presets: the default, and the border spot with the neighbouring cells off.
 const TOWN_ENTRIES = { yelp: 'geo-cells-yelp', border: 'geo-cells-proximity-search' };
@@ -1536,6 +1537,98 @@ const townExpected = model => ({
 });
 const fullHeight = model => `full height: ${counted(Math.max(...model.counts()), 'place')}`;
 
+// Where a point of the map lands on the canvas at the home view, worked out here from the scene's
+// constants: the stage's camera is orthographic, looks at CENTER from the home yaw and pitch, and
+// frames RADIUS above and below the middle.
+function townView(width, height) {
+  const { yaw, pitch } = TOWN_HOME, px = width / (TOWN_RADIUS * 8 / 3);
+  const right = [Math.cos(yaw), 0, -Math.sin(yaw)], up = [-Math.sin(pitch) * Math.sin(yaw), Math.cos(pitch), -Math.sin(pitch) * Math.cos(yaw)];
+  const dot = (a, b) => a.reduce((sum, v, k) => sum + v * b[k], 0);
+  const at = (x, y, z) => { const d = [x - TOWN_CENTER[0], y - TOWN_CENTER[1], z - TOWN_CENTER[2]]; return [width / 2 + px * dot(d, right), height / 2 - px * dot(d, up)]; };
+  return { px, at };
+}
+const onFloor = q => (q / GEO.side - 0.5) * TOWN_SIDE;
+// Each cell's bar as the settled scene stands it: an empty cell is a flat tile.
+function townBars(model) {
+  const n = model.perSide(), counts = model.counts(), full = Math.max(...counts), step = TOWN_SIDE / n;
+  return counts.map((count, i) => ({ i, count, step, w: step * TOWN_FILL, h: count ? count / full * TOWN_TALL : 0.03,
+    x: onFloor(((i % n) + 0.5) * model.cell), z: onFloor((Math.floor(i / n) + 0.5) * model.cell) }));
+}
+// The box on the canvas round a bar, or round the cell's whole square for a cell read (its pad).
+function barBox({ at }, bar, pad) {
+  const e = (pad ? bar.step : bar.w) / 2, corners = [];
+  for (const dx of [-e, e]) for (const dz of [-e, e]) for (const y of [0, bar.h]) corners.push(at(bar.x + dx, y, bar.z + dz));
+  const xs = corners.map(c => c[0]), ys = corners.map(c => c[1]);
+  return { left: Math.min(...xs) - 3, right: Math.max(...xs) + 3, top: Math.min(...ys) - 3, bottom: Math.max(...ys) + 3 };
+}
+const inBox = (b, x, y) => x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
+const rgbOf = hex => hex.slice(1).match(/../g).map(c => parseInt(c, 16));
+const isColour = ({ rgba, width }, x, y, hex, tolerance = 24) => {
+  const o = (y * width + x) * 4, [r, g, b] = rgbOf(hex);
+  return Math.abs(rgba[o] - r) <= tolerance && Math.abs(rgba[o + 1] - g) <= tolerance && Math.abs(rgba[o + 2] - b) <= tolerance;
+};
+const nearColour = (pixels, x, y, hex, reach) => {
+  for (let dy = -1; dy <= 1; dy++) for (let dx = -reach; dx <= reach; dx++) {
+    const px = Math.round(x) + dx, py = Math.round(y) + dy;
+    if (px >= 0 && py >= 0 && px < pixels.width && py < pixels.height && isColour(pixels, px, py, hex)) return true;
+  }
+  return false;
+};
+
+// The labels on the cells, each with its centre on the canvas.
+const townLabels = page => page.$$eval('.sandbox-stage .geo-value, .sandbox-stage .geo-missed', els => {
+  const c = document.querySelector('.sandbox-stage canvas').getBoundingClientRect();
+  return els.map(el => { const r = el.getBoundingClientRect(); return { kind: el.classList.contains('geo-value') ? 'value' : 'missed', text: el.textContent,
+    hidden: el.classList.contains('is-hidden'), x: (r.left + r.right) / 2 - c.left, y: (r.top + r.bottom) / 2 - c.top }; });
+});
+// A count only on each cell read that holds places, "N missed" only on each cell holding missed
+// places, and each label above its own bar's far or near edge (11 px above it on the page).
+async function cellLabelsMatch(page, model, where) {
+  const view = townView(...await page.$eval('.sandbox-stage canvas', c => [c.getBoundingClientRect().width, c.getBoundingClientRect().height]));
+  const bars = townBars(model), read = new Set(model.read()), missed = new Map(model.missedCells().map(c => [c.cell, c.missed]));
+  const textOf = i => (read.has(i) ? (bars[i].count ? String(bars[i].count) : null) : missed.has(i) ? `${missed.get(i)} missed` : null);
+  const labels = await townLabels(page);
+  const expected = bars.filter(b => textOf(b.i)).map(b => `${read.has(b.i) ? 'value' : 'missed'}:${textOf(b.i)}`);
+  assert.deepEqual(sorted(labels.map(l => `${l.kind}:${l.text}`)), sorted(expected), `${where}: the labels on the cells`);
+  for (const label of labels) {
+    const owner = bars.find(b => [-1, 1].some(side => {
+      const [x, y] = view.at(b.x, b.h, b.z + side * b.w / 2);
+      return Math.abs(label.x - x) <= 2 && Math.abs(label.y - (y - 11)) <= 2;
+    }));
+    assert.ok(owner, `${where}: "${label.text}" is not above any bar`);
+    assert.equal(textOf(owner.i), label.text, `${where}: "${label.text}" is on cell ${owner.i}, which is ${read.has(owner.i) ? 'read' : missed.has(owner.i) ? 'missed' : 'neither read nor missed'}`);
+    assert.equal(label.kind, read.has(owner.i) ? 'value' : 'missed', where);
+  }
+  return labels;
+}
+// Accent pixels on the canvas that lie outside every cell read: those inside a cell holding missed
+// places, and any elsewhere.
+async function accentOutsideRead(page, model) {
+  const pixels = await wholeStage(page), view = townView(pixels.width, pixels.height), bars = townBars(model);
+  const read = model.read().flatMap(i => [barBox(view, bars[i], true), barBox(view, bars[i], false)]);
+  const missed = model.missedCells().map(c => ({ cell: c.cell, box: barBox(view, bars[c.cell], false), seen: 0 }));
+  let stray = 0;
+  for (let y = 0; y < pixels.height; y++) for (let x = 0; x < pixels.width; x++) {
+    if (!isColour(pixels, x, y, ACCENT, 6) || read.some(b => inBox(b, x, y))) continue;
+    const owner = missed.find(m => inBox(m.box, x, y));
+    if (owner) owner.seen++; else stray++;
+  }
+  return { missed: missed.map(m => m.seen), stray };
+}
+// The pin at the model's point: along its stalk and at its head, the line colour within 2 px of
+// where the point projects, with the stage colour of its edge just beside it, over whatever is behind.
+// The stalk stops a little above the floor, so its marks start a quarter of the way up.
+async function pinShows(page, model, where) {
+  const pixels = await wholeStage(page), view = townView(pixels.width, pixels.height), p = model.point();
+  const x = onFloor(p.x), z = onFloor(p.y), big = Math.max(TOWN_HEAD[0] / view.px, TOWN_HEAD[1]);
+  const marks = [0.25, 0.4, 0.55, 0.7, 0.85].map(f => ['stalk', f * TOWN_TOP, 6]).concat([['head', TOWN_TOP + big / 2, big * 0.45 * view.px + 6]]);
+  for (const [part, y, reach] of marks) {
+    const [sx, sy] = view.at(x, y, z), when = `${where}: the pin's ${part} at ${y.toFixed(2)} high, (${sx.toFixed(0)}, ${sy.toFixed(0)}) on the canvas`;
+    assert.ok(nearColour(pixels, sx, sy, BLUEPRINT.line, 2), `${when} is not the line colour`);
+    assert.ok(nearColour(pixels, sx, sy, BLUEPRINT.stage, Math.round(reach)), `${when} has no dark edge`);
+  }
+}
+
 for (const name of Object.keys(TOWN_ENTRIES)) {
   test(`geo-cells mounts, is drawn, and stops moving (${TOWN_ENTRIES[name]})`, () => townPage(name, async (page, figure, model) => {
     await waitSettled(page);
@@ -1544,14 +1637,60 @@ for (const name of Object.keys(TOWN_ENTRIES)) {
     assert.equal(notDrawn(await stagePixels(page), townDrawn(townPreset(name))), null);
     assert.deepEqual(await onMap(page, 'scale'), [fullHeight(model)]);
     assert.deepEqual(await onMap(page, 'tag'), ['search point']);
-    // At 2 km a cell is wide enough for its count on a 1,200 px stage: every place-holding cell has one.
-    const labels = await page.$$eval('.sandbox-stage .geo-value', els => els.map(el => el.textContent));
-    assert.deepEqual(sorted(labels), sorted(model.counts().filter(n => n > 0).map(String)), 'one value label per cell that holds places');
+    // Only the cells read carry a count, and only the cells holding missed places say so.
+    await cellLabelsMatch(page, model, 'at the start');
     await labelsFit(page, 'at the start');
     const before = await page.evaluate(() => window.__frames);
     await new Promise(r => setTimeout(r, 600));
     assert.equal(await page.evaluate(() => window.__frames), before, 'frames were drawn with nothing to do');
   }, { before: countFrames }));
+}
+
+test('geo-cells outlines and labels the cells holding missed places, and drops both once the neighbouring cells are on', () => townPage('border', async (page, figure, model) => {
+  await page.$eval('.sandbox-stage', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  await waitSettled(page);
+  assert.ok(model.missedCells().length > 0, 'the border preset misses places');
+  const labels = await cellLabelsMatch(page, model, 'at the start');
+  assert.deepEqual(sorted(labels.filter(l => l.kind === 'missed' && !l.hidden).map(l => l.text)), sorted(model.missedCells().map(c => `${c.missed} missed`)),
+    'on a 1,200 px stage every missed cell shows its label');
+  const before = await accentOutsideRead(page, model);
+  assert.ok(before.missed.every(seen => seen >= 20), `each cell holding missed places is outlined in the accent: ${before.missed} pixels`);
+  assert.ok(before.stray <= 10, `accent outside the cells read and missed: ${before.stray} pixels`);
+  await setSwitch(figure, 'neighbours', true); model.setNeighbours(true);
+  await waitSettled(page);
+  assert.deepEqual(model.missedCells(), []);
+  await cellLabelsMatch(page, model, 'neighbours on');
+  assert.deepEqual(await page.$$eval('.sandbox-stage .geo-missed', els => els.length), 0, 'no "missed" label once nothing is missed');
+  const after = await accentOutsideRead(page, model);
+  assert.ok(after.stray <= 10, `no outline once nothing is missed: ${after.stray} accent pixels outside the cells read`);
+  // The cells that held missed places are read now, so their old outlines would not show: move the
+  // point away, and none may be left behind.
+  await page.click('[data-action="move"]'); model.moveSpot();
+  await waitSettled(page);
+  assert.deepEqual(model.missedCells(), []);
+  await cellLabelsMatch(page, model, 'moved with the neighbours on');
+  const moved = await accentOutsideRead(page, model);
+  assert.ok(moved.stray <= 10, `no outline left behind: ${moved.stray} accent pixels outside the cells read`);
+}, WHOLE));
+
+for (const [width, height] of [[1200, 1000], [360, 740]]) {
+  test(`the geo-cells search point shows where the model puts it, over the accent, the bars and the floor (${width} px)`, async () => {
+    for (const name of Object.keys(TOWN_ENTRIES)) {
+      await townPage(name, async (page, figure, model) => {
+        await page.$eval('.sandbox-stage', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+        await waitSettled(page);
+        await pinShows(page, model, `${TOWN_ENTRIES[name]} at the start`);
+        if (name !== 'yelp') return;
+        for (let i = 0; i < GEO.spots.length; i++) {
+          await page.click('[data-action="move"]'); model.moveSpot();
+          await page.$eval('.sandbox-stage', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+          await waitSettled(page);
+          await pinShows(page, model, `${TOWN_ENTRIES[name]} ${model.spot}`);
+          await cellLabelsMatch(page, model, `${TOWN_ENTRIES[name]} ${model.spot}`);
+        }
+      }, { width, height });
+    }
+  });
 }
 
 test('each geo-cells control changes the model and the status', () => townPage('yelp', async (page, figure, model) => {
@@ -1698,7 +1837,7 @@ test('geo-cells controls have names and the status is announced', () => townPage
   assert.ok(words.primary);
   assert.deepEqual(await townControls(page), townExpected(model));
   assert.equal(await page.$eval('[data-control="neighbours"]', box => box.checked), false, 'the border preset starts with the neighbouring cells off');
-  assert.equal(words.stage, `300 places on a 16 km square, cut into 64 cells of 2 km. Each bar's height is the places in its cell, on a scale where full height is ${counted(Math.max(...model.counts()), 'place')}. The cells the search reads are yellow, the search point is a pin and its radius a circle on the floor. The controls and totals below describe it.`);
+  assert.equal(words.stage, `300 places on a 16 km square, cut into 64 cells of 2 km. Each bar's height is the places in its cell, on a scale where full height is ${counted(Math.max(...model.counts()), 'place')}. The cells the search reads are yellow, and a cell holding places it missed is outlined in yellow. The search point is a pin and its radius a circle on the floor. The controls and totals below describe it.`);
   assert.equal(words.note, 'A made-up town of 300 places, 16 km across: most are in the centre and the rest are spread thin. The grid is square so it can be seen; real geohash cells are rectangles whose size depends on latitude.');
   // The cells read are the yellow row, and say so in words.
   const rgb = hex => `rgb(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;

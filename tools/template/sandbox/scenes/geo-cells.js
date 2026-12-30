@@ -1,30 +1,34 @@
 // The geo-cells sandbox. A square town on the floor, cut into square cells: a cell holding
 // places is a bar as tall as its count, an empty one is flat. Every cell the search reads sits
-// on an accent pad, with its bar in the accent on top. The search point is a pin and the radius
-// a circle on the floor; once the picture settles, rings mark the places inside the radius the
-// search missed. Controls change only the model. Every frame the picture reads the model and
-// moves toward it.
+// on an accent pad, with its bar in the accent on top, and carries its count. A cell holding a
+// place inside the radius the search missed keeps its pale bar, outlined in the accent, and says
+// how many it missed. The search point is a pale pin with a dark edge, so it shows over the
+// accent, the bars and the floor alike, and the radius is a circle on the floor. Controls change
+// only the model. Every frame the picture reads the model and moves toward it.
 import { BLUEPRINT, ACCENT } from '../kit.js';
 import { counted } from '../model.js';
 import { create, describe, tallyRows, LIMITS } from './geo-cells.model.js';
 
-const HOME = { yaw: -0.5, pitch: 0.95 };   // steep, so the bars in front hide little of the floor round the point
-const RADIUS = 4;           // the stage frames this radius (whole, so the floor grid is centred)
-const SIDE = 5.6;           // the map's side on the floor: its corners stay on the stage at the steepest tilt
-const TALL = 1.6;           // full height: the fullest cell stands this high
+export const HOME = { yaw: -0.5, pitch: 0.95 };   // steep, so the bars in front hide little of the floor round the point
+export const RADIUS = 4;           // the stage frames this radius (whole, so the floor grid is centred)
+export const SIDE = 5.6;           // the map's side on the floor: its corners stay on the stage at the steepest tilt
+export const TALL = 1.6;           // full height: the fullest cell stands this high
 const FLAT = 0.03;          // an empty cell is a flat tile
-const FILL = 0.62;          // a bar's share of its cell, across and deep
-const TOP = TALL + 0.3;     // the pin's head sits above the tallest bar
-const CENTER = [0, 0.3, 0]; // the middle of the map, raised toward the middle of the bars
+export const FILL = 0.62;          // a bar's share of its cell, across and deep
+export const TOP = TALL + 0.3;     // the pin's head sits above the tallest bar
+export const CENTER = [0, 0.3, 0]; // the middle of the map, raised toward the middle of the bars
 const RATE = 12;            // easing per second
-const DIGIT = 7, PAD = 8;   // a value label is about this many pixels per digit, plus its padding
-const LABELLED = 8;         // value labels only while a side has at most this many cells
+const LABELLED = 8;         // labels on the cells only while a side has at most this many cells
 const ARC = 96;             // pieces of the radius circle
 const MOST = (LIMITS.side / LIMITS.cellStops.at(-1)) ** 2;
 // Marker sizes: [CSS pixels, world units], whichever is larger, so a phone still shows them.
-const NEEDLE = [2.5, 0.018], HEAD = [16, 0.12], RING = [4.5, 0.035], LINE = [2, 0.014], RIM = [5, 0.035];
+// EDGE is the pin's dark edge, FOOT the gap its stalk leaves above the point, so the cell under
+// the point still shows when it is only a few pixels across, and OUTLINE the accent edges round a
+// bar holding missed places.
+export const HEAD = [12, 0.09];
+const NEEDLE = [2, 0.014], EDGE = [1.5, 0.01], FOOT = [10, 0.06], OUTLINE = [2.5, 0.02], LINE = [1.5, 0.012], RIM = [3.5, 0.025];
 
-const named = s => `${LIMITS.places} places on a ${LIMITS.side} km square, cut into ${counted(s.perSide() ** 2, 'cell')} of ${s.cell} km. Each bar's height is the places in its cell, on a scale where full height is ${counted(Math.max(...s.counts()), 'place')}. The cells the search reads are yellow, the search point is a pin and its radius a circle on the floor. The controls and totals below describe it.`;
+const named = s => `${LIMITS.places} places on a ${LIMITS.side} km square, cut into ${counted(s.perSide() ** 2, 'cell')} of ${s.cell} km. Each bar's height is the places in its cell, on a scale where full height is ${counted(Math.max(...s.counts()), 'place')}. The cells the search reads are yellow, and a cell holding places it missed is outlined in yellow. The search point is a pin and its radius a circle on the floor. The controls and totals below describe it.`;
 
 export function mount(host, { kit, THREE, preset }) {
   const load = create(preset);
@@ -33,7 +37,6 @@ export function mount(host, { kit, THREE, preset }) {
   const m = new THREE.Matrix4(), v = new THREE.Vector3(), eye = new THREE.Vector3(0, 1, 0), right = new THREE.Vector3(), up = new THREE.Vector3();
   const ink = new THREE.Color(BLUEPRINT.line), accent = new THREE.Color(ACCENT);
   const floor = q => (q / LIMITS.side - 0.5) * SIDE;   // a distance from the map's corner, on the floor
-  const places = load.places();
   let px = perUnit() || 1;
   const size = ([pixels, units]) => Math.max(pixels / px, units);
   // Instanced, so each kind of mark is one draw. A mark drawn on top shows through the bars.
@@ -63,21 +66,21 @@ export function mount(host, { kit, THREE, preset }) {
   for (let k = 0; k < normal.length; k += 3) shade.fill(normal[k + 1] > 0.5 ? 1 : Math.abs(normal[k + 2]) > 0.5 ? 0.8 : 0.64, k, k + 3);
   box.setAttribute('color', new THREE.Float32BufferAttribute(shade, 3));
   const bars = many(box, MOST, new THREE.MeshBasicMaterial({ vertexColors: true }));
-  const slots = Array.from({ length: MOST }, (_, i) => ({ i, x: 0, z: 0, h: 0, label: null }));
+  const slots = Array.from({ length: MOST }, (_, i) => ({ i, x: 0, z: 0, h: 0, side: -1, label: null }));
 
-  // ---- the search: a pin at the point, the radius as a circle on the floor, and a ring round each
-  // place it missed. The circle and the rings are a dark band with a pale line inside, so they show
-  // on the bars and on the floor alike. ----
+  // ---- the cells holding missed places: the twelve edges of each one's bar, as accent beams ----
+  const piece = () => new THREE.BoxGeometry(1, 1, 1);
+  const edges = many(piece(), 12 * MOST, flat(ACCENT));
+
+  // ---- the search: a pin at the point and the radius as a circle on the floor. Both are drawn on
+  // top, pale inside a dark edge, so they show over the accent, the pale bars and the floor alike:
+  // the stalk runs from the head down through any bar to just above the point. ----
   const needle = new THREE.CylinderGeometry(1, 1, 1, 8);
   needle.translate(0, 0.5, 0);
   const head = new THREE.ConeGeometry(1, 1, 16);
   head.rotateX(Math.PI).translate(0, 0.5, 0);   // the tip at the bottom, pointing down at the point
-  // The stalk is drawn on top, so it runs from the head down to the point through any bar.
-  const pin = [many(needle, 1, onTop(ACCENT), 3), many(head, 1, flat(ACCENT))];
-  const piece = () => new THREE.BoxGeometry(1, 1, 1);
+  const pin = [needle, needle, head, head].map((shape, k) => many(shape, 1, onTop(k % 2 ? BLUEPRINT.line : BLUEPRINT.stage), 3 + k));
   const circle = [many(piece(), ARC, onTop(BLUEPRINT.stage), 1), many(piece(), ARC, onTop(BLUEPRINT.line), 2)];
-  const hoop = tube => new THREE.TorusGeometry(1, tube, 6, 24).rotateX(Math.PI / 2);
-  const rings = [many(hoop(0.4), LIMITS.places, onTop(BLUEPRINT.stage), 1), many(hoop(0.15), LIMITS.places, onTop(BLUEPRINT.line), 2)];
 
   // ---- the scale: a post as tall as full height, named with its number. It stands at the map's
   // leftmost corner as the reader sees it, so it never stands at the back where its name would
@@ -88,7 +91,9 @@ export function mount(host, { kit, THREE, preset }) {
   const pole = add(new THREE.LineSegments(post, own(new THREE.LineBasicMaterial({ color: BLUEPRINT.line }))));
   const corners = [-1, 1].flatMap(a => [-1, 1].map(b => new THREE.Vector3(a * SIDE / 2, 0, b * SIDE / 2)));
   pole.frustumCulled = false;   // it must be drawn every frame: it also finds the reader's direction
+  let cam = null;
   pole.onBeforeRender = (renderer, scene, camera) => {   // three.js reads the matrix after this
+    cam = camera;
     camera.getWorldDirection(eye).negate();
     facing();
     pole.position.copy(corners.reduce((a, b) => (b.dot(right) < a.dot(right) ? b : a)));
@@ -117,21 +122,23 @@ export function mount(host, { kit, THREE, preset }) {
   });
 
   // ---- view state, chased toward the model every frame ----
-  let seen = -1, n = 0, counts = [], read = new Set(), missed = [], full = 1, showValues = null, busy = true, snap = true;
+  let seen = -1, n = 0, counts = [], read = new Set(), missed = new Map(), full = 1, busy = true, snap = true;
   const ease = stage.easing(RATE), toward = ease.to;
   const across = () => SIDE / n * FILL;
-  const above = s => v.set(s.x, s.h + lift(), s.z - across() / 2);
+  // A cell's label sits above its bar's far edge, or above its near edge where the far one is taken.
+  const anchor = (s, side, at = v) => at.set(s.x, s.h + lift(), s.z + side * across() / 2);
+  const above = s => anchor(s, s.side);
 
-  // A cell's count is shown on its bar while the widest count fits between neighbours, and never
-  // at the finer cuts.
-  const fits = () => n <= LABELLED && SIDE / n * 0.85 * px >= String(full).length * DIGIT + PAD;
+  // A cell the search read carries its count, and a cell holding missed places says how many, at
+  // the coarser cuts only. Any other cell's height and the scale say enough. A label that would be
+  // covered is hidden by declutter.
+  const textOf = i => (n > LABELLED || i >= n * n ? '' : read.has(i) ? (counts[i] ? String(counts[i]) : '') : missed.has(i) ? `${missed.get(i)} missed` : '');
   function relabel() {
-    showValues = fits();
     for (const s of slots) {
-      const on = showValues && s.i < n * n && counts[s.i] > 0;
-      if (on && !s.label) s.label = stage.label('', 'sandbox-plate geo-value', () => above(s));
-      else if (!on && s.label) { s.label.remove(); s.label = null; }
-      if (s.label) s.label.el.textContent = String(counts[s.i]);
+      const text = textOf(s.i), kind = read.has(s.i) ? 'value' : 'missed';
+      if (s.label && (!text || s.kind !== kind)) { s.label.remove(); s.label = null; }
+      if (text && !s.label) { s.label = stage.label('', `sandbox-plate geo-${kind}`, () => above(s)); s.kind = kind; }
+      if (s.label) s.label.el.textContent = text;
     }
   }
 
@@ -148,23 +155,39 @@ export function mount(host, { kit, THREE, preset }) {
     near = 0; far = Infinity;
     return slab(p.x, eye.x, b.x - w, b.x + w) && slab(p.y, eye.y, 0, b.h) && slab(p.z, eye.z, b.z - w, b.z + w);
   };
-  // A count is hidden where a nearer bar stands in front of it, or where it would cover a label
-  // that wins: the scale, the pin's head and its name, then the cells read, then the cells nearer
-  // the reader. Reads where the last frame put them.
+  // Where a point of the scene is on the page, as the last frame drew it.
+  const q = new THREE.Vector3(), p = new THREE.Vector3(), mark = new THREE.Vector3();
+  let page = null;
+  const onPage = at => (q.copy(at).project(cam), [page.left + (q.x + 1) / 2 * page.width, page.top + (1 - q.y) / 2 * page.height]);
+  const meets = (a, k) => a.left < k.right && k.left < a.right && a.top < k.bottom && k.top < a.bottom;
+  // A label is hidden where a nearer bar stands in front of it, or where it would cover what wins:
+  // the scale, the pin's name, its head and its foot, then the cells read, then the cells nearer
+  // the reader. Reads where the last frame put them; a label that moves to its near edge is
+  // measured there by moving its box as far as its anchor moves on the page.
   function declutter() {
     const values = slots.filter(s => s.label);
-    if (!values.length) return;
-    const pinned = tag.el.getBoundingClientRect(), w = across() / 2;
-    const kept = [scale.el.getBoundingClientRect(), { left: pinned.left, right: pinned.right, top: pinned.top, bottom: pinned.bottom + size(HEAD) * px * 1.2 }];
+    if (!values.length || !cam) return;
+    page = stage.el.getBoundingClientRect();
+    const w = across() / 2, big = size(HEAD), half = (big * 0.45 + size(EDGE)) * px + 3;
+    const [x, top] = onPage(mark.set(now.x, TOP + big, now.z)), [, tip] = onPage(mark.setY(TOP)), [fx, fy] = onPage(mark.setY(0));
+    const kept = [scale.el.getBoundingClientRect(), tag.el.getBoundingClientRect(),
+      { left: x - half, right: x + half, top: top - half, bottom: tip + 3 }, { left: fx - 8, right: fx + 8, top: fy - 8, bottom: fy + 8 }];
     const depth = s => s.x * eye.x + s.z * eye.z;
     values.sort((a, b) => read.has(b.i) - read.has(a.i) || depth(b) - depth(a));
+    let moved = false;
     for (const s of values) {
-      const box = s.label.el.getBoundingClientRect(), p = above(s);
-      const covered = slots.some(b => b.i < n * n && b !== s && b.h > p.y && blocks(b, p, w))
-        || kept.some(k => box.left < k.right && k.left < box.right && box.top < k.bottom && k.top < box.bottom);
-      s.label.el.classList.toggle('is-hidden', covered);
-      if (!covered) kept.push(box);
+      const r = s.label.el.getBoundingClientRect(), [ax, ay] = onPage(above(s));
+      const side = [-1, 1].find(side => {
+        const [bx, by] = onPage(anchor(s, side, p)), dx = bx - ax, dy = by - ay;
+        const box = { left: r.left + dx, right: r.right + dx, top: r.top + dy, bottom: r.bottom + dy };
+        if (slots.some(b => b.i < n * n && b !== s && b.h > p.y && blocks(b, p, w)) || kept.some(k => meets(box, k))) return false;
+        kept.push(box);
+        return true;
+      });
+      s.label.el.classList.toggle('is-hidden', !side);
+      if (side && side !== s.side) { s.side = side; moved = true; }
     }
+    if (moved) stage.invalidate();   // draw the labels where they moved to
   }
 
   function rebuild() {
@@ -186,7 +209,7 @@ export function mount(host, { kit, THREE, preset }) {
     full = Math.max(...counts);
     const cells = load.read();
     read = new Set(cells);
-    missed = load.search().missedIds.map(id => places[id]);
+    missed = new Map(load.missedCells().map(c => [c.cell, c.missed]));
     const p = load.point();
     Object.assign(goal, { r: load.radius / LIMITS.side * SIDE, x: floor(p.x), z: floor(p.y) });
     pads.forEach((pad, k) => {
@@ -207,7 +230,6 @@ export function mount(host, { kit, THREE, preset }) {
     const fresh = seen !== load.version, resized = px !== perUnit();
     px = perUnit();
     if (fresh) rebuild();
-    else if (fits() !== showValues) relabel();   // the stage was resized
     if (!fresh && !busy && !resized) return false;   // only the view may have turned
     ease.begin(snap || stage.reducedMotion);
     const w = across();
@@ -217,9 +239,24 @@ export function mount(host, { kit, THREE, preset }) {
       bars.setMatrixAt(i, m.makeScale(w, Math.max(s.h, 1e-4), w).setPosition(s.x, 0, s.z));
     }
     for (const k of ['r', 'x', 'z']) now[k] = toward(now[k], goal[k], dt);
-    const thin = size(NEEDLE), big = size(HEAD);
-    pin[0].setMatrixAt(0, m.makeScale(thin, TOP, thin).setPosition(now.x, 0, now.z));
-    pin[1].setMatrixAt(0, m.makeScale(big * 0.45, big, big * 0.45).setPosition(now.x, TOP, now.z));
+    // A missed cell's bar edges, no thicker than a third of the bar, so the bar stays pale inside.
+    const t = Math.min(size(OUTLINE), w / 3);
+    let b = 0;
+    const beam = (x, y, z, sx, sy, sz) => edges.setMatrixAt(b++, m.makeScale(sx, sy, sz).setPosition(x, y, z));
+    for (const i of missed.keys()) {
+      const { x, z } = slots[i], h = slots[i].h, e = w / 2;
+      for (const a of [-e, e]) {
+        for (const c of [-e, e]) beam(x + a, h / 2, z + c, t, h + t, t);
+        for (const y of [0, h]) { beam(x, y, z + a, w + t, t, t); beam(x + a, y, z, t, t, w + t); }
+      }
+    }
+    edges.count = b;
+    // The pin: a pale stalk and head, each over a dark one an edge wider all round.
+    const thin = size(NEEDLE), big = size(HEAD), rim = size(EDGE), r = big * 0.45, foot = size(FOOT);
+    pin[0].setMatrixAt(0, m.makeScale(thin + 2 * rim, TOP - foot + rim, thin + 2 * rim).setPosition(now.x, foot - rim, now.z));
+    pin[1].setMatrixAt(0, m.makeScale(thin, TOP - foot, thin).setPosition(now.x, foot, now.z));
+    pin[2].setMatrixAt(0, m.makeScale(r + 2 * rim, big + 3 * rim, r + 2 * rim).setPosition(now.x, TOP - 2 * rim, now.z));
+    pin[3].setMatrixAt(0, m.makeScale(r, big, r).setPosition(now.x, TOP, now.z));
     const length = 2 * Math.PI * now.r / ARC * 1.1;
     circle.forEach((mesh, j) => {
       for (let k = 0; k < ARC; k++) {
@@ -229,12 +266,7 @@ export function mount(host, { kit, THREE, preset }) {
       }
     });
     busy = ease.moving;
-    const r = size(RING);
-    for (const mesh of rings) {
-      mesh.count = busy ? 0 : missed.length;   // once the picture has settled
-      missed.forEach((q, k) => mesh.setMatrixAt(k, m.makeScale(r, r, r).setPosition(floor(q.x), 0.06, floor(q.y))));
-    }
-    for (const mesh of [bars, ...pin, ...circle, ...rings]) mesh.instanceMatrix.needsUpdate = true;
+    for (const mesh of [bars, edges, ...pin, ...circle]) mesh.instanceMatrix.needsUpdate = true;
     snap = false;
     return true;   // one more frame after the last move, so the labels are sorted where they ended
   });

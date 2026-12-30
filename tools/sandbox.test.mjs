@@ -760,7 +760,7 @@ const FIGURE_CHECKS = {
     assert.deepEqual(top.map(t => t.words), rows, `${e.id}: the top five`);
     return [...values, ...labels, ...names, ...top];
   },
-  'geo-cells'(e, svg, start) {
+  'geo-cells'(e, svg, start, rows, desc) {
     const n = start.perSide(), counts = start.counts(), most = Math.max(...counts), p = start.point();
     // The map: one square per cell, row by row from the corner, each shaded by its count.
     const squares = rectsOf(svg).filter(r => r.fill === BLUEPRINT.line && /fill-opacity/.test(r.extra));
@@ -780,9 +780,19 @@ const FIGURE_CHECKS = {
       assert.equal(Number(t.words), counts[i], `${e.id}: cell ${i}'s count`);
     });
     // The cells the search reads, and only they, are outlined in the accent (not only tinted).
-    const outlined = rectsOf(svg).filter(r => /stroke="#FFD808"/.test(r.extra) && r.x >= left && r.y >= top && r.x < left + side * n && r.y < top + side * n);
-    assert.deepEqual(outlined.map(r => Math.floor((r.y - top) / side) * n + Math.floor((r.x - left) / side)), start.read(), `${e.id}: the cells read`);
+    const cellOf = r => Math.floor((r.y - top) / side) * n + Math.floor((r.x - left) / side);
+    const accent = rectsOf(svg).filter(r => /stroke="#FFD808"/.test(r.extra) && r.x >= left && r.y >= top && r.x < left + side * n && r.y < top + side * n);
+    const outlined = accent.filter(r => !/stroke-dasharray/.test(r.extra));
+    assert.deepEqual(outlined.map(cellOf), start.read(), `${e.id}: the cells read`);
     assert.ok(outlined.every(r => r.fill === 'none' && /stroke-width="4"/.test(r.extra)), `${e.id}: the cells read are outlined`);
+    // The cells holding places the search missed, and only they, are outlined with a dashed line,
+    // so they read without colour, and each says how many it missed.
+    const dashed = accent.filter(r => /stroke-dasharray/.test(r.extra)), missed = start.missedCells();
+    assert.deepEqual(dashed.map(cellOf), missed.map(c => c.cell), `${e.id}: the cells holding missed places`);
+    assert.ok(dashed.every(r => r.fill === 'none'), `${e.id}: the missed cells are outlined, not filled`);
+    const misses = textsAt(svg, 13);
+    assert.deepEqual(misses.map(t => [Math.floor((t.y - top) / side) * n + Math.floor((t.x - left) / side), t.words]), missed.map(c => [c.cell, `${c.missed} missed`]), `${e.id}: each missed cell's label, in its cell`);
+    if (missed.length) assert.ok(/dashed yellow/.test(desc), `${e.id}: the description names the dashed cells`);
     // The search point, and the radius round it, where the model puts them.
     const circles = [...svg.matchAll(/<circle cx="([\d.]+)" cy="([\d.]+)" r="([\d.]+)"([^>]*)\/>/g)].map(m => ({ x: Number(m[1]), y: Number(m[2]), r: Number(m[3]), extra: m[4] }));
     const near = (a, b) => Math.abs(a - b) <= 0.1;
@@ -791,7 +801,7 @@ const FIGURE_CHECKS = {
     const rings = circles.filter(c => /fill="none"/.test(c.extra) && near(c.x, point[0].x) && near(c.y, point[0].y));
     assert.ok(rings.length > 0 && rings.every(c => near(c.r, start.radius * k)), `${e.id}: the ${start.radius} km radius round the point`);
     assert.ok(rings.some(c => /stroke-dasharray/.test(c.extra)), `${e.id}: the radius is dashed, not only coloured`);
-    return values;
+    return [...values, ...misses];
   },
 };
 

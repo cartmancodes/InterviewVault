@@ -116,6 +116,12 @@ export function create(preset = {}) {
     point: () => ({ ...SPOTS[spot] }),
     read,
     search,
+    // The cells that hold a place the search missed, each with how many, in ascending cell order.
+    missedCells() {
+      const tally = new Map();
+      for (const id of search().missedIds) { const c = cellOf(all[id]); tally.set(c, (tally.get(c) ?? 0) + 1); }
+      return [...tally].sort((a, b) => a[0] - b[0]).map(([cell, missed]) => ({ cell, missed }));
+    },
   };
   return state;
 }

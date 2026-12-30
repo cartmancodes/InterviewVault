@@ -93,8 +93,8 @@ html[data-theme="dark"] .sandbox-controls button.is-primary { border-color: var(
 .hnsw-tag { border: 1px solid #FFD808; }
 
 /* Geo-cells scene */
-.geo-value { font-weight: 500; }
-.geo-value.is-hidden { opacity: 0; }
+.geo-value, .geo-missed { font-weight: 500; }
+.geo-value.is-hidden, .geo-missed.is-hidden { opacity: 0; }
 .geo-tag { border: 1px solid #FFD808; }
 
 /* The full-size dialog shows the diagram only. */
