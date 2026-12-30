@@ -168,9 +168,15 @@ function writeLine(s) {
 }
 
 function diskLine(s, { flushes, merges, diskKeys, amplification }) {
-  if (!diskKeys) return `Nothing is on disk yet${s.writes ? ': every key written so far is still in the memtable' : ''}.`;
+  const w = s.writes, held = s.memtableKeys().length, x = shown(amplification);
+  if (!diskKeys) return `Nothing is on disk yet${w ? ': every key written so far is still in the memtable' : ''}.`;
   const who = merges ? 'Flushes and merges have' : flushes === 1 ? 'A single flush has' : 'Flushes have';
-  return `${who} written ${diskKeys} keys to disk for ${s.writes} writes, a write amplification of ${shown(amplification)}.`;
+  if (diskKeys >= w) return `${who} written ${diskKeys} keys to disk for ${w} writes, a write amplification of ${x}.`;
+  // Only the reasons that hold: a flush writes `memtable` keys, so any write beyond those and
+  // the keys held now was an overwrite.
+  const why = [w > flushes * s.memtable + held && 'a key written again while it is still in the memtable reaches disk once',
+    held && (held === 1 ? 'the key now in the memtable is not on disk yet' : `the ${held} keys now in the memtable are not on disk yet`)].filter(Boolean);
+  return `${who} written ${diskKeys} keys to disk for ${w} writes, a write amplification ${x < 1 ? `of ${x}` : 'just under 1'}. It is under 1 because ${why.join(', and ')}.`;
 }
 
 const meanLine = ({ live, meanChecked }, m = shown(meanChecked)) =>

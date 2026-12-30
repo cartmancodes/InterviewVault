@@ -328,7 +328,9 @@ function leadOf(s) {
 function factsOf(s) {
   const { live, diskKeys, amplification, meanChecked } = s.stats(), l = s.last;
   const wrote = l?.kind !== 'write' ? [] : l.flushed ? [l.flushed, ...(s.compaction && l.merged ? [l.merged] : [])] : [];
-  return [...wrote, ...(diskKeys ? [diskKeys, s.writes, shown(amplification)] : []), ...(live ? [live, shown(meanChecked)] : []), ...(prompt(s) && s.writes < LIMITS.maxWrites ? [LIMITS.batch] : [])];
+  const held = s.memtableKeys().length, short = diskKeys && diskKeys < s.writes;
+  const ratio = short && shown(amplification) >= 1 ? [1] : [shown(amplification)];
+  return [...wrote, ...(diskKeys ? [diskKeys, s.writes, ...ratio, ...(short ? [1, ...(held > 1 ? [held] : [])] : [])] : []), ...(live ? [live, shown(meanChecked)] : []), ...(prompt(s) && s.writes < LIMITS.maxWrites ? [LIMITS.batch] : [])];
 }
 function rowsOf(s) {
   const mem = s.memtableKeys().length;
@@ -377,7 +379,10 @@ test('sentences', () => {
       assert.match(rest, /^(Nothing is on disk yet\.)/, text);
       assert.doesNotMatch(rest, /on average/, text);
     }
-    if (stats.diskKeys) assert.match(rest, new RegExp(`written ${stats.diskKeys} keys to disk for ${s.writes} writes, a write amplification of ${shown(stats.amplification)}\\.`), text);
+    if (stats.diskKeys >= s.writes && stats.diskKeys) {
+      assert.match(rest, new RegExp(`written ${stats.diskKeys} keys to disk for ${s.writes} writes, a write amplification of ${shown(stats.amplification)}\\.`), text);
+      assert.doesNotMatch(rest, /under 1/, text);
+    }
     if (stats.flushes === 1 && !stats.merges) { met.singleFlush++; assert.match(rest, /A single flush has written/, text); }
     if (stats.live) assert.match(rest, new RegExp(`Over the ${stats.live} distinct keys written so far, a read checks ${shown(stats.meanChecked)} places? on average\\.`), text);
     if (s.last?.kind === 'write') {
@@ -392,6 +397,45 @@ test('sentences', () => {
     if (rows.some(row => /^Level \d+: no files$/.test(row.text))) met.emptyLevel++;
     if (rows.some(row => /: 1 file,/.test(row.text))) met.oneFile++;
     if (rows[0].text.startsWith('Memtable: 1 key,')) met.oneKey++;
+  }
+  for (const [what, count] of Object.entries(met)) assert.ok(count > 0, `the sweep met no state with ${what}`);
+});
+
+// Fewer keys on disk than writes is not what "amplification" leads a learner to expect, so
+// the status says why, giving only the reasons true of the state: a key written again while
+// it is still in the memtable reaches disk once, and the keys in the memtable are not on disk.
+const AGAIN = 'a key written again while it is still in the memtable reaches disk once';
+const waiting = n => (n === 1 ? 'the key now in the memtable is not on disk yet' : `the ${n} keys now in the memtable are not on disk yet`);
+test('a write amplification under 1 says why, and its ratio agrees with its counts', () => {
+  const met = { short: 0, again: 0, waiting: 0, both: 0, oneWaiting: 0, roundsToOne: 0, atLeastOne: 0 };
+  for (const seed of seeds(6)) for (const p of settings()) for (const s of grown(seed, p)) {
+    const { diskKeys } = s.stats(), w = s.writes, rest = describe(s).rest, at = `${seed} ${JSON.stringify(p)} at ${w} writes: ${rest}`;
+    if (!diskKeys) continue;
+    const ratio = rest.match(/a write amplification (?:of (\d+(?:\.\d+)?)|(just under 1))\./);
+    assert.ok(ratio, at);
+    if (diskKeys >= w) {
+      met.atLeastOne++;
+      assert.ok(Number(ratio[1]) >= 1, at);
+      assert.doesNotMatch(rest, /under 1/, at);
+      continue;
+    }
+    met.short++;
+    // the ratio never reads as 1 or more beside counts that say less
+    assert.ok(ratio[2] || Number(ratio[1]) < 1, at);
+    if (ratio[2]) met.roundsToOne++;
+    // the reasons that hold, from the reference: writes the flushes took in beyond the keys
+    // they wrote, or beyond what the memtable holds now, were overwrites in the memtable
+    const ref = reference(seed, p, w), flushed = sum(ref.written.filter(f => !f.merged).map(f => f.data.size)), held = ref.mem.size;
+    assert.equal(held, s.memtableKeys().length, at);
+    const expected = [...(w > flushed + held ? [AGAIN] : []), ...(held ? [waiting(held)] : [])];
+    assert.ok(expected.length, `${at}: no reason holds`);
+    const said = rest.match(/ It is under 1 because (.+?)\.(?: |$)/);
+    assert.ok(said, `${at}: the shortfall is not explained`);
+    assert.deepEqual(said[1].split(', and '), expected, at);
+    if (expected.includes(AGAIN)) met.again++;
+    if (held) met.waiting++;
+    if (expected.length === 2) met.both++;
+    if (held === 1) met.oneWaiting++;
   }
   for (const [what, count] of Object.entries(met)) assert.ok(count > 0, `the sweep met no state with ${what}`);
 });
@@ -486,7 +530,7 @@ test('the start state reads as pinned', () => {
   assert.deepEqual(tallyRows(off).map(r => [r.text, r.fraction]), [['Memtable: 2 keys, flushes at 8', 2 / 58], ['Level 0: 7 files, 56 keys', 56 / 58]]);
   assert.deepEqual(describe(off), {
     strong: 'There have been 60 writes so far, each to one of 60 keys; the memtable flushes at 8 keys and compaction is off.',
-    rest: 'Flushes have written 56 keys to disk for 60 writes, a write amplification of 0.9. Over the 35 distinct keys written so far, a read checks 4.3 places on average. Write 20 more keys, read a key, change the memtable size or switch compaction on, and watch the files a read checks.',
+    rest: 'Flushes have written 56 keys to disk for 60 writes, a write amplification of 0.9. It is under 1 because a key written again while it is still in the memtable reaches disk once, and the 2 keys now in the memtable are not on disk yet. Over the 35 distinct keys written so far, a read checks 4.3 places on average. Write 20 more keys, read a key, change the memtable size or switch compaction on, and watch the files a read checks.',
   });
   assert.equal(headline(SEED, { compaction: false }), 150 / 35);
 });
