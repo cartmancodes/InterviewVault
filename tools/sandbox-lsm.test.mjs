@@ -330,8 +330,9 @@ function factsOf(s) {
   const { live, diskKeys, amplification, meanChecked } = s.stats(), l = s.last;
   const wrote = l?.kind !== 'write' ? [] : l.flushed ? [l.flushed, ...(s.compaction && l.merged ? [l.merged] : [])] : [];
   const held = s.memtableKeys().length, short = diskKeys && diskKeys < s.writes;
-  const ratio = short && shown(amplification) >= 1 ? [1] : [shown(amplification)];
-  return [...wrote, ...(diskKeys ? [diskKeys, s.writes, ...ratio, ...(short ? [1, ...(held > 1 ? [held] : [])] : [])] : []), ...(live ? [live, shown(meanChecked)] : []), ...(prompt(s) && s.writes < LIMITS.maxWrites ? [LIMITS.batch] : [])];
+  // "just under 1, because", or "of 0.9. It is under 1 because"
+  const ratio = !short ? [shown(amplification)] : shown(amplification) >= 1 ? [1] : [shown(amplification), 1];
+  return [...wrote, ...(diskKeys ? [diskKeys, s.writes, ...ratio, ...(short && held > 1 ? [held] : [])] : []), ...(live ? [live, shown(meanChecked)] : []), ...(prompt(s) && s.writes < LIMITS.maxWrites ? [LIMITS.batch] : [])];
 }
 function rowsOf(s) {
   const mem = s.memtableKeys().length;
@@ -361,7 +362,7 @@ test('sentences', () => {
     assert.doesNotMatch(all, /(^|[^\d.])1 (writes|keys|files|places|flushes|merges)\b/, `a plural after 1: ${all}`);
     assert.doesNotMatch(all, /\b(1 flushs|flushs)\b/, all);
     assert.doesNotMatch(all, / [-–—] /, `a dash as punctuation: ${all}`);
-    assert.match(strong, /^[A-Z].*\.$/, strong);
+    assert.match(strong, s.last?.kind === 'write' ? /^\d+ more writes: \d+ in all\.$/ : /^[A-Z].*\.$/, strong);
     const r = s.lastRead();
     if (r?.found.level === MEMTABLE) { met.memtableRead++; assert.match(strong, /^Read key \d+: found in the memtable after checking 1 place\.$/, strong); }
     if (r && r.found.level !== MEMTABLE) {
@@ -412,7 +413,7 @@ test('a write amplification under 1 says why, and its ratio agrees with its coun
   for (const seed of seeds(6)) for (const p of settings()) for (const s of grown(seed, p)) {
     const { diskKeys } = s.stats(), w = s.writes, rest = describe(s).rest, at = `${seed} ${JSON.stringify(p)} at ${w} writes: ${rest}`;
     if (!diskKeys) continue;
-    const ratio = rest.match(/a write amplification (?:of (\d+(?:\.\d+)?)|(just under 1))\./);
+    const ratio = rest.match(/a write amplification (?:of (\d+(?:\.\d+)?)\.|(just under 1),)/);
     assert.ok(ratio, at);
     if (diskKeys >= w) {
       met.atLeastOne++;
@@ -430,8 +431,10 @@ test('a write amplification under 1 says why, and its ratio agrees with its coun
     assert.equal(held, s.memtableKeys().length, at);
     const expected = [...(w > flushed + held ? [AGAIN] : []), ...(held ? [waiting(held)] : [])];
     assert.ok(expected.length, `${at}: no reason holds`);
-    const said = rest.match(/ It is under 1 because (.+?)\.(?: |$)/);
+    // "of 0.9. It is under 1 because …", or "just under 1, because …", which says "under 1" once
+    const said = rest.match(ratio[2] ? /just under 1, because (.+?)\.(?: |$)/ : / It is under 1 because (.+?)\.(?: |$)/);
     assert.ok(said, `${at}: the shortfall is not explained`);
+    assert.equal(rest.match(/under 1/g).length, 1, `${at}: "under 1" is said again`);
     assert.deepEqual(said[1].split(', and '), expected, at);
     if (expected.includes(AGAIN)) met.again++;
     if (held) met.waiting++;
@@ -447,7 +450,7 @@ test('the status leads with what the reader just did', () => {
   assert.equal(describe(s).rest, `Nothing is on disk yet. ${prompt(s)}`);
   assert.equal(prompt(s), 'Write 20 more keys, change the memtable size or switch compaction off, and watch the files a read checks.', 'no read offered with nothing to read');
   s.write();
-  assert.equal(describe(s).strong, 'Wrote 20 more keys: 20 writes in all.');
+  assert.equal(describe(s).strong, '20 more writes: 20 in all.');
   s.setMemtable(16);
   assert.equal(describe(s).strong, 'Memtable size set to 16 keys: the 20 writes replayed from the first.');
   s.setCompaction(false);

@@ -150,7 +150,7 @@ const setting = s => `the memtable flushes at ${s.memtable} keys and compaction 
 
 function lead(s) {
   const kind = s.last?.kind ?? 'reset', w = s.writes, replayed = w ? `: the ${w} writes replayed from the first` : '';
-  if (kind === 'write') return `Wrote ${LIMITS.batch} more keys: ${w} writes in all.`;
+  if (kind === 'write') return `${LIMITS.batch} more writes: ${w} in all.`;
   if (kind === 'memtable') return `Memtable size set to ${s.memtable} keys${replayed}.`;
   if (kind === 'compaction') return `Compaction switched ${s.compaction ? 'on' : 'off'}${replayed}.`;
   if (kind === 'read') {
@@ -176,7 +176,7 @@ function diskLine(s, { flushes, merges, diskKeys, amplification }) {
   // the keys held now was an overwrite.
   const why = [w > flushes * s.memtable + held && 'a key written again while it is still in the memtable reaches disk once',
     held && (held === 1 ? 'the key now in the memtable is not on disk yet' : `the ${held} keys now in the memtable are not on disk yet`)].filter(Boolean);
-  return `${who} written ${diskKeys} keys to disk for ${w} writes, a write amplification ${x < 1 ? `of ${x}` : 'just under 1'}. It is under 1 because ${why.join(', and ')}.`;
+  return `${who} written ${diskKeys} keys to disk for ${w} writes, a write amplification ${x < 1 ? `of ${x}. It is under 1` : 'just under 1,'} because ${why.join(', and ')}.`;
 }
 
 const meanLine = ({ live, meanChecked }, m = shown(meanChecked)) =>
