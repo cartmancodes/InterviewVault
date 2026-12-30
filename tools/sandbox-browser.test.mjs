@@ -552,7 +552,7 @@ test('ring labels use the blueprint label colour', () => ringPage({ servers: 3, 
   assert.deepEqual(colours, ['ring-node rgb(234, 243, 255)', 'ring-tick rgb(234, 243, 255)']);
 }));
 
-import { stagePixels, notDrawn, blend, countColours } from './sandbox-browser.mjs';
+import { stagePixels, notDrawn, blend, countColours, decodePng } from './sandbox-browser.mjs';
 import { BLUEPRINT } from './template/sandbox/kit.js';
 import { BAND_OPACITY } from './template/sandbox/scenes/hash-ring.js';
 import { COLORS } from './template/sandbox/scenes/hash-ring.model.js';
@@ -1545,7 +1545,7 @@ function townView(width, height) {
   const right = [Math.cos(yaw), 0, -Math.sin(yaw)], up = [-Math.sin(pitch) * Math.sin(yaw), Math.cos(pitch), -Math.sin(pitch) * Math.cos(yaw)];
   const dot = (a, b) => a.reduce((sum, v, k) => sum + v * b[k], 0);
   const at = (x, y, z) => { const d = [x - TOWN_CENTER[0], y - TOWN_CENTER[1], z - TOWN_CENTER[2]]; return [width / 2 + px * dot(d, right), height / 2 - px * dot(d, up)]; };
-  return { px, at };
+  return { px, at, right, up };
 }
 const onFloor = q => (q / GEO.side - 0.5) * TOWN_SIDE;
 // Each cell's bar as the settled scene stands it: an empty cell is a flat tile.
@@ -1579,10 +1579,11 @@ const nearColour = (pixels, x, y, hex, reach) => {
 const townLabels = page => page.$$eval('.sandbox-stage .geo-value, .sandbox-stage .geo-missed', els => {
   const c = document.querySelector('.sandbox-stage canvas').getBoundingClientRect();
   return els.map(el => { const r = el.getBoundingClientRect(); return { kind: el.classList.contains('geo-value') ? 'value' : 'missed', text: el.textContent,
-    hidden: el.classList.contains('is-hidden'), x: (r.left + r.right) / 2 - c.left, y: (r.top + r.bottom) / 2 - c.top }; });
+    hidden: el.classList.contains('is-hidden'), x: (r.left + r.right) / 2 - c.left, y: (r.top + r.bottom) / 2 - c.top, w: r.width, h: r.height }; });
 });
 // A count only on each cell read that holds places, "N missed" only on each cell holding missed
-// places, and each label above its own bar's far or near edge (11 px above it on the page).
+// places, and each label just clear of its own bar's top on the page: 3 px above it, or 3 px to
+// its left or right, level with the top's middle or its lowest corner.
 async function cellLabelsMatch(page, model, where) {
   const view = townView(...await page.$eval('.sandbox-stage canvas', c => [c.getBoundingClientRect().width, c.getBoundingClientRect().height]));
   const bars = townBars(model), read = new Set(model.read()), missed = new Map(model.missedCells().map(c => [c.cell, c.missed]));
@@ -1591,11 +1592,13 @@ async function cellLabelsMatch(page, model, where) {
   const expected = bars.filter(b => textOf(b.i)).map(b => `${read.has(b.i) ? 'value' : 'missed'}:${textOf(b.i)}`);
   assert.deepEqual(sorted(labels.map(l => `${l.kind}:${l.text}`)), sorted(expected), `${where}: the labels on the cells`);
   for (const label of labels) {
-    const owner = bars.find(b => [-1, 1].some(side => {
-      const [x, y] = view.at(b.x, b.h, b.z + side * b.w / 2);
-      return Math.abs(label.x - x) <= 2 && Math.abs(label.y - (y - 11)) <= 2;
-    }));
-    assert.ok(owner, `${where}: "${label.text}" is not above any bar`);
+    const owner = bars.find(b => {
+      const [x, y] = view.at(b.x, b.h, b.z), [hx, hy] = [view.right, view.up].map(axis => b.w / 2 * (Math.abs(axis[0]) + Math.abs(axis[2])) * view.px);
+      const beside = hx + label.w / 2 + 3;
+      return [[0, -(hy + label.h / 2 + 3)], [-beside, 0], [beside, 0], [-beside, hy], [beside, hy]]
+        .some(([dx, dy]) => Math.abs(label.x - x - dx) <= 2 && Math.abs(label.y - y - dy) <= 2);
+    });
+    assert.ok(owner, `${where}: "${label.text}" is not beside any bar's top`);
     assert.equal(textOf(owner.i), label.text, `${where}: "${label.text}" is on cell ${owner.i}, which is ${read.has(owner.i) ? 'read' : missed.has(owner.i) ? 'missed' : 'neither read nor missed'}`);
     assert.equal(label.kind, read.has(owner.i) ? 'value' : 'missed', where);
   }
@@ -1672,6 +1675,76 @@ test('geo-cells outlines and labels the cells holding missed places, and drops b
   const moved = await accentOutsideRead(page, model);
   assert.ok(moved.stray <= 10, `no outline left behind: ${moved.stray} accent pixels outside the cells read`);
 }, WHOLE));
+
+// A bar's top face on the canvas: its four corners, in order round the face.
+const topFace = ({ at }, bar) => [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => at(bar.x + a * bar.w / 2, bar.h, bar.z + b * bar.w / 2));
+// Do a convex polygon and a box overlap? No separating axis among their edges' normals.
+function polygonMeetsBox(poly, box) {
+  const rect = [[box.left, box.top], [box.right, box.top], [box.right, box.bottom], [box.left, box.bottom]];
+  for (const shape of [poly, rect]) for (let k = 0; k < shape.length; k++) {
+    const [x1, y1] = shape[k], [x2, y2] = shape[(k + 1) % shape.length], nx = y1 - y2, ny = x2 - x1;
+    const a = poly.map(([x, y]) => x * nx + y * ny), b = rect.map(([x, y]) => x * nx + y * ny);
+    if (Math.max(...a) <= Math.min(...b) || Math.max(...b) <= Math.min(...a)) return false;
+  }
+  return true;
+}
+const toSegment = ([x, y], [x1, y1], [x2, y2]) => {
+  const dx = x2 - x1, dy = y2 - y1, t = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy)));
+  return Math.hypot(x - x1 - t * dx, y - y1 - t * dy);
+};
+// The accent pixels within 3 px of each missed cell's top-face edges, with the labels shown or
+// hidden, and the length of those edges on the canvas. A whole outline is about 2.5 px wide.
+async function outlinesSeen(page, model, labels) {
+  const canvas = await page.$('.sandbox-stage canvas');
+  const pixels = labels ? decodePng(Buffer.from(await canvas.screenshot({ captureBeyondViewport: false }))) : await stagePixels(page);
+  const view = townView(pixels.width, pixels.height), bars = townBars(model);
+  return model.missedCells().map(({ cell }) => {
+    const face = topFace(view, bars[cell]), edges = face.map((c, k) => [c, face[(k + 1) % 4]]);
+    const length = edges.reduce((sum, [a, b]) => sum + Math.hypot(b[0] - a[0], b[1] - a[1]), 0);
+    const xs = face.map(c => c[0]), ys = face.map(c => c[1]);
+    let seen = 0;
+    for (let y = Math.max(0, Math.floor(Math.min(...ys) - 4)); y <= Math.min(pixels.height - 1, Math.ceil(Math.max(...ys) + 4)); y++) {
+      for (let x = Math.max(0, Math.floor(Math.min(...xs) - 4)); x <= Math.min(pixels.width - 1, Math.ceil(Math.max(...xs) + 4)); x++) {
+        if (isColour(pixels, x, y, ACCENT, 6) && edges.some(([a, b]) => toSegment([x, y], a, b) <= 3)) seen++;
+      }
+    }
+    return { cell, length, seen };
+  });
+}
+// The visible cell labels that lie on a missed cell's top face or on the pin (its head and stalk).
+async function labelsOnOutlinesOrPin(page, model) {
+  const view = townView(...await page.$eval('.sandbox-stage canvas', c => [c.getBoundingClientRect().width, c.getBoundingClientRect().height]));
+  const bars = townBars(model), p = model.point(), x = onFloor(p.x), z = onFloor(p.y), big = Math.max(TOWN_HEAD[0] / view.px, TOWN_HEAD[1]);
+  const faces = model.missedCells().map(c => ({ name: `cell ${c.cell}'s outline`, poly: topFace(view, bars[c.cell]) }));
+  const [hx, top] = view.at(x, TOWN_TOP + big, z), [, tip] = view.at(x, TOWN_TOP, z), [, low] = view.at(x, TOWN_TOP / 4, z), half = big * 0.45 * view.px + 2;
+  const pin = [{ name: 'the pin\'s head', box: { left: hx - half, right: hx + half, top: top - half, bottom: tip } },
+    { name: 'the pin\'s stalk', box: { left: hx - 4, right: hx + 4, top: tip, bottom: low } }];
+  const hits = [];
+  for (const l of (await townLabels(page)).filter(l => !l.hidden)) {
+    const box = { left: l.x - l.w / 2 - 2, right: l.x + l.w / 2 + 2, top: l.y - l.h / 2 - 2, bottom: l.y + l.h / 2 + 2 };
+    for (const f of faces) if (polygonMeetsBox(f.poly, box)) hits.push(`"${l.text}" on ${f.name}`);
+    for (const q of pin) if (box.left < q.box.right && q.box.left < box.right && box.top < q.box.bottom && q.box.top < box.bottom) hits.push(`"${l.text}" on ${q.name}`);
+  }
+  return hits;
+}
+
+// The border entries open on their misses: each missed cell's outline must show round its bar's
+// top with every label in place, and no label may sit on it or on the pin. Where a label has no
+// room beside its outline, the outline wins and the label is dropped.
+for (const [width, height] of [[1200, 1000], [520, 900], [390, 844]]) {
+  test(`geo-cells keeps every label off the missed cells' outlines and off the pin, in the border start (${width} px)`, () => townPage('border', async (page, figure, model, t) => {
+    await page.$eval('.sandbox-stage', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await waitSettled(page);
+    assert.deepEqual(await labelsOnOutlinesOrPin(page, model), [], 'labels on an outline or on the pin');
+    // On the pixels: the labels take nothing from an outline, and each outline shows at least
+    // two fifths of its whole length (the pin and the circle, drawn on top, cross some of it).
+    const bare = await outlinesSeen(page, model, false), shown = await outlinesSeen(page, model, true);
+    shown.forEach(({ cell, length, seen }, k) => {
+      assert.ok(seen >= bare[k].seen - 4, `cell ${cell}'s outline: ${seen} accent pixels with the labels shown, ${bare[k].seen} without them`);
+      assert.ok(seen >= length, `cell ${cell}'s outline shows ${seen} accent pixels along ${length.toFixed(0)} px of edges`);
+    });
+  }, { width, height }));
+}
 
 for (const [width, height] of [[1200, 1000], [360, 740]]) {
   test(`the geo-cells search point shows where the model puts it, over the accent, the bars and the floor (${width} px)`, async () => {

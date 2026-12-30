@@ -66,7 +66,7 @@ export function mount(host, { kit, THREE, preset }) {
   for (let k = 0; k < normal.length; k += 3) shade.fill(normal[k + 1] > 0.5 ? 1 : Math.abs(normal[k + 2]) > 0.5 ? 0.8 : 0.64, k, k + 3);
   box.setAttribute('color', new THREE.Float32BufferAttribute(shade, 3));
   const bars = many(box, MOST, new THREE.MeshBasicMaterial({ vertexColors: true }));
-  const slots = Array.from({ length: MOST }, (_, i) => ({ i, x: 0, z: 0, h: 0, side: -1, label: null }));
+  const slots = Array.from({ length: MOST }, (_, i) => ({ i, x: 0, z: 0, h: 0, spot: 0, label: null }));
 
   // ---- the cells holding missed places: the twelve edges of each one's bar, as accent beams ----
   const piece = () => new THREE.BoxGeometry(1, 1, 1);
@@ -99,7 +99,7 @@ export function mount(host, { kit, THREE, preset }) {
     pole.position.copy(corners.reduce((a, b) => (b.dot(right) < a.dot(right) ? b : a)));
     pole.updateMatrixWorld();
   };
-  const lift = () => 11 / px / Math.max(0.3, Math.sqrt(1 - eye.y ** 2));   // a label sits this far above what it names
+  const lift = () => 11 / px / Math.max(0.3, Math.sqrt(1 - eye.y ** 2));   // the scale's name sits this far above its post
   const scaleAt = at => at.copy(pole.position).setY(TALL + lift()).addScaledVector(right, (scale.el.offsetWidth / 2 + 2) / px);
   const scale = stage.label('', 'sandbox-plate geo-scale', () => scaleAt(v));
   // The pin's name sits just above its head, or, where that would cover the scale's name, above
@@ -125,9 +125,18 @@ export function mount(host, { kit, THREE, preset }) {
   let seen = -1, n = 0, counts = [], read = new Set(), missed = new Map(), full = 1, busy = true, snap = true;
   const ease = stage.easing(RATE), toward = ease.to;
   const across = () => SIDE / n * FILL;
-  // A cell's label sits above its bar's far edge, or above its near edge where the far one is taken.
-  const anchor = (s, side, at = v) => at.set(s.x, s.h + lift(), s.z + side * across() / 2);
-  const above = s => anchor(s, s.side);
+  // A bar's top seen from the reader: half its width and half its height on the page, in pixels.
+  const halfTop = () => [right, up].map(axis => across() / 2 * (Math.abs(axis.x) + Math.abs(axis.z)) * px);
+  // A cell's label sits just clear of its bar's top: above it, else beside it on the left or the
+  // right, level with the top's middle or with its lowest corner. It never lies on the top or the
+  // bar, so it never covers the bar's outline.
+  const BESIDE = [[0, 1], [-1, 0], [1, 0], [-1, -1], [1, -1]];
+  const place = (s, k, at = v) => {
+    const [hx, hy] = halfTop(), el = s.label.el, [a, b] = BESIDE[k];
+    const dx = a * (hx + el.offsetWidth / 2 + 3), dy = b > 0 ? hy + el.offsetHeight / 2 + 3 : b * hy;
+    return at.set(s.x, s.h, s.z).addScaledVector(right, dx / px).addScaledVector(up, dy / px);
+  };
+  const above = s => place(s, s.spot);
 
   // A cell the search read carries its count, and a cell holding missed places says how many, at
   // the coarser cuts only. Any other cell's height and the scale say enough. A label that would be
@@ -160,32 +169,33 @@ export function mount(host, { kit, THREE, preset }) {
   let page = null;
   const onPage = at => (q.copy(at).project(cam), [page.left + (q.x + 1) / 2 * page.width, page.top + (1 - q.y) / 2 * page.height]);
   const meets = (a, k) => a.left < k.right && k.left < a.right && a.top < k.bottom && k.top < a.bottom;
+  const around = (x, y, rx, ry) => ({ left: x - rx, right: x + rx, top: y - ry, bottom: y + ry });
   // A label is hidden where a nearer bar stands in front of it, or where it would cover what wins:
-  // the scale, the pin's name, its head and its foot, then the cells read, then the cells nearer
-  // the reader. Reads where the last frame put them; a label that moves to its near edge is
-  // measured there by moving its box as far as its anchor moves on the page.
+  // the scale, the pin's name, the whole pin, the top of every bar holding missed places (its
+  // outline), then the cells read, then the cells nearer the reader. Each spot a label tries is
+  // worked out from the scene and the label's size alone, never from where it was, so the choice
+  // cannot swing back and forth; a label with no free spot is dropped and the outlines stay.
   function declutter() {
     const values = slots.filter(s => s.label);
     if (!values.length || !cam) return;
     page = stage.el.getBoundingClientRect();
-    const w = across() / 2, big = size(HEAD), half = (big * 0.45 + size(EDGE)) * px + 3;
-    const [x, top] = onPage(mark.set(now.x, TOP + big, now.z)), [, tip] = onPage(mark.setY(TOP)), [fx, fy] = onPage(mark.setY(0));
+    const w = across() / 2, big = size(HEAD), rim = size(EDGE), half = (big * 0.45 + rim) * px + 3, [hx, hy] = halfTop(), t = Math.min(size(OUTLINE), w * 2 / 3) * px;
+    const [x, top] = onPage(mark.set(now.x, TOP + big, now.z)), [, tip] = onPage(mark.setY(TOP)), [, fy] = onPage(mark.setY(0));
     const kept = [scale.el.getBoundingClientRect(), tag.el.getBoundingClientRect(),
-      { left: x - half, right: x + half, top: top - half, bottom: tip + 3 }, { left: fx - 8, right: fx + 8, top: fy - 8, bottom: fy + 8 }];
+      { left: x - half, right: x + half, top: top - half, bottom: tip + 3 }, around(x, (tip + fy) / 2, (size(NEEDLE) / 2 + rim) * px + 3, (fy - tip) / 2 + 8)];
+    for (const i of missed.keys()) kept.push(around(...onPage(mark.set(slots[i].x, slots[i].h, slots[i].z)), hx + t, hy + t));
     const depth = s => s.x * eye.x + s.z * eye.z;
     values.sort((a, b) => read.has(b.i) - read.has(a.i) || depth(b) - depth(a));
     let moved = false;
     for (const s of values) {
-      const r = s.label.el.getBoundingClientRect(), [ax, ay] = onPage(above(s));
-      const side = [-1, 1].find(side => {
-        const [bx, by] = onPage(anchor(s, side, p)), dx = bx - ax, dy = by - ay;
-        const box = { left: r.left + dx, right: r.right + dx, top: r.top + dy, bottom: r.bottom + dy };
-        if (slots.some(b => b.i < n * n && b !== s && b.h > p.y && blocks(b, p, w)) || kept.some(k => meets(box, k))) return false;
+      const k = BESIDE.findIndex((_, k) => {
+        const box = around(...onPage(place(s, k, p)), s.label.el.offsetWidth / 2, s.label.el.offsetHeight / 2);
+        if (slots.some(b => b.i < n * n && b !== s && b.h > p.y && blocks(b, p, w)) || kept.some(o => meets(box, o))) return false;
         kept.push(box);
         return true;
       });
-      s.label.el.classList.toggle('is-hidden', !side);
-      if (side && side !== s.side) { s.side = side; moved = true; }
+      s.label.el.classList.toggle('is-hidden', k < 0);
+      if (k >= 0 && k !== s.spot) { s.spot = k; moved = true; }
     }
     if (moved) stage.invalidate();   // draw the labels where they moved to
   }
