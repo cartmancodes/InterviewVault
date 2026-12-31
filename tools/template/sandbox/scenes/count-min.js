@@ -4,6 +4,7 @@
 // labelled. Controls change only the model. Every frame the picture reads the model and
 // moves toward it.
 import { BLUEPRINT, ACCENT } from '../kit.js';
+import { counted, capital } from '../model.js';
 import { create, describe, tallyRows, LIMITS } from './count-min.model.js';
 
 const ROW = 6.4;            // a row's columns share this length...
@@ -15,34 +16,22 @@ const TALL = 3;             // full height: a counter at the model's scaleTop() 
 const FLAT = 0.03;          // an empty counter is a flat tile
 const AT = { x: -0.1, z: 1.3 };   // where the grid sits, so the bars and row names are centred in the home view
 const RATE = 12;            // easing per second
-const RADIUS = 4, ACROSS = RADIUS * 8 / 3;   // the stage frames this radius, so a 4:3 view is this many units across
 const DIGIT = 7, PAD = 8;   // a value label is about this many pixels per digit, plus its padding
 const WIDE = LIMITS.widthStops.at(-1), ROWS = LIMITS.depthStops.at(-1);
 
-const counted = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-const capital = word => word[0].toUpperCase() + word.slice(1);
 const colStep = w => Math.min(STEP, ROW / w);
 const laneStep = d => Math.min(LANE, DEEP / d);
 const named = s => `${counted(s.depth, 'row')} of ${counted(s.width, 'counter')}. Each bar's height is its counter, on a scale where full height is ${s.scaleTop()}. The controls and totals below describe it.`;
 
 export function mount(host, { kit, THREE, preset }) {
   const load = create(preset);
-  const stage = kit.stage(host, { label: named(load), radius: RADIUS, floor: 'grid' });
-  const made = [];
-  const own = resource => (made.push(resource), resource);
+  const stage = kit.stage(host, { label: named(load), radius: 4, floor: 'grid' });
+  const own = kit.own, perUnit = stage.perUnit;
   const m = new THREE.Matrix4(), v = new THREE.Vector3(), eye = new THREE.Vector3(0, 1, 0), right = new THREE.Vector3(), up = new THREE.Vector3(), spot = new THREE.Vector3();
   const ink = new THREE.Color(BLUEPRINT.line), accent = new THREE.Color(ACCENT);
-  const perUnit = () => stage.el.clientWidth / ACROSS;   // pixels per world unit
 
   // ---- rows: a pale pad on the floor with an outline, one per hash ----
-  const padShape = own(new THREE.BoxGeometry(1, 0.02, 1));
-  const padFill = own(new THREE.MeshBasicMaterial({ color: '#FFFFFF', transparent: true, opacity: 0.1, depthWrite: false }));
-  const padEdges = own(new THREE.EdgesGeometry(padShape)), padLine = own(new THREE.LineBasicMaterial({ color: BLUEPRINT.line }));
-  const rows = Array.from({ length: ROWS }, (_, r) => {
-    const fill = new THREE.Mesh(padShape, padFill), edge = new THREE.LineSegments(padEdges, padLine);
-    stage.scene.add(fill, edge);
-    return { r, fill, edge, z: AT.z, length: 0, deep: 0, label: null };
-  });
+  const rows = Array.from({ length: ROWS }, (_, r) => ({ r, ...stage.pad({ opacity: 0.1 }), z: AT.z, length: 0, deep: 0, label: null }));
 
   // ---- counters: one instanced box per cell of the largest grid. The top keeps the
   // colour, the sides are shaded, so a bar reads as a solid. ----
@@ -90,7 +79,7 @@ export function mount(host, { kit, THREE, preset }) {
     right.set(eye.z, 0, -eye.x).normalize();
     return at.set(post.position.x, TALL + 11 / perUnit() / 0.81, post.position.z).addScaledVector(right, (scale.el.offsetWidth / 2 + 2) / perUnit());
   };
-  const scale = stage.label('', 'cm-scale', () => scaleAt(v));
+  const scale = stage.label('', 'sandbox-plate cm-scale', () => scaleAt(v));
 
   // ---- the estimate: a label over its own bar, raised clear of every other bar, with a leader down to it ----
   const leader = line(new Float32Array(6), ACCENT, true);
@@ -98,18 +87,14 @@ export function mount(host, { kit, THREE, preset }) {
 
   // ---- view state, chased toward the model every frame ----
   let seen = -1, cells = [], probed = [], low = 0, unit = 1, biggest = 0, showValues = null;
-  let busy = true, snap = true, moving = false;
-  const toward = (value, goal, dt, near = 0.002) => {
-    if (snap || Math.abs(goal - value) < near) return goal;
-    moving = true;
-    return goal + (value - goal) * Math.exp(-RATE * dt);
-  };
+  let busy = true, snap = true;
+  const ease = stage.easing(RATE), toward = ease.to;
   const goalX = c => AT.x + (c - (load.width - 1) / 2) * colStep(load.width);
   const goalZ = r => AT.z + (r - (load.depth - 1) / 2) * laneStep(load.depth);
   // A label sits just above the back edge of a bar's top, however large the stage.
   const lift = () => 11 / perUnit() / 0.81;
   const above = s => v.set(s.x, s.h + lift(), s.z - s.deep / 2);
-  const estimate = stage.label('', 'cm-estimate', () => { const s = slots[low * WIDE + probed[low]]; return v.set(s.x, s.h + raise, s.z); });
+  const estimate = stage.label('', 'sandbox-plate cm-estimate', () => { const s = slots[low * WIDE + probed[low]]; return v.set(s.x, s.h + raise, s.z); });
 
   // A counter's value is shown on its bar while the widest value fits between neighbours.
   const fits = () => load.width < WIDE && colStep(load.width) * 0.85 * perUnit() >= String(biggest).length * DIGIT + PAD;
@@ -117,7 +102,7 @@ export function mount(host, { kit, THREE, preset }) {
     showValues = fits();
     for (const s of slots) {
       const on = showValues && s.r < load.depth && s.c < load.width && !(s.r === low && s.c === probed[low]);
-      if (on && !s.label) s.label = stage.label('', 'cm-value', () => above(s));
+      if (on && !s.label) s.label = stage.label('', 'sandbox-plate cm-value', () => above(s));
       else if (!on && s.label) { s.label.remove(); s.label = null; }
       if (s.label) s.label.el.textContent = String(cells[s.r][s.c]);
     }
@@ -192,7 +177,7 @@ export function mount(host, { kit, THREE, preset }) {
     for (const row of rows) {
       const on = row.r < load.depth;
       if (on && !row.label) {
-        row.label = stage.label(`hash ${row.r + 1}`, 'cm-row', () => v.set(goalX(0) - colStep(load.width) / 2 - 34 / perUnit() / 0.85, 0, row.z));
+        row.label = stage.label(`hash ${row.r + 1}`, 'sandbox-plate cm-row', () => v.set(goalX(0) - colStep(load.width) / 2 - 34 / perUnit() / 0.85, 0, row.z));
       } else if (!on && row.label) {
         row.label.remove();
         row.label = null;
@@ -207,7 +192,7 @@ export function mount(host, { kit, THREE, preset }) {
     if (!busy && seen === load.version) { placeEstimate(); return false; }   // only the view may have turned
     if (seen !== load.version) rebuild();
     snap ||= stage.reducedMotion;
-    moving = false;
+    ease.begin(snap);
     const length = colStep(load.width) * load.width;
     for (const row of rows) {
       const on = row.r < load.depth;
@@ -242,7 +227,7 @@ export function mount(host, { kit, THREE, preset }) {
     bars.instanceColor.needsUpdate = true;
     placeEstimate();
     snap = false;
-    busy = moving;
+    busy = ease.moving;
     return true;   // one more frame after the last move, so the labels are sorted where they ended
   });
 
@@ -273,9 +258,7 @@ export function mount(host, { kit, THREE, preset }) {
     act();
     tally.set(tallyRows(load));
     status.set(describe(load));
-    const full = load.events >= LIMITS.maxEvents;
-    if (full && document.activeElement === count) reset.focus();   // the pressed button goes dead, so keep the keyboard nearby
-    count.disabled = full;
+    controls.limit(count, load.events >= LIMITS.maxEvents, reset);
     offer();
     stage.el.setAttribute('aria-label', named(load));
     stage.invalidate();
@@ -291,9 +274,6 @@ export function mount(host, { kit, THREE, preset }) {
   change(() => {});
 
   return {
-    dispose() {
-      for (const resource of made) resource.dispose();
-      stage.dispose();
-    },
+    dispose() { stage.dispose(); },
   };
 }

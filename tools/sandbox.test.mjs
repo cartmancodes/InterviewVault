@@ -413,6 +413,9 @@ import { loadSandboxes } from './sandbox-registry.mjs';
 
 const VIDEOS = { width: 16, depth: 4, events: 400, noun: 'video' };
 const CORE_SHARDS = { labels: { hash: 'Hash of user_id', time: 'Range on created_at', category: 'Country' } };
+// At 1 km the border spot misses about half the places inside the radius; the scene's seed is
+// not typical there, so the entries carry the one the rule picks.
+const BORDER = { neighbours: false, spot: 'border', radius: 1, seed: 'seed-1' };
 
 test('the shipped registry is valid and names its figures, in order', () => {
   const map = loadSandboxes(fileURLToPath(new URL('..', import.meta.url)));
@@ -434,6 +437,11 @@ test('the shipped registry is valid and names its figures, in order', () => {
     ['count-min-top-k-answer', 'count-min', VIDEOS],
     ['count-min-top-k-breakdown', 'count-min', VIDEOS],
     ['hnsw-vector-databases', 'hnsw', {}],
+    ['geo-cells-yelp', 'geo-cells', {}],
+    ['geo-cells-proximity-search', 'geo-cells', BORDER],
+    ['geo-cells-database-indexing', 'geo-cells', BORDER],
+    ['lsm-deep-notes', 'lsm', {}],
+    ['lsm-database-indexing', 'lsm', { compaction: false }],
   ]);
   const words = Object.fromEntries([...map.values()].map(e => [e.id, [e.title, e.description]]));
   // That figure has one key, so it offers no choice of key.
@@ -462,6 +470,25 @@ test('the shipped registry is valid and names its figures, in order', () => {
   assert.deepEqual(words['hnsw-vector-databases'], ['Search the layers yourself',
     'Change how widely the search looks, switch the upper layers off, add vectors, and see how many true neighbours each search finds.']);
   assert.deepEqual([...map.values()].filter(e => e.scene === 'hnsw').map(e => e.asset), ['LLD/SystemDesign/DeepDives/assets/JqaHLdNkHTqE.43lcocqfv44v7.svg']);
+  // A caption offers a switch the other way from where the entry's start state has it, never the
+  // way it already is.
+  const startOf = id => [...map.values()].find(e => e.id === id).preset;
+  // Each page's geohash image shows how a geohash is built, so each gets a generated figure.
+  for (const id of ['geo-cells-yelp', 'geo-cells-proximity-search', 'geo-cells-database-indexing']) {
+    const on = createTown(startOf(id)).neighbours;
+    assert.deepEqual(words[id], ['Search the cells yourself', `Change the cell size and the radius, switch the neighbouring cells ${on ? 'off' : 'on'}, and move the search point.`], id);
+    assert.equal(map.get(`content/visuals/sandbox-${id}.svg`)?.id, id, `${id} is a generated figure`);
+  }
+  assert.deepEqual(['geo-cells-yelp', 'geo-cells-proximity-search'].map(id => words[id][1].match(/cells (on|off),/)[1]), ['off', 'on']);
+  // Data Indexing has no image of the tree's files, so it gets a generated figure; Database
+  // Indexing's own LSM image shows a memtable flushed to SSTables, so it is swapped.
+  for (const id of ['lsm-deep-notes', 'lsm-database-indexing']) {
+    const on = createTree(startOf(id)).compaction;
+    assert.deepEqual(words[id], ['Fill the tree yourself', `Write keys, read one back, change the memtable size and switch compaction ${on ? 'off' : 'on'}.`], id);
+  }
+  assert.deepEqual(['lsm-deep-notes', 'lsm-database-indexing'].map(id => words[id][1].match(/compaction (on|off)\./)[1]), ['off', 'on']);
+  assert.deepEqual([...map.values()].filter(e => e.scene === 'lsm').map(e => e.asset),
+    ['content/visuals/sandbox-lsm-deep-notes.svg', 'LLD/SystemDesign/CoreConcepts/assets/jrlp5dG9G_Yx.2y5dforf83vye.svg']);
 });
 
 import { version as esbuildVersion } from 'esbuild';
@@ -486,9 +513,9 @@ test('the export list holds no three.js name the sandbox does not use', () => {
   assert.deepEqual(exported.filter(name => !used.has(name)), []);
 });
 
-test('kit, stylesheet and seeded stay within budget', () => {
+test('kit, stylesheet, seeded and model stay within budget', () => {
   const shared = sandboxFiles().filter(f => path.dirname(f) === SANDBOX_SOURCE && path.basename(f) !== 'loader.js');
-  assert.deepEqual(shared.map(f => path.basename(f)).sort(), ['kit.js', 'sandbox.css', 'seeded.js']);
+  assert.deepEqual(shared.map(f => path.basename(f)).sort(), ['kit.js', 'model.js', 'sandbox.css', 'seeded.js']);
   const total = shared.reduce((sum, f) => sum + gz(f), 0);
   assert.ok(total <= 10240, `${total} bytes gzip`);
 });
@@ -674,6 +701,8 @@ test('the dev harness takes its preset from a named entry, and says which id it 
 });
 
 import { posterFor, POSTERS } from './sandbox-posters.mjs';
+import { LIMITS as geoLimits, create as createTown } from './template/sandbox/scenes/geo-cells.model.js';
+import { create as createTree } from './template/sandbox/scenes/lsm.model.js';
 
 const decode = text => text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
 const digits = text => (text.match(/\d+/g) ?? []).map(Number);
@@ -748,6 +777,92 @@ const FIGURE_CHECKS = {
     assert.deepEqual(top.map(t => t.words), rows, `${e.id}: the top five`);
     return [...values, ...labels, ...names, ...top];
   },
+  'geo-cells'(e, svg, start, rows, desc) {
+    const n = start.perSide(), counts = start.counts(), most = Math.max(...counts), p = start.point();
+    // The map: one square per cell, row by row from the corner, each shaded by its count.
+    const squares = rectsOf(svg).filter(r => r.fill === BLUEPRINT.line && /fill-opacity/.test(r.extra));
+    assert.equal(squares.length, n * n, `${e.id}: one square per cell`);
+    const [left, top] = [squares[0].x, squares[0].y], side = squares[0].w, k = side * n / geoLimits.side;   // pixels per km
+    squares.forEach((r, i) => {
+      assert.deepEqual([r.x, r.y, r.w, r.h].map(v => Math.round(v)), [left + (i % n) * side, top + Math.floor(i / n) * side, side, side].map(v => Math.round(v)), `${e.id}: cell ${i} out of place`);
+      const shade = Number(r.extra.match(/fill-opacity="([\d.]+)"/)[1]);
+      assert.ok(Math.abs(shade - 0.2 * counts[i] / most) < 0.001, `${e.id}: cell ${i} is shaded ${shade} for ${counts[i]} places`);
+    });
+    // Each cell's count, inside its own square.
+    const values = textsAt(svg, 17);
+    assert.equal(values.length, n * n, `${e.id}: one number per cell`);
+    values.forEach((t, i) => {
+      const col = Math.floor((t.x - left) / side), row = Math.floor((t.y - top) / side);
+      assert.equal(row * n + col, i, `${e.id}: "${t.words}" sits in the wrong cell`);
+      assert.equal(Number(t.words), counts[i], `${e.id}: cell ${i}'s count`);
+    });
+    // The cells the search reads, and only they, are outlined in the accent (not only tinted).
+    const cellOf = r => Math.floor((r.y - top) / side) * n + Math.floor((r.x - left) / side);
+    const accent = rectsOf(svg).filter(r => /stroke="#FFD808"/.test(r.extra) && r.x >= left && r.y >= top && r.x < left + side * n && r.y < top + side * n);
+    const outlined = accent.filter(r => !/stroke-dasharray/.test(r.extra));
+    assert.deepEqual(outlined.map(cellOf), start.read(), `${e.id}: the cells read`);
+    assert.ok(outlined.every(r => r.fill === 'none' && /stroke-width="4"/.test(r.extra)), `${e.id}: the cells read are outlined`);
+    // The cells holding places the search missed, and only they, are outlined with a dashed line,
+    // so they read without colour, and each says how many it missed.
+    const dashed = accent.filter(r => /stroke-dasharray/.test(r.extra)), missed = start.missedCells();
+    assert.deepEqual(dashed.map(cellOf), missed.map(c => c.cell), `${e.id}: the cells holding missed places`);
+    assert.ok(dashed.every(r => r.fill === 'none'), `${e.id}: the missed cells are outlined, not filled`);
+    const misses = textsAt(svg, 13);
+    assert.deepEqual(misses.map(t => [Math.floor((t.y - top) / side) * n + Math.floor((t.x - left) / side), t.words]), missed.map(c => [c.cell, `${c.missed} missed`]), `${e.id}: each missed cell's label, in its cell`);
+    if (missed.length) assert.ok(/dashed yellow/.test(desc), `${e.id}: the description names the dashed cells`);
+    // The search point, and the radius round it, where the model puts them.
+    const circles = [...svg.matchAll(/<circle cx="([\d.]+)" cy="([\d.]+)" r="([\d.]+)"([^>]*)\/>/g)].map(m => ({ x: Number(m[1]), y: Number(m[2]), r: Number(m[3]), extra: m[4] }));
+    const near = (a, b) => Math.abs(a - b) <= 0.1;
+    const point = circles.filter(c => /fill="#FFD808"/.test(c.extra) && near(c.x, left + p.x * k) && near(c.y, top + p.y * k));
+    assert.equal(point.length, 1, `${e.id}: the search point`);
+    const rings = circles.filter(c => /fill="none"/.test(c.extra) && near(c.x, point[0].x) && near(c.y, point[0].y));
+    assert.ok(rings.length > 0 && rings.every(c => near(c.r, start.radius * k)), `${e.id}: the ${start.radius} km radius round the point`);
+    assert.ok(rings.some(c => /stroke-dasharray/.test(c.extra)), `${e.id}: the radius is dashed, not only coloured`);
+    return [...values, ...misses];
+  },
+  lsm(e, svg, start) {
+    const levels = start.levels(), held = start.memtableKeys().length, full = Math.max(start.memtable, ...levels.flat().map(f => f.keys));
+    // One row for the memtable, then one per level, level 0 first, each named at its baseline.
+    const names = textsAt(svg, 19);
+    assert.deepEqual(names.map(t => t.words), ['Memtable', ...levels.map((_, l) => `Level ${l}`)], `${e.id}: row names`);
+    assert.deepEqual(names.map(t => t.y), [...names.map(t => t.y)].sort((a, b) => a - b), `${e.id}: rows out of order`);
+    const near = (a, b) => Math.abs(a - b) <= 0.2;
+    const rowOf = r => names.findIndex(n => near(r.y + r.h, n.y));
+    // The memtable: an outline as tall as the keys it flushes at, a bar inside it as tall as the keys it holds.
+    const outlines = rectsOf(svg).filter(r => r.fill === 'none');
+    assert.equal(outlines.length, 1, `${e.id}: one outline, the memtable's`);
+    const [outline] = outlines, unit = outline.h / start.memtable;
+    assert.equal(rowOf(outline), 0, `${e.id}: the outline stands on the memtable's row`);
+    const bars = rectsOf(svg).filter(r => r.fill === BLUEPRINT.line && rowOf(r) >= 0);
+    const inRow = k => bars.filter(b => rowOf(b) === k).sort((a, b) => a.x - b.x);
+    const memBars = inRow(0);
+    assert.deepEqual(memBars.map(b => Math.round(b.h / unit * 10) / 10), held ? [held] : [], `${e.id}: the memtable's bar`);
+    for (const b of memBars) assert.ok(b.x >= outline.x && b.x + b.w <= outline.x + outline.w, `${e.id}: the memtable's bar is inside its outline`);
+    // Each level's files, oldest on the left, as tall as their keys on the memtable's scale, each
+    // with its count just above its own bar.
+    const counts = textsAt(svg, 16), placed = [];
+    const over = b => counts.filter(t => t.x > b.x && t.x < b.x + b.w && t.y < b.y && t.y > b.y - 30);
+    levels.forEach((files, l) => {
+      const row = inRow(l + 1);
+      assert.deepEqual(row.map(b => Math.round(b.h / unit * 10) / 10), files.map(f => f.keys), `${e.id}: level ${l}'s bars`);
+      row.forEach((b, i) => {
+        const said_ = over(b);
+        assert.deepEqual(said_.map(t => t.words), [String(files[i].keys)], `${e.id}: level ${l} file ${i + 1}'s count`);
+        placed.push(...said_);
+      });
+    });
+    assert.equal(placed.length, counts.length - 1, `${e.id}: a count that sits on no file`);
+    // The memtable says what it holds and when it flushes, above its outline.
+    const memText = counts.filter(t => !placed.includes(t));
+    assert.deepEqual(memText.map(t => t.words), [`${held} of ${start.memtable} keys`], `${e.id}: the memtable's words`);
+    assert.ok(memText[0].x >= outline.x && memText[0].x <= outline.x + outline.w && memText[0].y < outline.y, `${e.id}: the memtable's words sit above its outline`);
+    // One scale for every bar, and the figure says what full height is.
+    const tallest = Math.max(outline.h, ...bars.map(b => b.h));
+    assert.ok(near(tallest, full * unit), `${e.id}: the tallest mark is ${tallest} for ${full} keys`);
+    const scale = textsAt(svg, 17);
+    assert.deepEqual(scale.map(t => t.words), [`Each bar is as tall as the keys it holds, on one scale: full height is ${full} keys.`], `${e.id}: the scale`);
+    return [...names, ...placed, ...memText, ...scale];
+  },
 };
 
 // A figure that stands in for a sandbox where the page had no image: written by
@@ -756,7 +871,8 @@ test('every generated figure matches its model', async () => {
   const root = fileURLToPath(new URL('..', import.meta.url));
   const entries = JSON.parse(fs.readFileSync(path.join(root, 'content/visuals/sandboxes.json'), 'utf8'));
   const generated = entries.filter(e => e.asset === `content/visuals/sandbox-${e.id}.svg`);
-  assert.deepEqual(generated.map(e => e.id), ['shard-load-deep-notes', 'shard-load-kafka', 'count-min-big-data', 'count-min-top-k-answer', 'count-min-top-k-breakdown']);
+  assert.deepEqual(generated.map(e => e.id), ['shard-load-deep-notes', 'shard-load-kafka', 'count-min-big-data', 'count-min-top-k-answer', 'count-min-top-k-breakdown',
+    'geo-cells-yelp', 'geo-cells-proximity-search', 'geo-cells-database-indexing', 'lsm-deep-notes']);
   assert.deepEqual(fs.readdirSync(path.join(root, 'content/visuals')).filter(f => f.startsWith('sandbox-')).sort(),
     generated.map(e => `sandbox-${e.id}.svg`).sort(), 'every sandbox-*.svg belongs to an entry');
   for (const e of generated) {
@@ -783,18 +899,104 @@ test('every generated figure matches its model', async () => {
     }
   }
   assert.equal(posterFor({ ...generated[0], asset: 'LLD/SystemDesign/CoreConcepts/assets/yGa07BWkF-vk.1vvt68f120_0m.svg' }), null);
-  assert.deepEqual(Object.keys(POSTERS), ['shard-load', 'count-min']);
-  // A figure cannot be used, so it never carries the prompt that asks the reader to use the
-  // controls, whatever that prompt says for the entry's preset (swapped entries included).
-  for (const e of entries.filter(x => POSTERS[x.scene])) {
-    const svg = POSTERS[e.scene](e), model = await import(`./template/sandbox/scenes/${e.scene}.model.js`);
-    const prompt = model.describe(model.create(e.preset)).rest.split(/(?<=\.) /).at(-1);
-    assert.match(prompt, /watch the/, `${e.id}: the start state ends with no prompt`);
-    assert.ok(!decode(svg).includes(prompt) && !/watch the/.test(svg), `${e.id}: the figure keeps the prompt "${prompt}"`);
-  }
+  assert.deepEqual(Object.keys(POSTERS), ['shard-load', 'count-min', 'geo-cells', 'lsm']);
   assert.throws(() => posterFor({ id: 'x', scene: 'no-such-scene', asset: 'content/visuals/sandbox-x.svg', preset: {} }), /no-such-scene/);
+});
+
+// A figure cannot be used, so it never carries the prompt that asks the reader to use the
+// controls, whatever that prompt says for the entry's preset (swapped entries included), and
+// it keeps every other start sentence.
+test('a generated figure drops exactly its model\'s prompt', async () => {
+  const entries = JSON.parse(fs.readFileSync(new URL('../content/visuals/sandboxes.json', import.meta.url), 'utf8'));
+  for (const e of entries.filter(x => POSTERS[x.scene])) {
+    const model = await import(`./template/sandbox/scenes/${e.scene}.model.js`);
+    const start = model.create(e.preset), { rest } = model.describe(start), ask = model.prompt(start);
+    assert.ok(ask, `${e.id}: the start state has no prompt`);
+    assert.ok(rest.endsWith(ask), `${e.id}: the start sentences do not end with "${ask}"`);
+    const svg = decode(POSTERS[e.scene](e)), desc = svg.match(/<desc\b[^>]*>([^<]*)<\/desc>/)[1];
+    assert.ok(!desc.includes(ask) && !svg.includes(ask), `${e.id}: the figure keeps the prompt "${ask}"`);
+    assert.ok(desc.includes(rest.slice(0, -ask.length).trimEnd()), `${e.id}: the description lacks the start sentences before the prompt`);
+  }
+});
+
+// The prompt closes the start sentences and only those: once the reader has changed
+// something, the status no longer asks them to.
+test('every contract model\'s prompt closes its start sentences, and only those', async () => {
+  const act = { 'shard-load': s => s.send(), 'count-min': s => s.count(), hnsw: s => s.nextQuery(), 'geo-cells': s => s.moveSpot(), lsm: s => s.write() };
+  for (const [scene, change] of Object.entries(act)) {
+    const model = await import(`./template/sandbox/scenes/${scene}.model.js`);
+    const s = model.create();
+    assert.ok(model.prompt(s), `${scene}: no prompt at the start`);
+    assert.ok(model.describe(s).rest.endsWith(` ${model.prompt(s)}`), `${scene}: the start sentences do not end with the prompt`);
+    change(s);
+    assert.equal(model.prompt(s), '', `${scene}: a prompt after a change`);
+    s.reset();
+    assert.ok(model.describe(s).rest.endsWith(` ${model.prompt(s)}`) && model.prompt(s), `${scene}: no prompt after reset`);
+  }
+});
+
+test('wrap ends on a word longer than the line', async () => {
+  const { wrap } = await import('./sandbox-posters.mjs');
+  const sentence = `a ${'x'.repeat(50)}`, pieces = wrap(sentence, 20);
+  assert.ok(pieces.every(piece => piece.length <= 20), JSON.stringify(pieces));
+  assert.equal(pieces.join('').replace(/ /g, ''), sentence.replace(/ /g, ''));
+  // A sentence with room to break still breaks at a space.
+  assert.deepEqual(wrap('one two three four', 9), ['one two', 'three', 'four']);
+});
+
+test('model helpers: counted, capital, within and checkPreset', async () => {
+  const { counted, capital, within, checkPreset } = await import('./template/sandbox/model.js');
+  assert.equal(counted(1, 'file'), '1 file');
+  assert.equal(counted(3, 'file'), '3 files');
+  assert.equal(counted(0, 'file'), '0 files');
+  assert.equal(capital('shard'), 'Shard');
+  within([1, 2, 4], 2, 'width');
+  assert.throws(() => within([1, 2, 4], 3, 'width'), { name: 'RangeError', message: 'width must be one of 1, 2, 4' });
+  checkPreset('lsm', {}, ['a']);
+  checkPreset('lsm', { a: 1, b: 2 }, ['a', 'b']);
+  checkPreset('lsm', Object.create(null), ['a']);
+  for (const bad of [null, [], 'a', 3, new Date(0)]) {
+    assert.throws(() => checkPreset('lsm', bad, ['a']), { name: 'RangeError', message: 'lsm preset must be a plain object' }, String(bad));
+  }
+  assert.throws(() => checkPreset('lsm', { a: 1, c: 2, d: 3 }, ['a', 'b']), { name: 'RangeError', message: 'unknown lsm preset field: c, d' });
+});
+
+test('every contract model takes its helpers from model.js', async () => {
+  for (const scene of ['shard-load', 'count-min', 'hnsw', 'geo-cells', 'lsm']) {
+    const source = fs.readFileSync(path.join(SCENES, `${scene}.model.js`), 'utf8');
+    for (const copy of ['const counted', 'const capital', 'const within', 'const plain']) {
+      assert.ok(!source.includes(copy), `${scene}.model.js keeps its own ${copy.slice(6)}`);
+    }
+    assert.match(source, /from '\.\.\/model\.js'/, `${scene}.model.js does not import model.js`);
+  }
+  // The ring still exports counted, and it is the shared one.
+  const shared = await import('./template/sandbox/model.js');
+  assert.equal((await import('./template/sandbox/scenes/hash-ring.model.js')).counted, shared.counted);
+});
+
+test('no scene keeps its own dispose list, easing or pixel scale', () => {
+  for (const scene of sceneNames()) {
+    const source = fs.readFileSync(path.join(SCENES, `${scene}.js`), 'utf8');
+    for (const copy of ['const made', '(value - goal) * Math.exp(', 'clientWidth /']) {
+      assert.ok(!source.includes(copy), `${scene}.js keeps "${copy}"`);
+    }
+  }
+});
+
+test('calibration is measured once per scene and preset', async () => {
+  const sandbox = await import('./calibrate-sandbox.mjs');
+  const first = await sandbox.calibrate('count-min', {}), again = await sandbox.calibrate('count-min', {});
+  // The same result, handed out as a copy (see "calibrate measures a scene and preset once").
+  assert.deepEqual(again, first);
+  assert.equal(sandbox.quantile([1, 2, 3, 4], 0.5), 2.5);
+  assert.equal(sandbox.quantile([1, 2, 3, 4], 0.25), 1.75);
+  const ring = fs.readFileSync(new URL('./calibrate-hash-ring.mjs', import.meta.url), 'utf8');
+  assert.ok(!/function quantile/.test(ring), 'the ring calibration keeps its own quantile');
+  assert.match(ring, /import \{[^}]*\bquantile\b[^}]*\} from '\.\/calibrate-sandbox\.mjs'/);
 });
 
 import './sandbox-shard-load.test.mjs';
 import './sandbox-count-min.test.mjs';
 import './sandbox-hnsw.test.mjs';
+import './sandbox-geo-cells.test.mjs';
+import './sandbox-lsm.test.mjs';

@@ -5,6 +5,7 @@ import { create, describe, tallyRows, headline, LIMITS, SEED, SCALE_STEPS } from
 import { hash32, stream, pick } from './template/sandbox/seeded.js';
 import { COLORS, ACCENT } from './template/sandbox/kit.js';
 import { chooseSeed, calibrate } from './calibrate-sandbox.mjs';
+import { entriesAreTypical } from './sandbox-typical.mjs';
 
 const VIDEOS = { width: 16, depth: 4, events: 400, noun: 'video' };
 const sum = list => list.reduce((a, b) => a + b, 0);
@@ -416,22 +417,7 @@ test('the start state reads as pinned', () => {
   assert.equal(headline(SEED), 27);
 });
 
-test('each count-min entry\'s start state is typical', async () => {
-  const entries = JSON.parse(fs.readFileSync(new URL('../content/visuals/sandboxes.json', import.meta.url), 'utf8')).filter(e => e.scene === 'count-min');
-  assert.ok(entries.length > 0);
-  for (const { id, preset } of entries) {
-    const { seed, ...rest } = preset;
-    const { low, high } = await calibrate('count-min', rest);
-    const value = headline(seed ?? SEED, rest);
-    assert.ok(value >= low && value <= high, `${id}: ${value} is outside [${low}, ${high}]`);
-    // an entry carries its own seed only where the scene's is not typical, and then the one the rule picks
-    if (seed !== undefined) {
-      const shared = headline(SEED, rest);
-      assert.ok(shared < low || shared > high, `${id} carries a seed it does not need`);
-      assert.equal(seed, await chooseSeed('count-min', rest), id);
-    }
-  }
-});
+test('each count-min entry\'s start state is typical', () => entriesAreTypical('count-min', { headline, SEED }));
 
 test('the drawing scale is the smallest step at or above the largest counter, and only moves in steps', () => {
   assert.deepEqual(SCALE_STEPS, [50, 100, 200, 400, 800, 1600, 3200]);

@@ -29,8 +29,7 @@ const named = ring => `Hash ring with ${counted(ring.servers.length, ring.noun)}
 export function mount(host, { kit, THREE, preset }) {
   const ring = createRing(preset);
   const stage = kit.stage(host, { label: named(ring), radius: 4.5 });
-  const made = [];
-  const own = resource => (made.push(resource), resource);
+  const own = kit.own;
   const basic = options => own(new THREE.MeshBasicMaterial(options));
   const m = new THREE.Matrix4(), v = new THREE.Vector3();
   const white = new THREE.Color('#FFFFFF'), ink = new THREE.Color(BLUEPRINT.line);
@@ -121,12 +120,8 @@ export function mount(host, { kit, THREE, preset }) {
   const nodes = new Map();   // virtual node id -> pedestal, kept while it shrinks away
   const coins = new Map();   // key id -> coin
   let seen = -1, assignment = null, heights = null, crowd = 1, crowdGoal = 1, thin = 1, thinGoal = 1;
-  let busy = true, snap = true, moving = false;
-  const toward = (value, goal, dt, near = 0.002) => {
-    if (snap || Math.abs(goal - value) < near) return goal;
-    moving = true;
-    return goal + (value - goal) * Math.exp(-RATE * dt);
-  };
+  let busy = true, snap = true;
+  const ease = stage.easing(RATE), toward = ease.to;
 
   function rebuild() {
     seen = ring.version;
@@ -178,7 +173,7 @@ export function mount(host, { kit, THREE, preset }) {
     }
     if (snap) coin.walk = 0;
     if (Math.abs(coin.walk) > 1e-4) {   // down to the lane, then along it
-      moving = true;
+      ease.moving = true;
       coin.r = toward(coin.r, LANE, dt);
       coin.y = toward(coin.y, LANE_Y, dt);
       if (coin.y < LANE_Y + 0.25) {
@@ -195,14 +190,14 @@ export function mount(host, { kit, THREE, preset }) {
     }
     const target = nodes.get(vnode.id).color, c = coin.color;
     if (snap || Math.abs(c.r - target.r) + Math.abs(c.g - target.g) + Math.abs(c.b - target.b) < 0.006) c.copy(target);
-    else { c.lerp(target, 1 - Math.exp(-8 * dt)); moving = true; }
+    else { c.lerp(target, 1 - Math.exp(-8 * dt)); ease.moving = true; }
   }
 
   stage.onFrame(dt => {
     if (!busy && seen === ring.version) return false;   // nothing has changed since the last still frame
     if (seen !== ring.version) rebuild();
     snap ||= stage.reducedMotion;
-    moving = false;
+    ease.begin(snap);
     crowd = toward(crowd, crowdGoal, dt, 0.001);
     thin = toward(thin, thinGoal, dt, 0.0005);
     for (const [id, node] of nodes) {
@@ -223,8 +218,8 @@ export function mount(host, { kit, THREE, preset }) {
     pedestals.show();
     coinMeshes.show();
     snap = false;
-    busy = moving;
-    return moving;
+    busy = ease.moving;
+    return ease.moving;
   });
 
   // ---- controls ----
@@ -273,10 +268,8 @@ export function mount(host, { kit, THREE, preset }) {
     act();
     tally.set(tallyRows(ring));
     status.set(describe(ring));
-    for (const [button, spent] of [[add, ring.servers.length >= LIMITS.maxServers], [drop, ring.keys.length >= LIMITS.maxKeys]]) {
-      if (spent && document.activeElement === button) reset.focus();   // the pressed button goes dead, so keep the keyboard nearby
-      button.disabled = spent;
-    }
+    controls.limit(add, ring.servers.length >= LIMITS.maxServers, reset);
+    controls.limit(drop, ring.keys.length >= LIMITS.maxKeys, reset);
     syncRemovers();
     stage.el.setAttribute('aria-label', named(ring));
     stage.invalidate();
@@ -290,7 +283,6 @@ export function mount(host, { kit, THREE, preset }) {
   return {
     dispose() {
       bands.geometry.dispose();
-      for (const resource of made) resource.dispose();
       stage.dispose();
     },
   };

@@ -4,6 +4,7 @@
 // and the calibration script import it directly.
 import { COLORS } from '../kit.js';
 import { stream } from '../seeded.js';
+import { counted, within, checkPreset } from '../model.js';
 
 export const LIMITS = { breadthStops: [1, 2, 4, 8, 16], batch: 40, minVectors: 40, maxVectors: 200, links: 4, buildBreadth: 8, nearest: 5, queries: 20, topLayer: 3 };
 // Chosen to be typical, not flattering: `node tools/calibrate-sandbox.mjs hnsw` measures
@@ -19,11 +20,6 @@ const cap = layer => layer ? LIMITS.links : 2 * LIMITS.links;
 const gap = (a, b) => (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
 // Nearest `to` first, ties by the lower id.
 const nearestTo = (all, to) => (a, b) => gap(all[a], to) - gap(all[b], to) || a - b;
-
-const within = (stops, value, name) => {
-  if (!stops.includes(value)) throw new RangeError(`${name} must be one of ${stops.join(', ')}`);
-};
-const plain = value => value !== null && typeof value === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(value));
 
 // Every vector the index can hold, drawn once for the seed in insertion order: x, y, then
 // the roll for its top layer. Adding vectors inserts the next of these into the same index.
@@ -130,9 +126,7 @@ function searchFor(index, all, q, breadth, upper) {
 }
 
 function make(preset = {}) {
-  if (!plain(preset)) throw new RangeError('hnsw preset must be a plain object');
-  const unknown = Object.keys(preset).filter(field => !PRESET_FIELDS.includes(field));
-  if (unknown.length) throw new RangeError(`unknown hnsw preset field: ${unknown.join(', ')}`);
+  checkPreset('hnsw', preset, PRESET_FIELDS);
   const { vectors: n = 80, breadth: b = 4, upperLayers: on = true, seed = SEED } = preset, start = { vectors: n, breadth: b, upperLayers: on };
   if (!Number.isInteger(n) || n % LIMITS.batch || n < LIMITS.minVectors || n > LIMITS.maxVectors) {
     throw new RangeError(`vectors must be a multiple of ${LIMITS.batch} from ${LIMITS.minVectors} to ${LIMITS.maxVectors}`);
@@ -232,8 +226,6 @@ export const headline = (seed, preset = {}) => make({ ...preset, seed }).sums().
 
 // ---- reader-facing sentences -------------------------------------------------
 
-const counted = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-
 const scanLine = s => {
   const n = s.points().length;
   return `This query checked ${s.search().visited} of the ${n} vectors; a full scan checks all ${n}.`;
@@ -272,9 +264,11 @@ function lead(s) {
   return `${counted(s.points().length, 'vector')} on ${counted(layers, 'layer')}.`;
 }
 
+// The closing sentence that asks the reader to use the controls: only the start state has it.
+export const prompt = s => (s.last?.kind ?? 'reset') === 'reset' ? `Change the breadth or switch ${s.upperLayers ? 'off' : 'on'} the upper layers, and compare the counts.` : '';
+
 export function describe(s) {
-  const tail = (s.last?.kind ?? 'reset') === 'reset' ? [`Change the breadth or switch ${s.upperLayers ? 'off' : 'on'} the upper layers, and compare the counts.`] : [];
-  return { strong: lead(s), rest: [...facts(s), ...tail].join(' ') };
+  return { strong: lead(s), rest: [...facts(s), prompt(s)].filter(Boolean).join(' ') };
 }
 
 // One row per layer, top first: the vectors on it and the vectors this query first checked

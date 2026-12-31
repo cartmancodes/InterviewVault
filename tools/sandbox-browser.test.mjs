@@ -1,7 +1,7 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startHarness, ALT } from './sandbox-dev.mjs';
-import { launchBrowser, openPage, showFigure, waitState, waitSettled, settling, settlesWithin, jumps } from './sandbox-browser.mjs';
+import { launchBrowser, openPage, showFigure, waitState, waitSettled, settling, settlesWithin, jumps, JUMP_FRAMES } from './sandbox-browser.mjs';
 
 let browser;
 before(async () => { browser = await launchBrowser(); });
@@ -552,7 +552,7 @@ test('ring labels use the blueprint label colour', () => ringPage({ servers: 3, 
   assert.deepEqual(colours, ['ring-node rgb(234, 243, 255)', 'ring-tick rgb(234, 243, 255)']);
 }));
 
-import { stagePixels, notDrawn, blend, countColours } from './sandbox-browser.mjs';
+import { stagePixels, notDrawn, blend, countColours, decodePng } from './sandbox-browser.mjs';
 import { BLUEPRINT } from './template/sandbox/kit.js';
 import { BAND_OPACITY } from './template/sandbox/scenes/hash-ring.js';
 import { COLORS } from './template/sandbox/scenes/hash-ring.model.js';
@@ -973,14 +973,18 @@ const centre = ({ width, height, rgba }, hex) => {
   }
   return { n, x: x / n, y: y / n };
 };
-// Labels on the stage that a reader can see: inside it, and none over another.
+// Labels on the stage that a reader can see: inside it, and none over another. A label marked
+// is-hidden is not counted, so it must really be hidden: a label, and drawn at no opacity.
 async function labelsFit(page, where) {
-  const { edge, boxes } = await page.$eval('.sandbox-stage', stage => {
+  const { edge, boxes, shows } = await page.$eval('.sandbox-stage', stage => {
     const e = stage.getBoundingClientRect();
     return { edge: { left: e.left, right: e.right, top: e.top, bottom: e.bottom },
+      shows: [...stage.querySelectorAll('.is-hidden')].filter(el => !el.classList.contains('sandbox-label') || getComputedStyle(el).opacity !== '0')
+        .map(el => `"${el.textContent}" (${el.className}, opacity ${getComputedStyle(el).opacity})`),
       boxes: [...stage.querySelectorAll('.sandbox-label')].filter(el => !el.classList.contains('is-hidden') && el.style.visibility !== 'hidden')
         .map(el => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, text: el.textContent }; }) };
   });
+  assert.deepEqual(shows, [], `${where}: marked hidden, but not a hidden label`);
   assert.ok(boxes.length > 0, `${where}: no labels`);
   for (const box of boxes) {
     assert.ok(box.left >= edge.left && box.right <= edge.right && box.top >= edge.top && box.bottom <= edge.bottom, `${where}: "${box.text}" leaves the stage`);
@@ -1499,6 +1503,988 @@ test('hnsw controls have names and the status is announced', () => indexPage(und
   assert.deepEqual(await shown(page), indexSaid(model));
   assert.deepEqual(await read(), words, 'reset did not put the controls back');
 }));
+
+// ---- the geo-cells scene, mounted with the presets its registry entries ship ----
+
+import { create as createTown, describe as sayTown, tallyRows as townRows, LIMITS as GEO } from './template/sandbox/scenes/geo-cells.model.js';
+import { drawn as townDrawn } from './sandbox-drivers/geo-cells.mjs';
+import { counted } from './template/sandbox/model.js';
+import { HOME as TOWN_HOME, RADIUS as TOWN_RADIUS, SIDE as TOWN_SIDE, TALL as TOWN_TALL, FILL as TOWN_FILL, CENTER as TOWN_CENTER, TOP as TOWN_TOP, HEAD as TOWN_HEAD } from './template/sandbox/scenes/geo-cells.js';
+
+// The two distinct presets: the default, and the border spot with the neighbouring cells off.
+const TOWN_ENTRIES = { yelp: 'geo-cells-yelp', border: 'geo-cells-proximity-search' };
+const FINEST = { cell: GEO.cellStops.at(-1), radius: GEO.radiusStops.at(-1), spot: 'edge' };
+const townPreset = name => (typeof name === 'string' ? figureFor('geo-cells', TOWN_ENTRIES[name]).preset : name);
+async function townPage(name, run, options) {
+  const preset = townPreset(name);
+  const server = await startHarness({ figures: [{ scene: 'geo-cells', preset }] });
+  const page = await openPage(browser, server.url, options);
+  try {
+    await showFigure(page); await waitState(page, 'ready');
+    await run(page, (await page.$$('figure[data-sandbox]'))[0], createTown(preset));
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); await server.close(); }
+}
+const townSaid = model => ({ ...sayTown(model), tally: townRows(model).map(r => r.text) });
+const onMap = (page, kind) => page.$$eval(`.sandbox-stage .geo-${kind}`, els => els.filter(el => !el.classList.contains('is-hidden')).map(el => el.textContent));
+// The controls as the page shows them, and as the model says they should be.
+const townControls = page => page.evaluate(() => {
+  const host = document.querySelector('.sandbox-host');
+  const stops = name => { const i = host.querySelector(`[data-control="${name}"]`); return `${i.labels[0].textContent}|${i.getAttribute('aria-valuetext')}|${i.parentElement.querySelector('output').textContent}`; };
+  const box = host.querySelector('[data-control="neighbours"]');
+  return { cell: stops('cell'), radius: stops('radius'), neighbours: `${box.type}|${box.labels[0].textContent}|${box.checked}` };
+});
+const townExpected = model => ({
+  cell: `Precision (cell size)|${model.cell} km cells|${model.cell} km cells`,
+  radius: `Search radius|${model.radius} km|${model.radius} km`,
+  neighbours: `checkbox|Read the 8 neighbouring cells|${model.neighbours}`,
+});
+const fullHeight = model => `full height: ${counted(Math.max(...model.counts()), 'place')}`;
+
+// Where a point of the map lands on the canvas at the home view, worked out here from the scene's
+// constants: the stage's camera is orthographic, looks at CENTER from the home yaw and pitch, and
+// frames RADIUS above and below the middle.
+function townView(width, height) {
+  const { yaw, pitch } = TOWN_HOME, px = width / (TOWN_RADIUS * 8 / 3);
+  const right = [Math.cos(yaw), 0, -Math.sin(yaw)], up = [-Math.sin(pitch) * Math.sin(yaw), Math.cos(pitch), -Math.sin(pitch) * Math.cos(yaw)];
+  const dot = (a, b) => a.reduce((sum, v, k) => sum + v * b[k], 0);
+  const at = (x, y, z) => { const d = [x - TOWN_CENTER[0], y - TOWN_CENTER[1], z - TOWN_CENTER[2]]; return [width / 2 + px * dot(d, right), height / 2 - px * dot(d, up)]; };
+  return { px, at, right, up };
+}
+const onFloor = q => (q / GEO.side - 0.5) * TOWN_SIDE;
+// Each cell's bar as the settled scene stands it: an empty cell is a flat tile.
+function townBars(model) {
+  const n = model.perSide(), counts = model.counts(), full = Math.max(...counts), step = TOWN_SIDE / n;
+  return counts.map((count, i) => ({ i, count, step, w: step * TOWN_FILL, h: count ? count / full * TOWN_TALL : 0.03,
+    x: onFloor(((i % n) + 0.5) * model.cell), z: onFloor((Math.floor(i / n) + 0.5) * model.cell) }));
+}
+// The box on the canvas round a bar, or round the cell's whole square for a cell read (its pad).
+function barBox({ at }, bar, pad) {
+  const e = (pad ? bar.step : bar.w) / 2, corners = [];
+  for (const dx of [-e, e]) for (const dz of [-e, e]) for (const y of [0, bar.h]) corners.push(at(bar.x + dx, y, bar.z + dz));
+  const xs = corners.map(c => c[0]), ys = corners.map(c => c[1]);
+  return { left: Math.min(...xs) - 3, right: Math.max(...xs) + 3, top: Math.min(...ys) - 3, bottom: Math.max(...ys) + 3 };
+}
+const inBox = (b, x, y) => x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
+const rgbOf = hex => hex.slice(1).match(/../g).map(c => parseInt(c, 16));
+const isColour = ({ rgba, width }, x, y, hex, tolerance = 24) => {
+  const o = (y * width + x) * 4, [r, g, b] = rgbOf(hex);
+  return Math.abs(rgba[o] - r) <= tolerance && Math.abs(rgba[o + 1] - g) <= tolerance && Math.abs(rgba[o + 2] - b) <= tolerance;
+};
+const nearColour = (pixels, x, y, hex, reach) => {
+  for (let dy = -1; dy <= 1; dy++) for (let dx = -reach; dx <= reach; dx++) {
+    const px = Math.round(x) + dx, py = Math.round(y) + dy;
+    if (px >= 0 && py >= 0 && px < pixels.width && py < pixels.height && isColour(pixels, px, py, hex)) return true;
+  }
+  return false;
+};
+
+// The labels on the cells, each with its centre on the canvas. One marked hidden must not show.
+async function townLabels(page) {
+  const labels = await page.$$eval('.sandbox-stage .geo-value, .sandbox-stage .geo-missed', els => {
+    const c = document.querySelector('.sandbox-stage canvas').getBoundingClientRect();
+    return els.map(el => { const r = el.getBoundingClientRect(); return { kind: el.classList.contains('geo-value') ? 'value' : 'missed', text: el.textContent,
+      hidden: el.classList.contains('is-hidden'), opacity: getComputedStyle(el).opacity, x: (r.left + r.right) / 2 - c.left, y: (r.top + r.bottom) / 2 - c.top, w: r.width, h: r.height }; });
+  });
+  for (const l of labels) assert.ok(!l.hidden || l.opacity === '0', `"${l.text}" is marked hidden but shows, at opacity ${l.opacity}`);
+  return labels;
+}
+// A count only on each cell read that holds places, "N missed" only on each cell holding missed
+// places, and each label just clear of its own bar's top on the page: 3 px above it, or 3 px to
+// its left or right, level with the top's middle or its lowest corner.
+async function cellLabelsMatch(page, model, where) {
+  const view = townView(...await page.$eval('.sandbox-stage canvas', c => [c.getBoundingClientRect().width, c.getBoundingClientRect().height]));
+  const bars = townBars(model), read = new Set(model.read()), missed = new Map(model.missedCells().map(c => [c.cell, c.missed]));
+  const textOf = i => (read.has(i) ? (bars[i].count ? String(bars[i].count) : null) : missed.has(i) ? `${missed.get(i)} missed` : null);
+  const labels = await townLabels(page);
+  const expected = bars.filter(b => textOf(b.i)).map(b => `${read.has(b.i) ? 'value' : 'missed'}:${textOf(b.i)}`);
+  assert.deepEqual(sorted(labels.map(l => `${l.kind}:${l.text}`)), sorted(expected), `${where}: the labels on the cells`);
+  for (const label of labels) {
+    const owner = bars.find(b => {
+      const [x, y] = view.at(b.x, b.h, b.z), [hx, hy] = [view.right, view.up].map(axis => b.w / 2 * (Math.abs(axis[0]) + Math.abs(axis[2])) * view.px);
+      const beside = hx + label.w / 2 + 3;
+      return [[0, -(hy + label.h / 2 + 3)], [-beside, 0], [beside, 0], [-beside, hy], [beside, hy]]
+        .some(([dx, dy]) => Math.abs(label.x - x - dx) <= 2 && Math.abs(label.y - y - dy) <= 2);
+    });
+    assert.ok(owner, `${where}: "${label.text}" is not beside any bar's top`);
+    assert.equal(textOf(owner.i), label.text, `${where}: "${label.text}" is on cell ${owner.i}, which is ${read.has(owner.i) ? 'read' : missed.has(owner.i) ? 'missed' : 'neither read nor missed'}`);
+    assert.equal(label.kind, read.has(owner.i) ? 'value' : 'missed', where);
+  }
+  return labels;
+}
+// Accent pixels on the canvas that lie outside every cell read: those inside a cell holding missed
+// places, and any elsewhere.
+async function accentOutsideRead(page, model) {
+  const pixels = await wholeStage(page), view = townView(pixels.width, pixels.height), bars = townBars(model);
+  const read = model.read().flatMap(i => [barBox(view, bars[i], true), barBox(view, bars[i], false)]);
+  const missed = model.missedCells().map(c => ({ cell: c.cell, box: barBox(view, bars[c.cell], false), seen: 0 }));
+  let stray = 0;
+  for (let y = 0; y < pixels.height; y++) for (let x = 0; x < pixels.width; x++) {
+    if (!isColour(pixels, x, y, ACCENT, 6) || read.some(b => inBox(b, x, y))) continue;
+    const owner = missed.find(m => inBox(m.box, x, y));
+    if (owner) owner.seen++; else stray++;
+  }
+  return { missed: missed.map(m => m.seen), stray };
+}
+// The pin at the model's point: along its stalk and at its head, the line colour within 2 px of
+// where the point projects, with the stage colour of its edge just beside it, over whatever is behind.
+// The stalk stops a little above the floor, so its marks start a quarter of the way up.
+async function pinShows(page, model, where) {
+  const pixels = await wholeStage(page), view = townView(pixels.width, pixels.height), p = model.point();
+  const x = onFloor(p.x), z = onFloor(p.y), big = Math.max(TOWN_HEAD[0] / view.px, TOWN_HEAD[1]);
+  const marks = [0.25, 0.4, 0.55, 0.7, 0.85].map(f => ['stalk', f * TOWN_TOP, 6]).concat([['head', TOWN_TOP + big / 2, big * 0.45 * view.px + 6]]);
+  for (const [part, y, reach] of marks) {
+    const [sx, sy] = view.at(x, y, z), when = `${where}: the pin's ${part} at ${y.toFixed(2)} high, (${sx.toFixed(0)}, ${sy.toFixed(0)}) on the canvas`;
+    assert.ok(nearColour(pixels, sx, sy, BLUEPRINT.line, 2), `${when} is not the line colour`);
+    assert.ok(nearColour(pixels, sx, sy, BLUEPRINT.stage, Math.round(reach)), `${when} has no dark edge`);
+  }
+}
+
+for (const name of Object.keys(TOWN_ENTRIES)) {
+  test(`geo-cells mounts, is drawn, and stops moving (${TOWN_ENTRIES[name]})`, () => townPage(name, async (page, figure, model) => {
+    await waitSettled(page);
+    assert.deepEqual(await shown(page), townSaid(model));
+    assert.deepEqual(await townControls(page), townExpected(model));
+    assert.equal(notDrawn(await stagePixels(page), townDrawn(townPreset(name))), null);
+    assert.deepEqual(await onMap(page, 'scale'), [fullHeight(model)]);
+    assert.deepEqual(await onMap(page, 'tag'), ['search point']);
+    // Only the cells read carry a count, and only the cells holding missed places say so.
+    await cellLabelsMatch(page, model, 'at the start');
+    await labelsFit(page, 'at the start');
+    const before = await page.evaluate(() => window.__frames);
+    await new Promise(r => setTimeout(r, 600));
+    assert.equal(await page.evaluate(() => window.__frames), before, 'frames were drawn with nothing to do');
+  }, { before: countFrames }));
+}
+
+test('geo-cells outlines and labels the cells holding missed places, and drops both once the neighbouring cells are on', () => townPage('border', async (page, figure, model) => {
+  await page.$eval('.sandbox-stage', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  await waitSettled(page);
+  assert.ok(model.missedCells().length > 0, 'the border preset misses places');
+  const labels = await cellLabelsMatch(page, model, 'at the start');
+  assert.deepEqual(sorted(labels.filter(l => l.kind === 'missed' && !l.hidden).map(l => l.text)), sorted(model.missedCells().map(c => `${c.missed} missed`)),
+    'on a 1,200 px stage every missed cell shows its label');
+  const before = await accentOutsideRead(page, model);
+  assert.ok(before.missed.every(seen => seen >= 20), `each cell holding missed places is outlined in the accent: ${before.missed} pixels`);
+  assert.ok(before.stray <= 10, `accent outside the cells read and missed: ${before.stray} pixels`);
+  await setSwitch(figure, 'neighbours', true); model.setNeighbours(true);
+  await waitSettled(page);
+  assert.deepEqual(model.missedCells(), []);
+  await cellLabelsMatch(page, model, 'neighbours on');
+  assert.deepEqual(await page.$$eval('.sandbox-stage .geo-missed', els => els.length), 0, 'no "missed" label once nothing is missed');
+  const after = await accentOutsideRead(page, model);
+  assert.ok(after.stray <= 10, `no outline once nothing is missed: ${after.stray} accent pixels outside the cells read`);
+  // The cells that held missed places are read now, so their old outlines would not show: move the
+  // point away, and none may be left behind.
+  await page.click('[data-action="move"]'); model.moveSpot();
+  await waitSettled(page);
+  assert.deepEqual(model.missedCells(), []);
+  await cellLabelsMatch(page, model, 'moved with the neighbours on');
+  const moved = await accentOutsideRead(page, model);
+  assert.ok(moved.stray <= 10, `no outline left behind: ${moved.stray} accent pixels outside the cells read`);
+}, WHOLE));
+
+// A bar's top face on the canvas: its four corners, in order round the face.
+const topFace = ({ at }, bar) => [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => at(bar.x + a * bar.w / 2, bar.h, bar.z + b * bar.w / 2));
+// Do a convex polygon and a box overlap? No separating axis among their edges' normals.
+function polygonMeetsBox(poly, box) {
+  const rect = [[box.left, box.top], [box.right, box.top], [box.right, box.bottom], [box.left, box.bottom]];
+  for (const shape of [poly, rect]) for (let k = 0; k < shape.length; k++) {
+    const [x1, y1] = shape[k], [x2, y2] = shape[(k + 1) % shape.length], nx = y1 - y2, ny = x2 - x1;
+    const a = poly.map(([x, y]) => x * nx + y * ny), b = rect.map(([x, y]) => x * nx + y * ny);
+    if (Math.max(...a) <= Math.min(...b) || Math.max(...b) <= Math.min(...a)) return false;
+  }
+  return true;
+}
+const toSegment = ([x, y], [x1, y1], [x2, y2]) => {
+  const dx = x2 - x1, dy = y2 - y1, t = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy)));
+  return Math.hypot(x - x1 - t * dx, y - y1 - t * dy);
+};
+// The accent pixels within 3 px of each missed cell's top-face edges, with the labels shown or
+// hidden, and the length of those edges on the canvas. A whole outline is about 2.5 px wide.
+async function outlinesSeen(page, model, labels) {
+  const canvas = await page.$('.sandbox-stage canvas');
+  const pixels = labels ? decodePng(Buffer.from(await canvas.screenshot({ captureBeyondViewport: false }))) : await stagePixels(page);
+  const view = townView(pixels.width, pixels.height), bars = townBars(model);
+  return model.missedCells().map(({ cell }) => {
+    const face = topFace(view, bars[cell]), edges = face.map((c, k) => [c, face[(k + 1) % 4]]);
+    const length = edges.reduce((sum, [a, b]) => sum + Math.hypot(b[0] - a[0], b[1] - a[1]), 0);
+    const xs = face.map(c => c[0]), ys = face.map(c => c[1]);
+    let seen = 0;
+    for (let y = Math.max(0, Math.floor(Math.min(...ys) - 4)); y <= Math.min(pixels.height - 1, Math.ceil(Math.max(...ys) + 4)); y++) {
+      for (let x = Math.max(0, Math.floor(Math.min(...xs) - 4)); x <= Math.min(pixels.width - 1, Math.ceil(Math.max(...xs) + 4)); x++) {
+        if (isColour(pixels, x, y, ACCENT, 6) && edges.some(([a, b]) => toSegment([x, y], a, b) <= 3)) seen++;
+      }
+    }
+    return { cell, length, seen };
+  });
+}
+// The visible cell labels that lie on a missed cell's top face or on the pin (its head and stalk).
+async function labelsOnOutlinesOrPin(page, model) {
+  const view = townView(...await page.$eval('.sandbox-stage canvas', c => [c.getBoundingClientRect().width, c.getBoundingClientRect().height]));
+  const bars = townBars(model), p = model.point(), x = onFloor(p.x), z = onFloor(p.y), big = Math.max(TOWN_HEAD[0] / view.px, TOWN_HEAD[1]);
+  const faces = model.missedCells().map(c => ({ name: `cell ${c.cell}'s outline`, poly: topFace(view, bars[c.cell]) }));
+  const [hx, top] = view.at(x, TOWN_TOP + big, z), [, tip] = view.at(x, TOWN_TOP, z), [, low] = view.at(x, TOWN_TOP / 4, z), half = big * 0.45 * view.px + 2;
+  const pin = [{ name: 'the pin\'s head', box: { left: hx - half, right: hx + half, top: top - half, bottom: tip } },
+    { name: 'the pin\'s stalk', box: { left: hx - 4, right: hx + 4, top: tip, bottom: low } }];
+  const hits = [];
+  for (const l of (await townLabels(page)).filter(l => !l.hidden)) {
+    const box = { left: l.x - l.w / 2 - 2, right: l.x + l.w / 2 + 2, top: l.y - l.h / 2 - 2, bottom: l.y + l.h / 2 + 2 };
+    for (const f of faces) if (polygonMeetsBox(f.poly, box)) hits.push(`"${l.text}" on ${f.name}`);
+    for (const q of pin) if (box.left < q.box.right && q.box.left < box.right && box.top < q.box.bottom && q.box.top < box.bottom) hits.push(`"${l.text}" on ${q.name}`);
+  }
+  return hits;
+}
+
+// The border entries open on their misses: each missed cell's outline must show round its bar's
+// top with every label in place, and no label may sit on it or on the pin. Where a label has no
+// room beside its outline, the outline wins and the label is dropped.
+for (const [width, height] of [[1200, 1000], [520, 900], [390, 844]]) {
+  test(`geo-cells keeps every label off the missed cells' outlines and off the pin, in the border start (${width} px)`, () => townPage('border', async (page, figure, model, t) => {
+    await page.$eval('.sandbox-stage', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await waitSettled(page);
+    assert.deepEqual(await labelsOnOutlinesOrPin(page, model), [], 'labels on an outline or on the pin');
+    // On the pixels: the labels take nothing from an outline, and each outline shows at least
+    // two fifths of its whole length (the pin and the circle, drawn on top, cross some of it).
+    const bare = await outlinesSeen(page, model, false), shown = await outlinesSeen(page, model, true);
+    shown.forEach(({ cell, length, seen }, k) => {
+      assert.ok(seen >= bare[k].seen - 4, `cell ${cell}'s outline: ${seen} accent pixels with the labels shown, ${bare[k].seen} without them`);
+      assert.ok(seen >= length, `cell ${cell}'s outline shows ${seen} accent pixels along ${length.toFixed(0)} px of edges`);
+    });
+  }, { width, height }));
+}
+
+for (const [width, height] of [[1200, 1000], [360, 740]]) {
+  test(`the geo-cells search point shows where the model puts it, over the accent, the bars and the floor (${width} px)`, async () => {
+    for (const name of Object.keys(TOWN_ENTRIES)) {
+      await townPage(name, async (page, figure, model) => {
+        await page.$eval('.sandbox-stage', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+        await waitSettled(page);
+        await pinShows(page, model, `${TOWN_ENTRIES[name]} at the start`);
+        if (name !== 'yelp') return;
+        for (let i = 0; i < GEO.spots.length; i++) {
+          await page.click('[data-action="move"]'); model.moveSpot();
+          await page.$eval('.sandbox-stage', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+          await waitSettled(page);
+          await pinShows(page, model, `${TOWN_ENTRIES[name]} ${model.spot}`);
+          await cellLabelsMatch(page, model, `${TOWN_ENTRIES[name]} ${model.spot}`);
+        }
+      }, { width, height });
+    }
+  });
+}
+
+test('each geo-cells control changes the model and the status', () => townPage('yelp', async (page, figure, model) => {
+  let last = await shown(page);
+  const check = async (act, change, where) => {
+    await act(); change();
+    const now = await shown(page);
+    assert.deepEqual(now, townSaid(model), where);
+    assert.notDeepEqual(now, last, `${where}: the status did not change`);
+    assert.deepEqual(await townControls(page), townExpected(model), where);
+    last = now;
+  };
+  for (let i = 0; i < GEO.spots.length; i++) await check(() => page.click('[data-action="move"]'), () => model.moveSpot(), `move ${i + 1}`);
+  for (const [i, km] of GEO.cellStops.entries()) await check(() => stopAt(figure, 'cell', i), () => model.setCell(km), `${km} km cells`);
+  for (const [i, km] of GEO.radiusStops.entries()) await check(() => stopAt(figure, 'radius', i), () => model.setRadius(km), `${km} km radius`);
+  await check(() => setSwitch(figure, 'neighbours', false), () => model.setNeighbours(false), 'neighbours off');
+  await check(() => setSwitch(figure, 'neighbours', true), () => model.setNeighbours(true), 'neighbours on');
+  await check(() => page.click('[data-action="reset"]'), () => model.reset(), 'reset');
+  await waitSettled(page);
+  assert.deepEqual(await onMap(page, 'scale'), [fullHeight(model)]);
+}));
+
+test('the finest cells with the largest radius at the edge of town mount and settle', () => townPage(FINEST, async (page, figure, model) => {
+  await waitSettled(page);
+  assert.deepEqual(await shown(page), townSaid(model));
+  assert.equal(notDrawn(await stagePixels(page), townDrawn(FINEST)), null);
+  assert.equal(atEdges(await wholeStage(page), [BLUEPRINT.line, ACCENT]), 0, 'the map reaches the edge of the stage');
+  assert.deepEqual(await page.$$eval('.sandbox-stage .geo-value', els => els.length), 0, 'per-cell labels are dropped at the finest cells');
+  assert.deepEqual(await onMap(page, 'scale'), [fullHeight(model)]);
+  await labelsFit(page, 'the finest cells');
+  await settlesWithin(page, () => setSwitch(figure, 'neighbours', false), 2);
+  model.setNeighbours(false);
+  await settlesWithin(page, () => page.click('[data-action="move"]'), 2);
+  model.moveSpot();
+  await settlesWithin(page, () => stopAt(figure, 'cell', 0), 2);
+  model.setCell(GEO.cellStops[0]);
+  assert.deepEqual(await shown(page), townSaid(model));
+  await labelsFit(page, 'back to the largest cells');
+}, WHOLE));
+
+test('fast repeated input on geo-cells ends on the model\'s state and settles within two seconds, at once under reduced motion', () => townPage('yelp', async (page, figure, model) => {
+  await settlesWithin(page, () => page.evaluate(() => {
+    const slide = (name, index) => {
+      const input = document.querySelector(`[data-control="${name}"]`);
+      input.value = String(index); input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const press = action => document.querySelector(`[data-action="${action}"]`).click();
+    const flip = () => document.querySelector('[data-control="neighbours"]').click();
+    for (let i = 0; i < 4; i++) slide('cell', i);
+    for (let i = 0; i < 3; i++) slide('radius', i);
+    press('move'); flip(); press('move'); slide('cell', 1); flip(); press('move'); press('move'); slide('radius', 0); flip();
+  }), 2);
+  for (const km of GEO.cellStops) model.setCell(km);
+  for (const km of GEO.radiusStops) model.setRadius(km);
+  model.moveSpot(); model.setNeighbours(false); model.moveSpot(); model.setCell(2); model.setNeighbours(true);
+  model.moveSpot(); model.moveSpot(); model.setRadius(1); model.setNeighbours(false);
+  assert.deepEqual(await shown(page), townSaid(model));
+  assert.deepEqual(await townControls(page), townExpected(model));
+  await cellLabelsMatch(page, model, 'after the burst');
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  await jumps(page, () => page.click('[data-action="move"]'));
+  model.moveSpot();
+  assert.deepEqual(await shown(page), townSaid(model));
+  await jumps(page, () => stopAt(figure, 'cell', 'max'));
+  model.setCell(GEO.cellStops.at(-1));
+  assert.deepEqual(await shown(page), townSaid(model));
+  await jumps(page, () => setSwitch(figure, 'neighbours', true));
+  model.setNeighbours(true);
+  assert.deepEqual(await shown(page), townSaid(model));
+}));
+
+// The map is the thing the view turns about, so no turn or tilt can carry it off the stage.
+for (const width of [1200, 360]) {
+  test(`the geo-cells map stays in view from every side and at both ends of the tilt (${width} px)`, () => townPage('yelp', async page => {
+    // The stage is read without the keyboard on it: its focus ring is the accent, at the edge.
+    const inView = async when => {
+      await page.$eval('.sandbox-stage', el => { el.blur(); el.scrollIntoView({ block: 'center', behavior: 'instant' }); });
+      await waitSettled(page);
+      const pixels = await wholeStage(page);
+      assert.equal(notDrawn(pixels, townDrawn(townPreset('yelp'))), null, when);
+      assert.equal(atEdges(pixels, [BLUEPRINT.line, ACCENT]), 0, `${when}: the map reaches the edge of the stage`);
+      const out = await page.$eval('.sandbox-stage', stage => {
+        const s = stage.getBoundingClientRect();
+        return [...stage.querySelectorAll('.sandbox-label')].filter(el => el.style.visibility !== 'hidden' && !el.classList.contains('is-hidden')).filter(el => {
+          const r = el.getBoundingClientRect();
+          return r.left < s.left || r.right > s.right || r.top < s.top || r.bottom > s.bottom;
+        }).map(el => el.textContent);
+      });
+      assert.deepEqual(out, [], `${when}: a label leaves the stage`);
+    };
+    const press = async (key, times) => {
+      await page.focus('.sandbox-stage');
+      for (let i = 0; i < times; i++) await page.keyboard.press(key);
+    };
+    await inView('at home');
+    for (let turn = 1; turn <= 4; turn++) {
+      await press('ArrowLeft', 16);
+      await inView(`after ${turn} quarter turns`);
+    }
+    for (const [key, name] of [['ArrowUp', 'the lowest tilt'], ['ArrowDown', 'the steepest tilt']]) {
+      await press(key, 20);
+      await inView(`at ${name}`);
+    }
+    await press('Home', 1);
+    await inView('home again');
+  }, { width, height: 1000 }));
+}
+
+// Under reduced motion a turn of the view jumps in one frame, and the labels must still be sorted
+// for the view it jumped to: one more frame of the same view (a resize away and back) moves,
+// shows or hides none of them.
+test('under reduced motion a geo-cells turn leaves its labels sorted for the new view', async () => {
+  for (const name of Object.keys(TOWN_ENTRIES)) {
+    await townPage(name, async page => {
+      await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+      await page.$eval('.sandbox-stage', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+      await waitSettled(page);
+      const layout = () => page.$$eval('.sandbox-stage .sandbox-label', els => {
+        const c = document.querySelector('.sandbox-stage canvas').getBoundingClientRect();
+        return els.filter(el => el.style.visibility !== 'hidden').map(el => {
+          const r = el.getBoundingClientRect();
+          return `${el.textContent}|${el.classList.contains('is-hidden') ? 'hidden' : 'shown'}|${Math.round((r.left + r.right) / 2 - c.left)},${Math.round((r.top + r.bottom) / 2 - c.top)}`;
+        });
+      });
+      // The stage sees a resize a moment later, through its observer.
+      const resized = async width => {
+        await page.$eval('.sandbox-stage', (el, w) => { el.style.width = w; }, width);
+        await new Promise(r => setTimeout(r, 300));
+        await waitSettled(page);
+      };
+      const redraw = async () => {
+        await resized(`${await page.$eval('.sandbox-stage', el => el.clientWidth - 40)}px`);
+        await resized('');
+      };
+      for (let i = 1; i <= 8; i++) {
+        await page.focus('.sandbox-stage');
+        await page.keyboard.press('ArrowLeft');
+        await waitSettled(page);
+        const turned = await layout();
+        await redraw();
+        assert.deepEqual(await layout(), turned, `${TOWN_ENTRIES[name]}, ArrowLeft ${i}: one more frame of the same view changed the labels`);
+      }
+    }, WHOLE);
+  }
+});
+
+test('geo-cells fits a 360 px phone', () => townPage('yelp', async (page, figure) => {
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  const ratio = await page.$eval('.sandbox-stage', el => { const r = el.getBoundingClientRect(); return r.width / r.height; });
+  assert.ok(Math.abs(ratio - 4 / 3) < 0.02);
+  await waitSettled(page);
+  await labelsFit(page, 'at the start');
+  assert.equal(atEdges(await wholeStage(page), [BLUEPRINT.line, ACCENT]), 0, 'the map reaches the edge of the stage at the start');
+  // The largest cells, which hold the tallest bars and the most labels that fit, then the finest
+  // cells with the largest radius at the edge of town.
+  await stopAt(figure, 'cell', 0);
+  await waitSettled(page);
+  await labelsFit(page, 'the largest cells');
+  await stopAt(figure, 'cell', 'max');
+  await stopAt(figure, 'radius', 'max');
+  const edge = 'Search point moved: it is now at the edge of town.';
+  for (let moves = 0, said; (said = await page.$eval('.sandbox-status strong', el => el.textContent)) !== edge; moves++) {
+    assert.ok(moves < GEO.spots.length, `the search point did not reach the edge of town in ${moves} moves: the status last said "${said}"`);
+    await page.click('[data-action="move"]');
+  }
+  await waitSettled(page);
+  assert.equal(atEdges(await wholeStage(page), [BLUEPRINT.line, ACCENT]), 0, 'the map reaches the edge of the stage at the finest cells');
+  await labelsFit(page, 'the finest cells');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+}, { width: 360, height: 740 }));
+
+test('geo-cells controls have names and the status is announced', () => townPage('border', async (page, figure, model) => {
+  assert.equal(await page.$eval('.sandbox-status', el => `${el.getAttribute('aria-live')}|${el.getAttribute('aria-atomic')}`), 'polite|true');
+  const read = () => page.evaluate(() => {
+    const host = document.querySelector('.sandbox-host');
+    return {
+      order: [...host.querySelectorAll('.sandbox-controls > *')].map(el => el.dataset.action ?? el.dataset.control ?? el.querySelector('[data-control]')?.dataset.control ?? el.className),
+      buttons: [...host.querySelectorAll('button[data-action]')].map(b => `${b.dataset.action}:${b.textContent}`),
+      primary: host.querySelector('[data-action="move"]').classList.contains('is-primary'),
+      stage: host.querySelector('.sandbox-stage').getAttribute('aria-label'),
+      note: host.querySelector('.sandbox-note').textContent,
+    };
+  });
+  const words = await read();
+  assert.deepEqual(words.order, ['move', 'reset', 'cell', 'radius', 'neighbours', 'sandbox-tally', 'sandbox-status', 'sandbox-note']);
+  assert.deepEqual(words.buttons, ['move:Move the search point', 'reset:Reset']);
+  assert.ok(words.primary);
+  assert.deepEqual(await townControls(page), townExpected(model));
+  assert.equal(await page.$eval('[data-control="neighbours"]', box => box.checked), false, 'the border preset starts with the neighbouring cells off');
+  assert.equal(words.stage, `300 places on a 16 km square, cut into 64 cells of 2 km. Each bar's height is the places in its cell, on a scale where full height is ${counted(Math.max(...model.counts()), 'place')}. The cells the search reads are yellow, and a cell holding places it missed is outlined in yellow. The search point is a pin and its radius a circle on the floor. The controls and totals below describe it.`);
+  assert.equal(words.note, 'A made-up town of 300 places, 16 km across: most are in the centre and the rest are spread thin. The grid is square so it can be seen; real geohash cells are rectangles whose size depends on latitude.');
+  // The cells read are the yellow row, and say so in words.
+  const rgb = hex => `rgb(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
+  const swatches = await page.$$eval('.sandbox-tally-row', rows => rows.map(r => [r.children[1].textContent, getComputedStyle(r.querySelector('.sandbox-swatch')).backgroundColor]));
+  assert.deepEqual(swatches.filter(([, colour]) => colour === rgb(ACCENT)).map(([text]) => text), ['Cells read: 1 of 64']);
+  await stopAt(figure, 'cell', 'max'); model.setCell(GEO.cellStops.at(-1));
+  assert.equal(await page.$eval('[data-control="cell"]', i => i.getAttribute('aria-valuetext')), '0.5 km cells');
+  assert.match(await page.$eval('.sandbox-stage', el => el.getAttribute('aria-label')), /, cut into 1024 cells of 0\.5 km\. /);
+  assert.deepEqual(await shown(page), townSaid(model));
+  await page.click('[data-action="reset"]'); model.reset();
+  assert.deepEqual(await shown(page), townSaid(model));
+  assert.deepEqual(await read(), words, 'reset did not put the controls back');
+  assert.deepEqual(await townControls(page), townExpected(model));
+}));
+
+// No geo-cells control has a limit, so none goes dead: a control pressed from the keyboard keeps it.
+test('geo-cells keeps the keyboard on an enabled control', () => townPage('yelp', async (page, figure, model) => {
+  const focused = () => page.evaluate(() => { const el = document.activeElement; return `${el?.dataset.action ?? el?.dataset.control}:${el?.disabled}`; });
+  await page.click('[data-action="move"]'); model.moveSpot();
+  await page.focus('[data-action="reset"]');
+  await page.keyboard.press('Enter'); model.reset();
+  assert.equal(await focused(), 'reset:false');
+  assert.deepEqual(await shown(page), townSaid(model));
+  await page.keyboard.press('Space'); model.reset();
+  assert.equal(await focused(), 'reset:false');
+  await page.focus('[data-action="move"]');
+  for (let i = 0; i < GEO.spots.length + 1; i++) { await page.keyboard.press('Enter'); model.moveSpot(); }
+  assert.equal(await focused(), 'move:false');
+  assert.deepEqual(await shown(page), townSaid(model));
+  await page.focus('[data-control="neighbours"]');
+  await page.keyboard.press('Space'); model.setNeighbours(!model.neighbours);
+  assert.equal(await focused(), 'neighbours:false');
+  assert.deepEqual(await shown(page), townSaid(model));
+}));
+
+// ---- the lsm scene, mounted with the presets its registry entries ship ----
+
+import { create as createTree, describe as sayTree, tallyRows as treeRows, LIMITS as LSM } from './template/sandbox/scenes/lsm.model.js';
+import { drawn as treeDrawn, steps as treeSteps } from './sandbox-drivers/lsm.mjs';
+import * as TREE from './template/sandbox/scenes/lsm.js';
+
+const TREE_ENTRIES = { notes: 'lsm-deep-notes', indexing: 'lsm-database-indexing' };
+// The most files there can be on one level, and the most levels.
+const FULLEST_TREE = { memtable: LSM.memtableStops[0], compaction: false, writes: LSM.maxWrites };
+const DEEPEST_TREE = { memtable: LSM.memtableStops[0], writes: LSM.maxWrites };
+const treePreset = name => (typeof name === 'string' ? figureFor('lsm', TREE_ENTRIES[name]).preset : name);
+async function treePage(name, run, options) {
+  const preset = treePreset(name);
+  const server = await startHarness({ figures: [{ scene: 'lsm', preset }] });
+  const page = await openPage(browser, server.url, options);
+  try {
+    await showFigure(page); await waitState(page, 'ready');
+    await run(page, (await page.$$('figure[data-sandbox]'))[0], createTree(preset));
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); await server.close(); }
+}
+const treeSaid = model => ({ ...sayTree(model), tally: treeRows(model).map(r => r.text) });
+// The controls as the page shows them, and as the model says they should be.
+const treeControls = page => page.evaluate(() => {
+  const host = document.querySelector('.sandbox-host'), input = host.querySelector('[data-control="memtable"]'), box = host.querySelector('[data-control="compaction"]');
+  return {
+    memtable: `${input.labels[0].textContent}|${input.getAttribute('aria-valuetext')}|${input.parentElement.querySelector('output').textContent}`,
+    compaction: `${box.type}|${box.labels[0].textContent}|${box.checked}`,
+    dead: ['write', 'read'].filter(action => host.querySelector(`[data-action="${action}"]`).disabled),
+  };
+});
+const treeExpected = model => ({
+  memtable: `Memtable size|${model.memtable} keys|${model.memtable} keys`,
+  compaction: `checkbox|Compaction|${model.compaction}`,
+  dead: [model.writes >= LSM.maxWrites && 'write', model.writes === 0 && 'read'].filter(Boolean),
+});
+const treeNames = page => page.$$eval('.sandbox-stage .lsm-name, .sandbox-stage .lsm-scale', els => els
+  .filter(el => !el.classList.contains('is-hidden') && el.style.visibility !== 'hidden').map(el => el.textContent));
+const fullOf = model => Math.max(model.memtable, ...model.levels().flat().map(f => f.keys));
+const scaleWords = model => `full height: ${counted(fullOf(model), 'key')}`;
+
+// Where a point of the tree lands on the canvas at the home view, worked out here from the scene's
+// constants: the camera is orthographic, looks at CENTER from the home yaw and pitch, and frames
+// RADIUS above and below the middle.
+function treeView(width, height) {
+  const { yaw, pitch } = TREE.HOME, px = width / (TREE.RADIUS * 8 / 3);
+  const right = [Math.cos(yaw), 0, -Math.sin(yaw)], up = [-Math.sin(pitch) * Math.sin(yaw), Math.cos(pitch), -Math.sin(pitch) * Math.cos(yaw)];
+  const toward = [Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)];
+  const dot = (a, b) => a.reduce((sum, v, k) => sum + v * b[k], 0);
+  const at = (x, y, z) => { const d = [x - TREE.CENTER[0], y - TREE.CENTER[1], z - TREE.CENTER[2]]; return [width / 2 + px * dot(d, right), height / 2 - px * dot(d, up)]; };
+  return { px, at, toward };
+}
+// Every block as the settled scene stands it, from the model alone: the memtable at the front, then
+// each level's files in a row, oldest on the left, thinned when the row is full. Heights share one
+// scale, the keys of the fullest file or of the memtable when full. The places the last read
+// checked are the accent.
+function treeBlocks(model) {
+  const full = fullOf(model), checked = new Set((model.lastRead()?.checked ?? []).map(p => p.id ?? 'memtable'));
+  const blocks = [{ id: 'memtable', level: -1, x: 0, z: TREE.FRONT, w: TREE.STEP * TREE.FILL, h: model.memtableKeys().length / full * TREE.TALL, accent: checked.has('memtable') }];
+  model.levels().forEach((files, level) => {
+    const step = Math.min(TREE.STEP, TREE.ROW / files.length);
+    files.forEach((f, i) => blocks.push({ id: f.id, level, x: -TREE.ROW / 2 + step * (i + 0.5), z: TREE.rowZ(level), w: step * TREE.FILL, h: f.keys / full * TREE.TALL, accent: checked.has(f.id) }));
+  });
+  return { blocks, full, outline: { x: 0, z: TREE.FRONT, w: TREE.STEP * TREE.FILL + 2 * TREE.RIM, d: TREE.DEEP + 2 * TREE.RIM, h: model.memtable / full * TREE.TALL } };
+}
+// Does a block stand between a point and the reader? The slab test for a box, along the line from
+// the point toward the camera.
+function hides(o, point, toward) {
+  let near = 1e-6, far = Infinity;
+  for (const [p, d, lo, hi] of [[point[0], toward[0], o.x - o.w / 2, o.x + o.w / 2], [point[1], toward[1], 0, o.h], [point[2], toward[2], o.z - TREE.DEEP / 2, o.z + TREE.DEEP / 2]]) {
+    if (Math.abs(d) < 1e-9) { if (p < lo || p > hi) return false; continue; }
+    const t1 = (lo - p) / d, t2 = (hi - p) / d;
+    near = Math.max(near, Math.min(t1, t2)); far = Math.min(far, Math.max(t1, t2));
+  }
+  return near <= far;
+}
+// A box's corners on the canvas, and the rectangle round them.
+const corners = ({ at }, { x, z, w, h, d = TREE.DEEP }) => [-1, 1].flatMap(a => [-1, 1].flatMap(b => [0, h].map(y => at(x + a * w / 2, y, z + b * d / 2))));
+const around = points => ({ left: Math.min(...points.map(p => p[0])), right: Math.max(...points.map(p => p[0])), top: Math.min(...points.map(p => p[1])), bottom: Math.max(...points.map(p => p[1])) });
+
+// Each block's top, sampled at its middle, is the colour the model gives it: the accent for a place
+// the last read checked, else the line colour. A top hidden behind a nearer block is not sampled.
+// The memtable's outline stands as tall as the keys it flushes at. Returns the tops sampled.
+async function treeMatches(page, model, where) {
+  const pixels = await wholeStage(page), view = treeView(pixels.width, pixels.height), { blocks, outline } = treeBlocks(model);
+  let sampled = 0;
+  for (const b of blocks) {
+    if (b.h < 0.01) continue;
+    const [x, y] = view.at(b.x, b.h, b.z);
+    if (blocks.some(o => o !== b && hides(o, [b.x, b.h, b.z], view.toward))) continue;
+    sampled++;
+    const want = b.accent ? ACCENT : BLUEPRINT.line;
+    // A top is drawn unshaded; the shaded front of a block is within 24 of it on every channel, so the tolerance is tight.
+    assert.ok(isColour(pixels, Math.round(x), Math.round(y), want, 8), `${where}: the top of ${b.id === 'memtable' ? 'the memtable' : `file ${b.id} on level ${b.level}`} at (${x.toFixed(0)}, ${y.toFixed(0)}) is not ${want}`);
+  }
+  assert.ok(sampled >= blocks.filter(b => b.h >= 0.01).length / 2, `${where}: only ${sampled} of ${blocks.length} tops could be sampled`);
+  // The outline's front edges, a line one pixel wide, are lit up both uprights to its height and
+  // along its top: a shorter outline leaves the uprights dark near the top, and a taller one leaves
+  // the middle of the top edge on its empty front. A point with a file behind it is not counted.
+  const behind = blocks.filter(b => b.id !== 'memtable').map(b => around(corners(view, b)));
+  const lit = ([x, y]) => { for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (pixels.rgba[((Math.round(y) + dy) * pixels.width + Math.round(x) + dx) * 4] >= 120) return true; return false; };
+  const edge = (a, y) => view.at(outline.x + a * outline.w / 2, y, outline.z + outline.d / 2);
+  const on = [-1, 1].flatMap(a => [0.6, 0.75, 0.9].map(f => edge(a, f * outline.h))).concat([-0.3, 0, 0.3].map(a => edge(a, outline.h)));
+  const seen = on.filter(point => !behind.some(b => inBox(b, point[0] + 4, point[1]) || inBox(b, point[0] - 4, point[1])));
+  assert.ok(seen.length >= 3, `${where}: files hide the memtable's outline (${seen.length} points to check)`);
+  assert.ok(seen.every(lit), `${where}: the memtable's outline is not ${outline.h.toFixed(2)} high`);
+  return sampled;
+}
+
+// The labels on the stage a reader can see, each with its box on the canvas. One marked hidden
+// must not show.
+async function treeLabels(page) {
+  const labels = await page.$$eval('.sandbox-stage .lsm-name, .sandbox-stage .lsm-scale', els => {
+    const c = document.querySelector('.sandbox-stage canvas').getBoundingClientRect();
+    return els.filter(el => el.style.visibility !== 'hidden').map(el => {
+      const r = el.getBoundingClientRect();
+      return { text: el.textContent, hidden: el.classList.contains('is-hidden'), opacity: getComputedStyle(el).opacity,
+        left: r.left - c.left, right: r.right - c.left, top: r.top - c.top, bottom: r.bottom - c.top };
+    });
+  });
+  for (const l of labels) assert.ok(!l.hidden || l.opacity === '0', `"${l.text}" is marked hidden but shows, at opacity ${l.opacity}`);
+  return labels.filter(l => !l.hidden).map(({ hidden, opacity, ...box }) => box);
+}
+const meets = (a, k) => a.left < k.right && k.left < a.right && a.top < k.bottom && k.top < a.bottom;
+// No label lies on a block or the memtable's outline, and each sits beside what it names: "Memtable"
+// level with the middle of the outline just to one side of it, or just in front; "Level n" level
+// with its row's floor just past one end of the row; the scale's words name the full height, and
+// it sits just above the top of a post at a corner of the rows (inward, centred or outward), which
+// no other label lies on. The post itself is not looked for on the canvas.
+async function treeLabelsBeside(page, model, where) {
+  const [width, height] = await page.$eval('.sandbox-stage canvas', c => [c.getBoundingClientRect().width, c.getBoundingClientRect().height]);
+  const view = treeView(width, height), { blocks, outline } = treeBlocks(model);
+  const marks = [...blocks.filter(b => b.h > 0).map(b => around(corners(view, b))), around(corners(view, outline))];
+  const labels = await treeLabels(page);
+  const back = TREE.rowZ(Math.max(model.levels().length, 1) - 1) - TREE.LANE / 2, edge = TREE.ROW / 2 + TREE.END, front = TREE.FRONT + TREE.DEEP / 2 + TREE.RIM;
+  const posts = [[-edge, back], [edge, back], [-edge, front], [edge, front]].map(([x, z]) => [view.at(x, TREE.TALL, z), view.at(x, 0, z)]);
+  for (const l of labels.filter(l => /^full height/.test(l.text))) {
+    const ew = (l.right - l.left) / 2, eh = (l.bottom - l.top) / 2, x = l.left + ew, y = l.top + eh;
+    const post = posts.find(([[px, py]]) => Math.abs(y - (py - eh - 3)) <= 2 && [-1, 0, 1].some(k => Math.abs(x - (px + k * (ew + 2))) <= 2));
+    assert.ok(post, `${where}: "${l.text}" is not just above the top of a post`);
+    const [[px, top], [, foot]] = post;
+    for (const o of labels.filter(o => o !== l)) {
+      assert.ok(!(o.left < px && px < o.right && o.top < foot && top < o.bottom), `${where}: "${o.text}" lies on the scale's post`);
+    }
+  }
+  for (const l of labels) {
+    assert.ok(!marks.some(m => meets(l, m)), `${where}: "${l.text}" lies on a block or the outline`);
+    const mid = (l.top + l.bottom) / 2, beside = (box, gap = 10) => (l.right <= box.left && box.left - l.right <= gap) || (l.left >= box.right && l.left - box.right <= gap);
+    if (l.text === 'Memtable') {
+      const box = around(corners(view, outline));
+      const level = Math.abs(mid - (box.top + box.bottom) / 2) <= 2 && beside(box);
+      const front = l.top >= box.bottom && l.top - box.bottom <= 10 && Math.abs((l.left + l.right) / 2 - (box.left + box.right) / 2) <= 2;
+      assert.ok(level || front, `${where}: "Memtable" is not beside the memtable`);
+    } else if (/^Level \d+$/.test(l.text)) {
+      const z = TREE.rowZ(Number(l.text.slice(6))), ends = [-1, 1].map(s => [-1, 1].map(b => view.at(s * (TREE.ROW / 2 + TREE.END), 0, z + b * TREE.LANE / 2)));
+      assert.ok(ends.some(end => Math.abs(mid - (end[0][1] + end[1][1]) / 2) <= 2 && beside(around(end))), `${where}: "${l.text}" is not beside an end of its row`);
+    } else {
+      assert.equal(l.text, scaleWords(model), where);
+    }
+  }
+  labels.forEach((a, i) => labels.slice(i + 1).forEach(b => assert.ok(!meets(a, b), `${where}: "${a.text}" overlaps "${b.text}"`)));
+  return labels.map(l => l.text);
+}
+
+for (const name of Object.keys(TREE_ENTRIES)) {
+  test(`lsm mounts, is drawn, matches the model and stops moving (${TREE_ENTRIES[name]})`, () => treePage(name, async (page, figure, model) => {
+    await page.$eval('.sandbox-stage', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await waitSettled(page);
+    assert.deepEqual(await shown(page), treeSaid(model));
+    assert.deepEqual(await treeControls(page), treeExpected(model));
+    assert.equal(notDrawn(await stagePixels(page), treeDrawn(treePreset(name))), null);
+    await treeMatches(page, model, 'at the start');
+    // At 1,200 px every name has room: the scale, the memtable and each level.
+    assert.deepEqual(sorted(await treeLabelsBeside(page, model, 'at the start')), sorted([scaleWords(model), 'Memtable', ...model.levels().map((_, l) => `Level ${l}`)]));
+    await labelsFit(page, 'at the start');
+    const before = await page.evaluate(() => window.__frames);
+    await new Promise(r => setTimeout(r, 600));
+    assert.equal(await page.evaluate(() => window.__frames), before, 'frames were drawn with nothing to do');
+  }, { ...WHOLE, before: countFrames }));
+}
+
+test('each lsm control changes the model and the status', () => treePage('notes', async (page, figure, model) => {
+  let last = await shown(page);
+  const check = async (act, change, where) => {
+    await act(); change();
+    const now = await shown(page);
+    assert.deepEqual(now, treeSaid(model), where);
+    assert.notDeepEqual(now, last, `${where}: the status did not change`);
+    assert.deepEqual(await treeControls(page), treeExpected(model), where);
+    last = now;
+  };
+  const drawnAs = async where => {
+    await page.$eval('.sandbox-stage', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await waitSettled(page);
+    await treeMatches(page, model, where);
+  };
+  // A write that flushes, then one that also merges: the blocks end where the model puts them.
+  // With motion on, the flushed file moves to its place over many frames before it stops.
+  await page.$eval('.sandbox-stage', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  let took;
+  await check(async () => { took = await settlesWithin(page, () => page.click('[data-action="write"]'), 2); }, () => model.write(), 'write 1');
+  assert.ok(model.last.flushed > 0, 'the first write flushed nothing');
+  assert.ok(took.frames > JUMP_FRAMES, `the flush jumped instead of moving: ${took.frames} frames`);
+  await drawnAs('after a flush');
+  while (!model.last.merged) await check(() => page.click('[data-action="write"]'), () => model.write(), `write to ${model.writes + LSM.batch}`);
+  await drawnAs('after a merge');
+  await check(() => page.click('[data-action="read"]'), () => model.read(), 'read');
+  await drawnAs('after a read');
+  for (const [i, n] of LSM.memtableStops.entries()) await check(() => stopAt(figure, 'memtable', i), () => model.setMemtable(n), `memtable ${n}`);
+  await drawnAs('at the largest memtable');
+  await check(() => setSwitch(figure, 'compaction', false), () => model.setCompaction(false), 'compaction off');
+  await drawnAs('with compaction off');
+  await check(() => setSwitch(figure, 'compaction', true), () => model.setCompaction(true), 'compaction on');
+  await check(() => page.click('[data-action="reset"]'), () => model.reset(), 'reset');
+  await drawnAs('after reset');
+  assert.deepEqual(await treeNames(page), [scaleWords(model), 'Memtable', ...model.levels().map((_, l) => `Level ${l}`)], 'the names after reset');
+}, WHOLE));
+
+test('Write goes dead at 400 writes and the focus moves to Reset', () => treePage('indexing', async (page, figure, model) => {
+  await page.focus('[data-action="write"]');
+  while (model.writes < LSM.maxWrites) {
+    assert.deepEqual((await treeControls(page)).dead, [], `at ${model.writes}`);
+    await page.keyboard.press('Enter'); model.write();
+    assert.deepEqual(await shown(page), treeSaid(model), `at ${model.writes}`);
+  }
+  assert.equal(model.write(), null, 'the model takes no write past its limit');
+  assert.deepEqual((await treeControls(page)).dead, ['write']);
+  // The pressed button went dead, so the keyboard is kept nearby, on Reset.
+  assert.equal(await page.evaluate(() => `${document.activeElement?.dataset.action}:${document.activeElement?.disabled}`), 'reset:false');
+  await page.keyboard.press('Enter'); model.reset();
+  assert.deepEqual(await treeControls(page), treeExpected(model));
+  assert.deepEqual(await shown(page), treeSaid(model));
+  // Read is pressed from the keyboard and keeps it.
+  await page.focus('[data-action="read"]');
+  await page.keyboard.press('Enter'); model.read();
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.action), 'read');
+  assert.deepEqual(await shown(page), treeSaid(model));
+}));
+
+test('a read marks the places it checked', () => treePage('indexing', async (page, figure, model) => {
+  await page.$eval('.sandbox-stage', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  await waitSettled(page);
+  const accent = async () => countColours(await wholeStage(page), [ACCENT])[0];
+  assert.equal(await accent(), 0, 'accent on the stage before any read');
+  await page.click('[data-action="read"]'); model.read();
+  await waitSettled(page);
+  const { checked } = model.lastRead();
+  assert.ok(checked.length > 1, 'the first read is answered from the memtable, so it shows no file');
+  // The status names how many places, and so does the stage: those tops, and only those, are the accent.
+  assert.match((await shown(page)).strong, new RegExp(`after checking ${checked.length} places, the memtable and ${counted(checked.length - 1, 'file')}\\.$`));
+  await treeMatches(page, model, 'after a read');
+  assert.ok(await accent() >= 200 * checked.length, `${await accent()} accent pixels for ${checked.length} places`);
+  // A write may merge the files away, so it clears the mark.
+  await page.click('[data-action="write"]'); model.write();
+  await waitSettled(page);
+  await treeMatches(page, model, 'after a write');
+  assert.equal(await accent(), 0, 'the read is still marked after a write');
+}, WHOLE));
+
+test('the fullest tree (memtable 4, compaction off, 400 writes) mounts and settles', () => treePage(FULLEST_TREE, async (page, figure, model) => {
+  await page.$eval('.sandbox-stage', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  await waitSettled(page);
+  assert.deepEqual(await shown(page), treeSaid(model));
+  assert.ok(model.levels()[0].length > 90, `${model.levels()[0].length} files on level 0`);
+  const pixels = await wholeStage(page);
+  assert.equal(notDrawn(pixels, treeDrawn(FULLEST_TREE)), null);
+  assert.equal(atEdges(pixels, [BLUEPRINT.line, ACCENT]), 0, 'a block reaches the edge of the stage');
+  await labelsFit(page, 'the fullest tree');
+  await treeLabelsBeside(page, model, 'the fullest tree');
+  assert.deepEqual((await treeControls(page)).dead, ['write']);
+  // A read checks a run of thin files: each one checked is the accent, its unchecked neighbours are not.
+  await settlesWithin(page, () => page.click('[data-action="read"]'), 2);
+  model.read();
+  assert.ok(model.lastRead().checked.length > 3, 'the read checked too few files to tell them apart');
+  assert.equal(await treeMatches(page, model, 'the fullest tree after a read'), treeBlocks(model).blocks.length, 'every top was sampled');
+  await settlesWithin(page, () => setSwitch(figure, 'compaction', true), 2);
+  model.setCompaction(true);
+  await settlesWithin(page, () => stopAt(figure, 'memtable', 'max'), 2);
+  model.setMemtable(LSM.memtableStops.at(-1));
+  assert.deepEqual(await shown(page), treeSaid(model));
+  await treeMatches(page, model, 'back to the fewest files');
+}, WHOLE));
+
+test('fast repeated input on lsm ends on the model\'s state and settles within two seconds, at once under reduced motion', () => treePage('notes', async (page, figure, model) => {
+  await settlesWithin(page, () => page.evaluate(() => {
+    const slide = index => {
+      const input = document.querySelector('[data-control="memtable"]');
+      input.value = String(index); input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const press = action => document.querySelector(`[data-action="${action}"]`).click();
+    const flip = () => document.querySelector('[data-control="compaction"]').click();
+    for (let i = 0; i < 4; i++) press('write');
+    press('read'); slide(0); press('write'); flip(); press('read'); slide(2); press('write'); flip(); slide(1); press('read');
+  }), 2);
+  for (let i = 0; i < 4; i++) model.write();
+  model.read(); model.setMemtable(4); model.write(); model.setCompaction(false); model.read();
+  model.setMemtable(16); model.write(); model.setCompaction(true); model.setMemtable(8); model.read();
+  assert.deepEqual(await shown(page), treeSaid(model));
+  assert.deepEqual(await treeControls(page), treeExpected(model));
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  await jumps(page, () => page.click('[data-action="write"]'));
+  model.write();
+  assert.deepEqual(await shown(page), treeSaid(model));
+  await jumps(page, () => page.click('[data-action="read"]'));
+  model.read();
+  assert.deepEqual(await shown(page), treeSaid(model));
+  await jumps(page, () => stopAt(figure, 'memtable', 0));
+  model.setMemtable(4);
+  assert.deepEqual(await shown(page), treeSaid(model));
+  await jumps(page, () => setSwitch(figure, 'compaction', false));
+  model.setCompaction(false);
+  assert.deepEqual(await shown(page), treeSaid(model));
+}));
+
+// The tree is the thing the view turns about, so no turn or tilt can carry it off the stage. The
+// deepest tree has a row on every level there can be.
+for (const width of [1200, 360]) {
+  test(`the lsm rows stay in view from every side and at both ends of the tilt (${width} px)`, () => treePage(DEEPEST_TREE, async (page, figure, model) => {
+    assert.equal(model.levels().length, 4, 'the deepest tree has four levels');
+    // The stage is read without the keyboard on it: its focus ring is the accent, at the edge.
+    const inView = async when => {
+      await page.$eval('.sandbox-stage', el => { el.blur(); el.scrollIntoView({ block: 'center', behavior: 'instant' }); });
+      await waitSettled(page);
+      const pixels = await wholeStage(page);
+      assert.equal(notDrawn(pixels, treeDrawn(DEEPEST_TREE)), null, when);
+      assert.equal(atEdges(pixels, [BLUEPRINT.line, ACCENT]), 0, `${when}: the tree reaches the edge of the stage`);
+      await labelsFit(page, when);
+    };
+    const press = async (key, times) => {
+      await page.focus('.sandbox-stage');
+      for (let i = 0; i < times; i++) await page.keyboard.press(key);
+    };
+    await inView('at home');
+    for (let turn = 1; turn <= 4; turn++) {
+      await press('ArrowLeft', 16);
+      await inView(`after ${turn} quarter turns`);
+    }
+    for (const [key, name] of [['ArrowUp', 'the lowest tilt'], ['ArrowDown', 'the steepest tilt']]) {
+      await press(key, 20);
+      await inView(`at ${name}`);
+    }
+    await press('Home', 1);
+    await inView('home again');
+  }, { width, height: 1000 }));
+}
+
+// A label goes beside what it names and never on a block, whatever the width; where it has no room
+// it is dropped, and the drawing stays.
+for (const [width, height] of [[1200, 1000], [520, 900], [390, 844]]) {
+  test(`the lsm labels sit beside what they name and never on a block (${width} px)`, async () => {
+    for (const name of [...Object.keys(TREE_ENTRIES), DEEPEST_TREE, FULLEST_TREE]) {
+      await treePage(name, async (page, figure, model) => {
+        const where = typeof name === 'string' ? TREE_ENTRIES[name] : JSON.stringify(name);
+        await page.$eval('.sandbox-stage', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+        await waitSettled(page);
+        const names = await treeLabelsBeside(page, model, where);
+        assert.ok(names.includes('Memtable') && names.includes('Level 0'), `${where}: the memtable and level 0 are not named: ${names}`);
+        await labelsFit(page, where);
+        if (model.writes < LSM.maxWrites) {
+          await page.click('[data-action="write"]'); model.write();
+          await waitSettled(page);
+          await treeLabelsBeside(page, model, `${where} after a write`);
+        }
+      }, { width, height });
+    }
+  });
+}
+
+// What the built-site check does to each lsm figure leaves the stage drawn at every step, on a wide
+// stage and on one as narrow as a 390 px phone gives it.
+for (const width of [1200, 330]) {
+  test(`every lsm driver step leaves the stage drawn (${width} px)`, async () => {
+    for (const name of Object.keys(TREE_ENTRIES)) {
+      await treePage(name, async (page, figure) => {
+        const check = async when => {
+          await page.$eval('.sandbox-stage', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+          await waitSettled(page);
+          assert.equal(notDrawn(await stagePixels(page), treeDrawn(treePreset(name))), null, `${TREE_ENTRIES[name]} ${when}`);
+        };
+        await check('at the start');
+        for (const { name: step, act } of treeSteps) {
+          await act(figure, page, treePreset(name));
+          await check(`after ${step}`);
+        }
+      }, { width, height: 1000 });
+    }
+  });
+}
+
+test('lsm fits a 360 px phone', () => treePage('notes', async (page, figure, model) => {
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  const ratio = await page.$eval('.sandbox-stage', el => { const r = el.getBoundingClientRect(); return r.width / r.height; });
+  assert.ok(Math.abs(ratio - 4 / 3) < 0.02);
+  await waitSettled(page);
+  await labelsFit(page, 'at the start');
+  assert.equal(atEdges(await wholeStage(page), [BLUEPRINT.line, ACCENT]), 0, 'the tree reaches the edge of the stage at the start');
+  // The deepest tree there can be, then the most files on one level.
+  await stopAt(figure, 'memtable', 0);
+  for (let writes = 0; !(await page.$eval('[data-action="write"]', b => b.disabled)); writes++) {
+    assert.ok(writes < LSM.maxWrites / LSM.batch, `Write was still enabled after ${writes} presses: the status last said "${await page.$eval('.sandbox-status strong', el => el.textContent)}"`);
+    await page.click('[data-action="write"]');
+  }
+  for (const on of [true, false]) {
+    await setSwitch(figure, 'compaction', on);
+    await waitSettled(page);
+    assert.equal(atEdges(await wholeStage(page), [BLUEPRINT.line, ACCENT]), 0, `the tree reaches the edge of the stage with compaction ${on ? 'on' : 'off'}`);
+    await labelsFit(page, `400 writes, compaction ${on ? 'on' : 'off'}`);
+  }
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+}, { width: 360, height: 740 }));
+
+test('lsm controls have names and the status is announced', () => treePage('notes', async (page, figure, model) => {
+  assert.equal(await page.$eval('.sandbox-status', el => `${el.getAttribute('aria-live')}|${el.getAttribute('aria-atomic')}`), 'polite|true');
+  const read = () => page.evaluate(() => {
+    const host = document.querySelector('.sandbox-host');
+    return {
+      order: [...host.querySelectorAll('.sandbox-controls > *')].map(el => el.dataset.action ?? el.dataset.control ?? el.querySelector('[data-control]')?.dataset.control ?? el.className),
+      buttons: [...host.querySelectorAll('button[data-action]')].map(b => `${b.dataset.action}:${b.textContent}`),
+      primary: [...host.querySelectorAll('button.is-primary')].map(b => b.dataset.action),
+      stage: host.querySelector('.sandbox-stage').getAttribute('aria-label'),
+      note: host.querySelector('.sandbox-note').textContent,
+    };
+  });
+  const words = await read();
+  assert.deepEqual(words.order, ['write', 'read', 'reset', 'memtable', 'compaction', 'sandbox-tally', 'sandbox-status', 'sandbox-note']);
+  assert.deepEqual(words.buttons, ['write:Write 20 keys', 'read:Read a key', 'reset:Reset']);
+  assert.deepEqual(words.primary, ['write']);
+  assert.deepEqual(await treeControls(page), treeExpected(model));
+  assert.equal(words.stage, 'An LSM tree. At the front, the memtable: a block as tall as the 2 keys it holds, inside an outline as tall as the 8 keys it flushes at. Behind it, one row of files per level, level 0 nearest, newest on the right: 3 files on level 0 and 1 on level 1. Each block\'s height is the keys it holds, on a scale where full height is 26 keys. The places the last read checked are yellow. The controls and totals below describe it.');
+  assert.equal(words.note, 'Writes pick from 60 made-up keys, so some overwrite others. Real engines keep a write-ahead log and use Bloom filters to skip most files; neither is drawn.');
+  // No read yet, so no row is the accent; after one, the rows it checked are, and say so in words.
+  const rgb = hex => `rgb(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
+  const yellow = () => page.$$eval('.sandbox-tally-row', (rows, accent) => rows.filter(r => getComputedStyle(r.querySelector('.sandbox-swatch')).backgroundColor === accent).map(r => r.children[1].textContent), rgb(ACCENT));
+  assert.deepEqual(await yellow(), []);
+  await page.click('[data-action="read"]'); model.read();
+  assert.deepEqual(await yellow(), treeRows(model).filter(r => r.color === ACCENT).map(r => r.text));
+  assert.deepEqual(await shown(page), treeSaid(model));
+  await stopAt(figure, 'memtable', 0); model.setMemtable(4);
+  assert.equal(await page.$eval('[data-control="memtable"]', i => i.getAttribute('aria-valuetext')), '4 keys');
+  assert.match(await page.$eval('.sandbox-stage', el => el.getAttribute('aria-label')), /inside an outline as tall as the 4 keys it flushes at\. /);
+  await page.click('[data-action="reset"]'); model.reset();
+  assert.deepEqual(await shown(page), treeSaid(model));
+  assert.deepEqual(await read(), words, 'reset did not put the controls back');
+  assert.deepEqual(await treeControls(page), treeExpected(model));
+}));
+
+// ---- two different scenes on one page ----
+
+test('two different scenes on one page each mount, answer their own controls and dispose alone', async () => {
+  const server = await startHarness({ figures: [{ scene: 'geo-cells', preset: {} }, { scene: 'lsm', preset: {} }] });
+  const page = await openPage(browser, server.url, WHOLE);
+  try {
+    for (const i of [0, 1]) { await showFigure(page, i); await waitState(page, 'ready', i); }
+    const [geo, lsm] = await page.$$('figure[data-sandbox]');
+    const town = createTown({}), tree = createTree({});
+    const status = figure => figure.$eval('.sandbox-status', el => el.textContent);
+    const statuses = async () => [await status(geo), await status(lsm)];
+    const words = async model => { const { strong, rest } = model === town ? sayTown(model) : sayTree(model); return [strong, rest].filter(Boolean).join(' '); };
+    assert.deepEqual(await statuses(), [await words(town), await words(tree)]);
+    const ids = await page.$$eval('[id]', els => els.map(el => el.id));
+    assert.equal(new Set(ids).size, ids.length, 'two figures share an id');
+    // A control of one changes only that figure's status.
+    await (await lsm.$('[data-action="write"]')).click(); tree.write();
+    assert.deepEqual(await statuses(), [await words(town), await words(tree)], 'after the lsm write');
+    await (await geo.$('[data-action="move"]')).click(); town.moveSpot();
+    assert.deepEqual(await statuses(), [await words(town), await words(tree)], 'after the geo-cells move');
+    await setSwitch(lsm, 'compaction', false); tree.setCompaction(false);
+    assert.deepEqual(await statuses(), [await words(town), await words(tree)], 'after the lsm switch');
+    // Back to its diagram, the lsm figure leaves the other one drawn and working.
+    await (await lsm.$('.sandbox-toggle')).click();
+    assert.equal(await lsm.$eval('.sandbox-host', host => host.hidden), true);
+    await showFigure(page, 0); await waitSettled(page, 0);
+    assert.equal(notDrawn(await stagePixels(page, 0), townDrawn({})), null, 'geo-cells is not drawn with lsm showing its diagram');
+    await (await geo.$('[data-action="move"]')).click(); town.moveSpot();
+    assert.equal(await status(geo), await words(town));
+    // When one figure's context is lost it is disposed and falls back alone.
+    await (await lsm.$('.sandbox-toggle')).click();
+    await lsm.$eval('.sandbox-stage canvas', c => c.getContext('webgl2').getExtension('WEBGL_lose_context').loseContext());
+    await waitState(page, 'failed', 1);
+    assert.equal(await lsm.$('.sandbox-host, .sandbox-stage'), null, 'the lost figure kept its stage');
+    assert.equal(await state(page, 0), 'ready');
+    await showFigure(page, 0); await waitSettled(page, 0);
+    assert.equal(notDrawn(await stagePixels(page, 0), townDrawn({})), null, 'geo-cells is not drawn after the lsm figure was disposed');
+    await (await geo.$('[data-action="move"]')).click(); town.moveSpot();
+    assert.equal(await status(geo), await words(town));
+    assert.deepEqual(page.problems, []);
+  } finally { await page.close(); await server.close(); }
+});
 
 // ---- the page checks and the network ------------------------------------------
 

@@ -3,15 +3,15 @@
 // directly.
 import { COLORS } from '../kit.js';
 import { hash32 } from '../seeded.js';
+import { counted } from '../model.js';
 
-export { COLORS, hash32 };
+export { COLORS, hash32, counted };
 
 export const LIMITS = { minServers: 1, maxServers: 6, startKeys: 30, keyBatch: 10, maxKeys: 60 };
 export const VNODE_STOPS = [1, 2, 3, 4, 8, 16, 32, 64];
 // The word a page uses for one machine on the ring, and the prefix of its ids.
 export const NOUNS = { database: 'DB', node: 'N', server: 'S' };
 const PRESET_FIELDS = ['servers', 'virtualNodes', 'keySeed', 'noun'];
-export const counted = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 // "per database", but "per node" would read as "virtual nodes per node".
 export const perEach = noun => noun === 'node' ? 'on each node' : `per ${noun}`;
 // Chosen to be typical, not flattering: `node tools/calibrate-hash-ring.mjs`

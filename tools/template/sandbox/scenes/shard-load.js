@@ -16,33 +16,27 @@ const AT = { x: -1.2, z: 2.2 };   // where the row sits, so the stacks are centr
 const DROP = 2.5;           // a new coin starts this high above its place
 const RATE = 12;            // easing per second
 const WIDE = 48;            // lanes closer than this many pixels are labelled by number only
-const RADIUS = 4, ACROSS = RADIUS * 8 / 3;   // the stage frames this radius, so a 4:3 view is this many units across
 
 const laneX = (i, n) => AT.x + (i - (n - 1) / 2) * Math.min(GAP, ROW / n);
 const named = s => `${counted(s.shards, s.unit)} side by side, each a stack with one coin per ${s.item}. The controls and totals below describe it.`;
 
 export function mount(host, { kit, THREE, preset }) {
   const load = create(preset);
-  const stage = kit.stage(host, { label: named(load), radius: RADIUS, floor: 'grid' });
-  const made = [];
-  const own = resource => (made.push(resource), resource);
+  const stage = kit.stage(host, { label: named(load), radius: 4, floor: 'grid' });
+  const own = kit.own, perUnit = stage.perUnit;
   const m = new THREE.Matrix4(), v = new THREE.Vector3();
   const ink = new THREE.Color(BLUEPRINT.line), accent = new THREE.Color(ACCENT);
   const Unit = capital(load.unit);
 
   // ---- lanes: a pale pad on the floor with an outline, and a label in front ----
-  const padShape = own(new THREE.BoxGeometry(1, 0.02, PAD));
-  const padFill = own(new THREE.MeshBasicMaterial({ color: '#FFFFFF', transparent: true, opacity: 0.1, depthWrite: false }));
-  const padEdges = own(new THREE.EdgesGeometry(padShape)), padLine = own(new THREE.LineBasicMaterial({ color: BLUEPRINT.line }));
   const lanes = Array.from({ length: LIMITS.shardStops.at(-1) }, (_, i) => {
-    const fill = new THREE.Mesh(padShape, padFill), edge = new THREE.LineSegments(padEdges, padLine);
-    stage.scene.add(fill, edge);
+    const { fill, edge } = stage.pad({ opacity: 0.1 });
+    fill.scale.z = edge.scale.z = PAD;
     return { i, fill, edge, x: laneX(i, load.shards), width: 0, label: null };
   });
 
   // ---- coins: one instanced cylinder, its side darker along the bottom edge so stacked
   // coins read apart. Coins only a few pixels thick lose the edge, which would only shimmer. ----
-  const perUnit = () => stage.el.clientWidth / ACROSS;   // pixels per world unit
   const coinShape = own(new THREE.CylinderGeometry(COIN_R, COIN_R, 1, 24, 4));
   const heights = coinShape.attributes.position.array;
   const shade = new THREE.Float32BufferAttribute(new Float32Array(heights.length).fill(1), 3);
@@ -63,12 +57,8 @@ export function mount(host, { kit, THREE, preset }) {
   // ---- view state, chased toward the model every frame ----
   const coins = new Map();   // request id -> coin
   let seen = -1, places = [], thick = COIN_H, thickGoal = COIN_H, short = null;
-  let busy = true, snap = true, moving = false;
-  const toward = (value, goal, dt, near = 0.002) => {
-    if (snap || Math.abs(goal - value) < near) return goal;
-    moving = true;
-    return goal + (value - goal) * Math.exp(-RATE * dt);
-  };
+  let busy = true, snap = true;
+  const ease = stage.easing(RATE), toward = ease.to;
 
   // Full names while the lanes have room, numbers when they are close together.
   const crowded = () => Math.min(GAP, ROW / load.shards) * perUnit() < WIDE;
@@ -84,7 +74,7 @@ export function mount(host, { kit, THREE, preset }) {
     for (const lane of lanes) {
       const on = lane.i < load.shards;
       if (on && !lane.label) {
-        lane.label = stage.label('', 'shard-lane', () => v.set(lane.x, 0, AT.z + PAD / 2 + 0.4));
+        lane.label = stage.label('', 'sandbox-plate shard-lane', () => v.set(lane.x, 0, AT.z + PAD / 2 + 0.4));
       } else if (!on && lane.label) {
         lane.label.remove();
         lane.label = null;
@@ -101,7 +91,7 @@ export function mount(host, { kit, THREE, preset }) {
     if (!busy && seen === load.version) return false;   // nothing has changed since the last still frame
     if (seen !== load.version) rebuild();
     snap ||= stage.reducedMotion;
-    moving = false;
+    ease.begin(snap);
     thick = toward(thick, thickGoal, dt, 0.00005);
     reshade();
     for (const lane of lanes) {
@@ -122,8 +112,8 @@ export function mount(host, { kit, THREE, preset }) {
     coinMesh.instanceMatrix.needsUpdate = true;
     if (coinMesh.instanceColor) coinMesh.instanceColor.needsUpdate = true;
     snap = false;
-    busy = moving;
-    return moving;
+    busy = ease.moving;
+    return ease.moving;
   });
 
   // ---- controls ----
@@ -146,9 +136,7 @@ export function mount(host, { kit, THREE, preset }) {
     act();
     tally.set(tallyRows(load));
     status.set(describe(load));
-    const full = load.total >= LIMITS.maxRequests;
-    if (full && document.activeElement === send) reset.focus();   // the pressed button goes dead, so keep the keyboard nearby
-    send.disabled = full;
+    controls.limit(send, load.total >= LIMITS.maxRequests, reset);
     split?.disable(!(load.strategy === 'hash' && load.hotShare > 0));
     split?.set(load.split);   // the slider follows the model, whatever changed it
     stage.el.setAttribute('aria-label', named(load));
@@ -166,9 +154,6 @@ export function mount(host, { kit, THREE, preset }) {
   change(() => {});
 
   return {
-    dispose() {
-      for (const resource of made) resource.dispose();
-      stage.dispose();
-    },
+    dispose() { stage.dispose(); },
   };
 }
